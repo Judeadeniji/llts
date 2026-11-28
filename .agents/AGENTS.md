@@ -29,6 +29,7 @@ This is where language design gets tricky. Some features look like standard libr
 
 * **Zig Imports:** NEVER inline Zig imports (e.g., do not write `@import("some/module.zig").func()`). Always declare imports as top-level constants at the beginning of the file (e.g., `const module = @import("some/module.zig");`) and use the constant.
 * **Temporary Directory:** Use `./.tmpdir` over tmpfs in this project (including overriding it for Zig when running commands, e.g. via `TMPDIR=./.tmpdir` or Zig's equivalent cache/temp settings). Do not rely on system `/tmp` or tmpfs-backed temp locations.
+* **Log Expensive Commands:** Always redirect the full output of long-running commands (builds, test suites, full-suite runs) to a log file under `./.tmpdir` (e.g. `zig build test > ./.tmpdir/test.log 2>&1`) and inspect the log afterwards. Do not pipe expensive commands through `tail`/`head`/`grep` in a way that loses the full output, and never rerun an expensive command just to see a different slice of its output.
 
 ## 5. Compiler Authority (Non-Negotiable)
 
