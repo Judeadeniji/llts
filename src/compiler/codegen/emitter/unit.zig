@@ -49,6 +49,31 @@ pub fn collectGlobals(self: *Emitter) !void {
             .fn_key = fn_key,
             .module_path = module_path,
         };
+        if (d.is_const and fn_key == null and module_path == null) {
+            const maybe_cval = self.state.const_values.get(d.name) orelse self.state.comptime_node_values.get(d.value);
+            if (maybe_cval) |cval| {
+                if (d.type_annotation) |ta| {
+                    if (ta.* == .primary and ta.primary.kind == .identifier) {
+                        if (widths_mod.fromName(ta.primary.name)) |w| {
+                            try const_eval_mod.checkFitsWidth(self.state, cval, w);
+                        }
+                    }
+                }
+                const is_table = switch (cval) {
+                    .array, .tuple, .struct_val => true,
+                    else => false,
+                };
+                const should_be_static = d.value.* == .comptime_expr or is_table;
+                if (should_be_static) {
+                    if (self.valTypeFor(s, g.ir_type, g.display) catch null) |vt| {
+                        if (constValueZig(self, s, vt, cval) catch null) |txt| {
+                            g.is_static_const = true;
+                            g.const_text = txt;
+                        }
+                    }
+                }
+            }
+        }
         try self.globals.put(d.name, g);
     }
 }
@@ -587,6 +612,12 @@ pub fn emitExternDecls(self: *Emitter) !void {
 fn emitGlobalDecl(self: *Emitter, g: *Global) !void {
     const vt = try self.valTypeFor(g.node, g.ir_type, g.display);
     try self.requireValueType(g.node, vt);
+    if (g.is_static_const) {
+        if (g.const_text) |txt| {
+            try self.writer.print("pub const {s}: {s} = {s};\n", .{ g.zig_name, vt.zig, txt });
+            return;
+        }
+    }
     try self.writer.print("var {s}: {s} = {s};\n", .{ g.zig_name, vt.zig, try zeroValue(self, vt) });
 }
 
@@ -630,6 +661,7 @@ fn emitTopLevelStatement(self: *Emitter, s: *ast_mod.Node) !void {
             return self.failAt(s, "native backend does not support this top-level declaration", .{});
         };
         if (g.fn_key != null or g.module_path != null) return;
+        if (g.is_static_const) return;
         // Fold `@const` initializers so static faults (overflow, out-of-range
         // indexes) fail here, with the same diagnostics the bytecode backend
         // reports, instead of trapping once the built binary runs.
@@ -671,12 +703,15 @@ fn foldConst(self: *Emitter, d: *const ast_mod.Declaration, node: *ast_mod.Node)
 /// and omitted-field defaults. Returns null for values the native backend
 /// should keep building at run time (pointers, error values, nested structs of
 /// unknown layout).
-fn constValueZig(self: *Emitter, node: *ast_mod.Node, vt: ValType, value: const_eval_mod.ConstValue) anyerror!?[]const u8 {
+pub fn constValueZig(self: *Emitter, node: *ast_mod.Node, vt: ValType, value: const_eval_mod.ConstValue) anyerror!?[]const u8 {
     const a = self.arena.allocator();
     switch (value) {
         .null => return "null",
         // `bool` lowers to `u1`: a folded boolean is its bit.
-        .bool => |b| return if (b) "1" else "0",
+        .bool => |b| {
+            if (std.mem.eql(u8, vt.zig, "bool")) return if (b) "true" else "false";
+            return if (b) "1" else "0";
+        },
         .i64 => |n| return try std.fmt.allocPrint(a, "{d}", .{n}),
         .f64 => |f| {
             if (!std.math.isFinite(f)) return null;
@@ -693,7 +728,18 @@ fn constValueZig(self: *Emitter, node: *ast_mod.Node, vt: ValType, value: const_
             return try std.fmt.allocPrint(a, "{d}", .{ev.tag});
         },
         .array => |arr| return try constAggregateZig(self, node, vt, arr.elements.items),
-        .tuple => |items| return try constAggregateZig(self, node, vt, items),
+        .tuple => |items| {
+            if (vt.kind != .struct_) return try constAggregateZig(self, node, vt, items);
+            const info = try self.ensureStructType(node, vt.display);
+            if (items.len != info.fields.len) return null;
+            var parts: std.ArrayList([]const u8) = .empty;
+            for (items, info.fields) |item, field| {
+                const text = (try constValueZig(self, node, field.vt, item)) orelse return null;
+                try parts.append(a, try std.fmt.allocPrint(a, ".{s} = {s}", .{ field.zig_name, text }));
+            }
+            const joined = try std.mem.join(a, ", ", parts.items);
+            return try std.fmt.allocPrint(a, ".{{ {s} }}", .{joined});
+        },
         .struct_val => |sv| {
             if (vt.kind != .struct_) return null;
             const info = try self.ensureStructType(node, vt.display);
@@ -711,7 +757,7 @@ fn constValueZig(self: *Emitter, node: *ast_mod.Node, vt: ValType, value: const_
     }
 }
 
-fn constAggregateZig(
+pub fn constAggregateZig(
     self: *Emitter,
     node: *ast_mod.Node,
     vt: ValType,
@@ -724,8 +770,14 @@ fn constAggregateZig(
         const text = (try constValueZig(self, node, elem_vt, item)) orelse return null;
         try parts.append(a, text);
     }
-    if (parts.items.len == 0) return ".{}";
+    if (parts.items.len == 0) {
+        if (vt.kind == .slice) return "&.{}";
+        return ".{}";
+    }
     const joined = try std.mem.join(a, ", ", parts.items);
+    if (vt.kind == .slice) {
+        return try std.fmt.allocPrint(a, "&.{{ {s} }}", .{joined});
+    }
     return try std.fmt.allocPrint(a, ".{{ {s} }}", .{joined});
 }
 

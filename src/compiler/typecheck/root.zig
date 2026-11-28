@@ -14,6 +14,60 @@ const report = @import("../../errors/report.zig");
 const cfg_mod = @import("cfg.zig");
 const flow_mod = @import("flow.zig");
 const reachability = @import("../reachability.zig");
+const const_eval = @import("../const_eval.zig");
+
+pub fn typeOfConstValue(state: *state_mod.CompilerState, ta: ir.TypeAlloc, val: const_eval.ConstValue) anyerror!ir.Type {
+    return switch (val) {
+        .null => ir.TNull,
+        .bool => ir.TBool,
+        .i64 => ir.TI64,
+        .f64 => ir.TF64,
+        .string => ir.TString,
+        .enum_variant => |ev| ir.Type{ .enum_ = ev.enum_name },
+        .array => |arr| {
+            if (arr.elements.items.len == 0) {
+                return try ta.arrayType(ir.TUnknown, 0, false);
+            }
+            var elem_ty = try typeOfConstValue(state, ta, arr.elements.items[0]);
+            for (arr.elements.items[1..]) |elem| {
+                const cur_ty = try typeOfConstValue(state, ta, elem);
+                if (!ir.typeEquals(elem_ty, cur_ty)) {
+                    elem_ty = try ta.unionType(&.{ elem_ty, cur_ty });
+                }
+            }
+            return try ta.arrayType(elem_ty, arr.elements.items.len, false);
+        },
+        .tuple => |items| {
+            const types = try ta.allocator.alloc(ir.Type, items.len);
+            for (items, 0..) |item, i| {
+                types[i] = try typeOfConstValue(state, ta, item);
+            }
+            return try ta.tupleType(types);
+        },
+        .struct_val => |s| {
+            if (state.structs.get(s.type_name)) |_| {
+                return ir.Type{ .struct_ = s.type_name };
+            }
+            var fields = try ta.allocator.alloc(ir.ShapeField, s.fields.count());
+            var it = s.fields.iterator();
+            var i: usize = 0;
+            while (it.next()) |entry| : (i += 1) {
+                fields[i] = .{
+                    .name = entry.key_ptr.*,
+                    .ty = try typeOfConstValue(state, ta, entry.value_ptr.*),
+                };
+            }
+            return try ta.shapeType(fields);
+        },
+    };
+}
+
+fn checkConstFitsDeclaredWidth(state: *state_mod.CompilerState, type_annotation: ?*ast.Node, cval: const_eval.ConstValue) !void {
+    const ta = type_annotation orelse return;
+    if (ta.* != .primary or ta.primary.kind != .identifier) return;
+    const w = widths.fromName(ta.primary.name) orelse return;
+    try const_eval.checkFitsWidth(state, cval, w);
+}
 
 pub const typeAstToDisplay = from_ast.typeAstToDisplay;
 pub const typeAstToDisplayQualified = from_ast.typeAstToDisplayQualified;
@@ -639,6 +693,34 @@ fn requireAssignAt(state: *state_mod.CompilerState, got: ir.Type, expected: ir.T
                 if (exp.array.length == null or exp.array.length.? == 0) {
                     try recordExprType(state, node, expected);
                     return;
+                }
+            }
+        }
+    }
+    if (got == .array and expected == .array) {
+        const ga = got.array;
+        const ea = expected.array;
+        const length_matches = ea.length == null or (ga.length != null and ea.length.? == ga.length.?);
+        if (length_matches) {
+            if (from) |node| {
+                const maybe_cval = state.comptime_node_values.get(node) orelse
+                    (if (node.* == .comptime_expr) state.comptime_node_values.get(node.comptime_expr.expr) else null);
+                if (maybe_cval) |cval| {
+                    if (cval == .array) {
+                        if (ir.widthOf(ir.peelDefined(ea.elem.*))) |ew| {
+                            var all_fit = true;
+                            for (cval.array.elements.items) |item| {
+                                if (item != .i64 or !widths.i64Fits(ew, item.i64)) {
+                                    all_fit = false;
+                                    break;
+                                }
+                            }
+                            if (all_fit) {
+                                try recordExprType(state, node, expected);
+                                return;
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -1942,7 +2024,7 @@ fn inferExprInner(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAlloc, 
         .switch_expr => |sw| try inferSwitchExprType(state, env, ta, sw),
         .for_expr => |f| try inferForExprType(state, env, ta, node, f),
         .break_expr => |br| try inferBreakExprType(state, env, ta, br),
-        .comptime_expr => |ce| try inferComptimeExprType(state, env, ta, ce),
+        .comptime_expr => |ce| try inferComptimeExprType(state, env, ta, node, ce),
         .function_decl => |*f| try inferFunctionDeclExpr(state, env, ta, node, f),
         else => ir.TUnknown,
     };
@@ -2652,19 +2734,20 @@ fn inferBreakExprType(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAll
     return ir.TUnknown;
 }
 
-fn inferComptimeExprType(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAlloc, ce: ast.ComptimeExpr) TypecheckError!ir.Type {
-    // `@comptime` carries a real type: infer it structurally from the
-    // inner expression using the typechecker's own knowledge. Evaluation
-    // of the value itself happens once, in codegen (`compileComptime`), so
-    // const values need not be materialized during the typecheck pass and
-    // blocks may freely reference earlier `@const`s.
-    //
-    // A block is typed by running its local declarations through the
-    // checker in a fresh scope and joining the types of its `break` values.
+fn inferComptimeExprType(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAlloc, node: *ast.Node, ce: ast.ComptimeExpr) TypecheckError!ir.Type {
     if (ce.expr.* == .block) {
         try env.pushScope();
         defer env.popScope();
         for (ce.expr.block.statements) |s| _ = try checkStmt(state, env, ta, s);
+    }
+
+    if (const_eval.evalExpr(state, null, ce.expr) catch null) |cval| {
+        try state.comptime_node_values.put(node, cval);
+        const ty = (typeOfConstValue(state, ta, cval) catch ir.TUnknown);
+        if (ty != .unknown) return ty;
+    }
+
+    if (ce.expr.* == .block) {
         return try joinComptimeTypes(state, env, ta, ce.expr);
     }
     return try inferExpr(state, env, ta, ce.expr);
@@ -3020,6 +3103,10 @@ fn joinBreakTypes(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAlloc, 
 fn joinComptimeTypes(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAlloc, node: *ast.Node) TypecheckError!ir.Type {
     var acc: ?ir.Type = null;
     try walkBreakValues(state, env, ta, node, &acc, true);
+    if (acc == null and node.* == .block and node.block.statements.len > 0) {
+        const last_stmt = node.block.statements[node.block.statements.len - 1];
+        acc = inferExpr(state, env, ta, last_stmt) catch null;
+    }
     return acc orelse ir.TUnknown;
 }
 
@@ -4612,7 +4699,19 @@ fn checkStmt(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAlloc, node:
                     }
                 }
             }
-            if (d.is_const) try env.putConstName(d.name);
+            if (d.is_const) {
+                try env.putConstName(d.name);
+                const maybe_cval = state.comptime_node_values.get(d.value) orelse
+                    (const_eval.evalExpr(state, null, d.value) catch null);
+                if (maybe_cval) |cval| {
+                    try checkConstFitsDeclaredWidth(state, d.type_annotation, cval);
+                    try state.const_values.put(d.name, cval);
+                    try state.comptime_node_values.put(d.value, cval);
+                    if (persist_global) {
+                        try state.ready_global_consts.put(d.name, {});
+                    }
+                }
+            }
             return null;
         },
         .return_expr => |r| {
@@ -5473,6 +5572,16 @@ fn seedGlobalValueTypes(state: *state_mod.CompilerState, ta: ir.TypeAlloc, doc: 
         if (s.* != .declaration) continue;
         const d = &s.declaration;
         try recordFnAliasIfAny(state, d.name, d.value);
+        if (d.is_const) {
+            const maybe_cval = state.comptime_node_values.get(d.value) orelse
+                (const_eval.evalExpr(state, null, d.value) catch null);
+            if (maybe_cval) |cval| {
+                try checkConstFitsDeclaredWidth(state, d.type_annotation, cval);
+                try state.const_values.put(d.name, cval);
+                try state.comptime_node_values.put(d.value, cval);
+                try state.ready_global_consts.put(d.name, {});
+            }
+        }
         const t = env.globals.get(d.name) orelse blk: {
             const inferred = inferExpr(state, &env, ta, d.value) catch |err| {
                 if (err == error.OutOfMemory) return err;

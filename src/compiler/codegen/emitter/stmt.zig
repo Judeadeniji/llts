@@ -3,6 +3,7 @@ const ast_mod = @import("../../../ast/root.zig");
 const ir = @import("../../typecheck/ir.zig");
 const state_mod = @import("../../state.zig");
 const root_mod = @import("root.zig");
+const unit_mod = @import("unit.zig");
 const expr_mod = @import("expr.zig");
 const path_mod = @import("../../expr/path.zig");
 const Emitter = root_mod.Emitter;
@@ -945,10 +946,20 @@ pub fn emitLocalDeclaration(self: *Emitter, node: *ast_mod.Node, d: *const ast_m
     try self.requireValueType(node, vt);
     if (info.zig_name.len == 0) info.zig_name = try self.localName(d.name);
 
-    const init_code = if (d.type_annotation != null)
-        try expr_mod.emitDeclaredValue(self, d.value, vt)
-    else
-        try expr_mod.emitExpr(self, d.value);
+    const init_code = blk: {
+        if (d.is_const) {
+            if (self.state.comptime_node_values.get(d.value) orelse self.state.const_values.get(d.name)) |cval| {
+                if (unit_mod.constValueZig(self, node, vt, cval) catch null) |txt| {
+                    break :blk txt;
+                }
+            }
+        }
+        if (d.type_annotation != null) {
+            break :blk try expr_mod.emitDeclaredValue(self, d.value, vt);
+        } else {
+            break :blk try expr_mod.emitExpr(self, d.value);
+        }
+    };
 
     if (self.state.addr_taken_decls.contains(d.value)) {
         // The compiler recorded `&name` somewhere in this body, so the storage

@@ -175,6 +175,8 @@ pub const Global = struct {
     fn_key: ?[]const u8 = null,
     /// Module namespace value (`$m = std.fmt;`) — no runtime representation.
     module_path: ?[]const u8 = null,
+    is_static_const: bool = false,
+    const_text: ?[]const u8 = null,
 };
 
 pub const ParamInfo = struct {

@@ -216,6 +216,9 @@ fn ctypeFromIr(
         if (payload == .c_str) return .{ .optional_c_str = {} };
         if (payload == .ptr) {
             const inner = payload.ptr.*;
+            if (inner == .ptr) {
+                return externFail(state, loc, "Pointer-to-pointer extern types are not supported", .{});
+            }
             if (!isExternPointee(inner)) {
                 return externFail(state, loc, "Unsupported C type '{s}' in extern signature", .{externTypeDisplay(state, node, t)});
             }
@@ -234,6 +237,9 @@ fn ctypeFromIr(
     }
     if (t == .c_str) return .{ .c_str = {} };
     if (t == .ptr) {
+        if (t.ptr.* == .ptr) {
+            return externFail(state, loc, "Pointer-to-pointer extern types are not supported", .{});
+        }
         if (!isExternPointee(t.ptr.*)) {
             return externFail(state, loc, "Unsupported C type '{s}' in extern signature", .{externTypeDisplay(state, node, t)});
         }

@@ -1044,7 +1044,16 @@ pub fn emitExpr(self: *Emitter, node: *ast_mod.Node) anyerror![]const u8 {
         },
         .struct_init => |si| return emitStructLiteral(self, node, &si, try self.valueType(node)),
         .unwrap_expr => |u| return emitOptionalUnwrap(self, node, &u),
-        .comptime_expr => |ce| return emitExpr(self, ce.expr),
+        .comptime_expr => |ce| {
+            if (self.state.comptime_node_values.get(node) orelse self.state.comptime_node_values.get(ce.expr)) |cval| {
+                if (self.valueType(node) catch null) |vt| {
+                    if (unit_mod.constValueZig(self, node, vt, cval) catch null) |txt| {
+                        return txt;
+                    }
+                }
+            }
+            return emitExpr(self, ce.expr);
+        },
         .try_expr => |t| return emitTryExpr(self, node, &t),
         .error_expr => |e| return emitErrorExpr(self, node, &e),
         .if_expr => |i| return stmt_mod.emitIfValue(self, node, &i),
@@ -2571,7 +2580,7 @@ fn emitZeroed(self: *Emitter, node: *ast_mod.Node, vt: ValType) anyerror![]const
     switch (vt.kind) {
         // Immediates are explicitly typed: `print(@zeroed(i64))` must not leave
         // Zig to infer a `comptime_int`.
-        .int, .float => return std.fmt.allocPrint(a, "@as({s}, 0)", .{vt.zig}),
+        .int, .float => return std.fmt.allocPrint(a, "0", .{}),
         .bool => return if (std.mem.eql(u8, vt.zig, "bool"))
             "@as(bool, false)"
         else
@@ -2600,8 +2609,8 @@ fn emitZeroed(self: *Emitter, node: *ast_mod.Node, vt: ValType) anyerror![]const
             };
             if (len == 0) return std.fmt.allocPrint(a, "{s}{{}}", .{vt.zig});
             const zero = try emitZeroed(self, node, elem.*);
-            return std.fmt.allocPrint(a, "@as({s}, [1]{s}{{ {s} }} ** {d})", .{
-                vt.zig, elem.zig, zero, len,
+            return std.fmt.allocPrint(a, "[1]{s}{{ {s} }} ** {d}", .{
+                elem.zig, zero, len,
             });
         },
         .struct_ => {

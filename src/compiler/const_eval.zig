@@ -328,8 +328,8 @@ fn noteDiag(state: *CompilerState, node: *ast.Node) void {
 fn constValueToString(state: *CompilerState, val: ConstValue) anyerror!?[]const u8 {
     return switch (val) {
         .string => |s| s,
-        .i64 => |n| try std.fmt.allocPrint(state.allocator, "{d}", .{n}),
-        .f64 => |f| try std.fmt.allocPrint(state.allocator, "{d}", .{f}),
+        .i64 => |n| try std.fmt.allocPrint(state.comptimeAlloc(), "{d}", .{n}),
+        .f64 => |f| try std.fmt.allocPrint(state.comptimeAlloc(), "{d}", .{f}),
         .bool => |b| if (b) "true" else "false",
         .null => "null",
         else => null,
@@ -388,7 +388,7 @@ pub fn evalBinaryOp(state: *CompilerState, op: []const u8, left_val: ConstValue,
         }
         if (left_val == .f64 and right_val == .f64) return .{ .f64 = left_val.f64 + right_val.f64 };
         if (left_val == .string and right_val == .string) {
-            const joined = try std.mem.concat(state.allocator, u8, &[_][]const u8{ left_val.string, right_val.string });
+            const joined = try std.mem.concat(state.comptimeAlloc(), u8, &[_][]const u8{ left_val.string, right_val.string });
             return .{ .string = joined };
         }
         return null;
@@ -594,8 +594,8 @@ fn evalExprInner(state: *CompilerState, scope: ?*ComptimeScope, n: *ast.Node) an
             return try evalBinaryOp(state, b.operator, left_val, right_val);
         },
         .array_literal => |arr| {
-            const carr = try state.allocator.create(ConstArray);
-            carr.* = ConstArray.init(state.allocator);
+            const carr = try state.comptimeAlloc().create(ConstArray);
+            carr.* = ConstArray.init(state.comptimeAlloc());
             try carr.ensureCapacity(arr.elements.len);
             for (arr.elements) |elem| {
                 const evaled = (try evalExpr(state, scope, elem)) orelse return null;
@@ -608,8 +608,8 @@ fn evalExprInner(state: *CompilerState, scope: ?*ComptimeScope, n: *ast.Node) an
             if (s.type_expr) |te| {
                 if (te.* == .primary) type_name = te.primary.name;
             }
-            const cstruct = try state.allocator.create(ConstStruct);
-            cstruct.* = ConstStruct.init(state.allocator, type_name);
+            const cstruct = try state.comptimeAlloc().create(ConstStruct);
+            cstruct.* = ConstStruct.init(state.comptimeAlloc(), type_name);
             for (s.fields) |f| {
                 const fval = (try evalExpr(state, scope, f.value)) orelse return null;
                 try cstruct.fields.put(f.name, fval);
@@ -708,7 +708,7 @@ fn evalExprInner(state: *CompilerState, scope: ?*ComptimeScope, n: *ast.Node) an
                     const right_val = (try evalExpr(state, scope, c.args[2])) orelse return null;
                     const left_s = (try constValueToString(state, left_val)) orelse return null;
                     const right_s = (try constValueToString(state, right_val)) orelse return null;
-                    const joined = try std.mem.concat(state.allocator, u8, &[_][]const u8{ left_s, right_s });
+                    const joined = try std.mem.concat(state.comptimeAlloc(), u8, &[_][]const u8{ left_s, right_s });
                     return .{ .string = joined };
                 }
             }
@@ -1163,12 +1163,12 @@ pub fn evalComptimeCall(state: *CompilerState, scope: ?*ComptimeScope, call: *co
         const prop_name = call.callee.member.property.primary.name;
         if (call.callee.member.object.* == .primary and state.structs.contains(call.callee.member.object.primary.name)) {
             const sname = call.callee.member.object.primary.name;
-            fn_name = try std.fmt.allocPrint(state.allocator, "{s}::{s}", .{ sname, prop_name });
+            fn_name = try std.fmt.allocPrint(state.comptimeAlloc(), "{s}::{s}", .{ sname, prop_name });
         } else {
             const obj_val = (try evalExpr(state, scope, call.callee.member.object)) orelse return null;
             if (obj_val == .struct_val) {
                 self_val = obj_val;
-                fn_name = try std.fmt.allocPrint(state.allocator, "{s}::{s}", .{ obj_val.struct_val.type_name, prop_name });
+                fn_name = try std.fmt.allocPrint(state.comptimeAlloc(), "{s}::{s}", .{ obj_val.struct_val.type_name, prop_name });
             } else {
                 return null;
             }

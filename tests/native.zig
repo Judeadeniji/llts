@@ -1173,3 +1173,57 @@ test "native execution: unblocked syscall wrappers (getcwd, uname, sysinfo, epol
     ;
     try expectNativeStdout(allocator, src, "1\n1\n1\n1\n1\n1\n1\n1\n");
 }
+
+test "emitter: @comptime table compiles to true static table" {
+    const allocator = std.testing.allocator;
+    const src =
+        \\@const $TABLE: [3]i64 = @comptime [10, 20, 30];
+        \\pub @func main() {
+        \\    print(TABLE[0], TABLE[1], TABLE[2]);
+        \\}
+    ;
+    try expectNativeEmitContains(allocator, src, "pub const lls_g_TABLE: [3]i64 = .{ 10, 20, 30 };");
+}
+
+test "native execution: @comptime type resolution not unknown" {
+    const allocator = std.testing.allocator;
+    const src =
+        \\pub @func main() {
+        \\    print(@typeOf(@comptime [1, 2, 3]));
+        \\    print(@typeOf(@comptime {
+        \\        $arr: [2]i64 = [10, 20];
+        \\        arr;
+        \\    }));
+        \\}
+    ;
+    try expectNativeStdout(allocator, src, "[3]i64\n[2]i64\n");
+}
+
+test "native execution: @const static table with @comptime loop and struct array" {
+    const allocator = std.testing.allocator;
+    const src =
+        \\@struct Entry {
+        \\    name: string;
+        \\    score: i64;
+        \\}
+        \\@const $LOOKUP: [4]i64 = @comptime {
+        \\    $arr: [4]i64 = [0, 0, 0, 0];
+        \\    @for (0..4) |i| {
+        \\        arr[i] = (i + 1) * 10;
+        \\    }
+        \\    arr;
+        \\};
+        \\@const $ENTRIES: [2]Entry = @comptime {
+        \\    $res: [2]Entry = [Entry { name: "alice", score: 99 }, Entry { name: "bob", score: 88 }];
+        \\    res;
+        \\};
+        \\pub @func main() {
+        \\    print(LOOKUP[0], LOOKUP[1], LOOKUP[2], LOOKUP[3]);
+        \\    print(ENTRIES[0].name, ENTRIES[0].score, ENTRIES[1].name, ENTRIES[1].score);
+        \\
+        \\    @const $LOCAL_TABLE = @comptime [7, 8, 9];
+        \\    print(LOCAL_TABLE[0], LOCAL_TABLE[1], LOCAL_TABLE[2]);
+        \\}
+    ;
+    try expectNativeStdout(allocator, src, "10 20 30 40\nalice 99 bob 88\n7 8 9\n");
+}

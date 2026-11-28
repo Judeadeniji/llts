@@ -370,6 +370,8 @@ pub const CompilerState = struct {
     /// Owns type IR for the lifetime of the compile so typecheck/codegen can
     /// share resolved types after analysis.
     type_arena: std.heap.ArenaAllocator,
+    /// Owns heap allocations for compile-time evaluated constants (arrays, structs, tuples).
+    comptime_arena: std.heap.ArenaAllocator,
     loops: std.ArrayList(LoopTracker) = .empty,
     exprs: std.ArrayList(ExprTracker) = .empty,
     /// Labeled `@switch` loop heads, innermost last.
@@ -385,6 +387,7 @@ pub const CompilerState = struct {
     global_consts: std.StringHashMap(void),
     ready_global_consts: std.StringHashMap(void),
     const_values: std.StringHashMap(const_eval.ConstValue),
+    comptime_node_values: std.AutoHashMap(*ast.Node, const_eval.ConstValue),
     native_globals: std.StringHashMap(void),
     /// Native `@extern` declarations keyed by module-qualified source name.
     externs: std.StringHashMap(ExternInfo),
@@ -523,6 +526,11 @@ pub const CompilerState = struct {
         return .{ .allocator = self.type_arena.allocator() };
     }
 
+    /// Comptime values allocator with compile-lifetime ownership.
+    pub fn comptimeAlloc(self: *CompilerState) std.mem.Allocator {
+        return self.comptime_arena.allocator();
+    }
+
     /// Runtime builtins and native extern functions are terminal callables: they
     /// have no LLTS body to typecheck, reach, or emit.
     pub fn isNativeCallable(self: *const CompilerState, name: []const u8) bool {
@@ -576,6 +584,7 @@ pub fn create(allocator: std.mem.Allocator) !CompilerState {
         .method_index = std.StringHashMap(std.ArrayList([]const u8)).init(allocator),
         .generic_arena = std.heap.ArenaAllocator.init(allocator),
         .type_arena = std.heap.ArenaAllocator.init(allocator),
+        .comptime_arena = std.heap.ArenaAllocator.init(allocator),
         .defer_stacks = std.AutoHashMap(i32, std.ArrayListUnmanaged(DeferEntry)).init(allocator),
         .global_vars = std.StringHashMap(void).init(allocator),
         .global_types = std.StringHashMap([]const u8).init(allocator),
@@ -583,6 +592,7 @@ pub fn create(allocator: std.mem.Allocator) !CompilerState {
         .global_consts = std.StringHashMap(void).init(allocator),
         .ready_global_consts = std.StringHashMap(void).init(allocator),
         .const_values = std.StringHashMap(const_eval.ConstValue).init(allocator),
+        .comptime_node_values = std.AutoHashMap(*ast.Node, const_eval.ConstValue).init(allocator),
         .native_globals = std.StringHashMap(void).init(allocator),
         .externs = std.StringHashMap(ExternInfo).init(allocator),
         .extern_calls = std.AutoHashMap(*ast.Node, []const u8).init(allocator),
@@ -738,6 +748,7 @@ pub fn deinit(self: *CompilerState) void {
     self.instance_methods.deinit();
     self.generic_arena.deinit();
     self.type_arena.deinit();
+    self.comptime_arena.deinit();
     var dit = self.defer_stacks.iterator();
     while (dit.next()) |e| e.value_ptr.deinit(self.allocator);
     self.defer_stacks.deinit();
@@ -748,9 +759,8 @@ pub fn deinit(self: *CompilerState) void {
     self.global_type_irs.deinit();
     self.global_consts.deinit();
     self.ready_global_consts.deinit();
-    var cv_it = self.const_values.valueIterator();
-    while (cv_it.next()) |vp| const_eval.deinitConstValue(vp.*, self.allocator);
     self.const_values.deinit();
+    self.comptime_node_values.deinit();
     self.native_globals.deinit();
     var exit = self.externs.valueIterator();
     while (exit.next()) |e| self.allocator.free(e.params);
