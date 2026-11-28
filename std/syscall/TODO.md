@@ -74,15 +74,19 @@ which entries below are marked `[!]`.
 3. **[RESOLVED] Function pointers in extern signatures.** Added `@func(...)` and
    `?@func(...)` support in extern signatures and extern structs. Native emitter
    generates C ABI thunks (`callconv(.c)`) with active runtime context routing.
-4. **No double indirection (`**T`).** Blocks `exec*` argument vectors,
-   `getaddrinfo`, `posix_memalign`, and any C API that allocates through an
-   out-pointer.
+4. **No `**T` out-pointers.** `**T` type expressions parse and already appear
+   in extern signatures (`posix_memalign` takes `*?*u8`), but the language
+   still rejects taking the address of a pointer or of an array element
+   (`&p` where `p: *T`) to form a `**T` argument. Blocks
+   `exec*` argument vectors (which is why `execve` was removed), `getaddrinfo`,
+   `posix_memalign`, and the `_r` passwd/group calls.
 5. **[RESOLVED] Scalar pointers (`*i32`).** Scalar pointers work in extern
    signatures and expressions; the `IntCell`/`IdCell` wrapper structs remain as
    harmless ABI helpers.
 6. **No pointer arithmetic or pointer casts.** Blocks generic `sockaddr`
-   handling, walking `dirent` buffers, and returning borrowed C memory as
-   slices.
+   handling, walking linked results (`addrinfo`) and variable-length event
+   records (`inotify`, `fanotify`), and returning borrowed C memory as slices
+   or structs (`getlogin`, `ttyname`, `ctermid`, non-`_r` passwd/group).
 7. **[RESOLVED] C-to-LLTS string conversion and vice versa.** `@as(string, c_str)`
    / `from_c_str` and `@as(c_str, str)` / `to_c_str` support bidirectional
    conversions between `string` and `c_str` (including `?string` and `?c_str`),
@@ -90,10 +94,10 @@ which entries below are marked `[!]`.
    NUL-termination for runtime strings.
 8. **Struct arrays in literals.** Array fields can only be initialized from a
    named temporary today; inline `[N]u8{...}` is rejected. This is an
-   ergonomics issue once blocker 1 is fixed.
-9. **Variadic externs.** True varargs are supported and used by `ioctl` and
-   `syscall`; fixed-arity entry points (`open`, `fcntl`, `prctl`) are still
-   declared with their concrete trailing parameters.
+   ergonomics gap that outlived the layout work in blocker 1.
+9. **[RESOLVED] Variadic externs.** True varargs are supported and used by
+   `ioctl` and `syscall`; fixed-arity entry points (`open`, `fcntl`, `prctl`)
+   are still declared with their concrete trailing parameters.
 10. **Resolved enum members and imported extern types** were fixed on this
     branch and are prerequisites for the modules above.
 
@@ -129,7 +133,8 @@ which entries below are marked `[!]`.
 - `[x]` `openat` (with `AT_FDCWD`)
 - `[x]` `creat`
 - `[x]` `open64`, `openat64` (alias; no separate wrapper)
-- `[!]` `mkstemp`, `mkostemp`, `mkdtemp` (libc helpers over `open`/`mkdir`; blocker 7)
+- `[x]` `mkstemp` (as `TempFile`), `mkdtemp`
+- `[ ]` `mkostemp` (same template rewrite, with extra `open` flags)
 - `[x]` `shm_open`, `shm_unlink`
 
 ## File metadata (`stat.lls`)
@@ -141,7 +146,7 @@ which entries below are marked `[!]`.
 - `[x]` `chown`, `fchown`, `lchown`, `fchownat`
 - `[x]` `utimensat`, `futimens`
 - `[x]` `mknod`, `mknodat`, `mkfifo`, `mkfifoat`
-- `[!]` `readlink`, `readlinkat` (also blocker 7)
+- `[x]` `readlink`, `readlinkat`
 
 ## Paths, links and permissions (`dir.lls`)
 
@@ -151,17 +156,20 @@ which entries below are marked `[!]`.
 - `[x]` `rename`, `renameat` (`renameat2` is raw-only)
 - `[x]` `mkdir`, `mkdirat`
 - `[x]` `chdir`, `fchdir`
-- `[!]` `getcwd`, `getwd`, `get_current_dir_name` (blocker 7)
+- `[x]` `getcwd`, `get_current_dir_name`
+- `[ ]` `getwd` (deprecated; caller-supplied fixed buffer)
 - `[x]` `chroot`
 - `[x]` `access`, `faccessat`, `eaccess`, `euidaccess`
-- `[!]` `realpath` (blocker 7)
+- `[x]` `realpath`
 
 ## Directories (`dir.lls`)
 
 - `[x]` `opendir`, `fdopendir`, `closedir`, `readdir` (`readdir_r` omitted:
   deprecated by glibc)
 - `[x]` `rewinddir`, `seekdir`, `telldir`, `dirfd`
-- `[!]` `scandir`, `scandirat`, `alphasort`, `versionsort` (callbacks)
+- `[!]` `scandir`, `scandirat`, `alphasort`, `versionsort` (callbacks are
+  supported, but the `struct dirent **` result needs pointer arithmetic;
+  blocker 6)
 - `[x]` `getdirentries` (glibc wrapper; raw `getdents64` also available via
   the syscall escape hatch)
 
@@ -176,7 +184,8 @@ which entries below are marked `[!]`.
 - `[x]` `getresuid`, `getresgid`
 - `[x]` `getgroups`, `setgroups`, `initgroups`, `getgrouplist`
 - `[x]` `getsid`, `setsid`, `getpgid`, `setpgid`, `getpgrp`, `setpgrp`
-- `[!]` `getlogin`, `getlogin_r` (blocker 7)
+- `[ ]` `getlogin_r` (caller-supplied buffer)
+- `[!]` `getlogin` (borrowed static buffer; blocker 6)
 - `[x]` `daemon`
 - `[ ]` `_exit` is not planned; `exit` is the public path
 
@@ -186,7 +195,7 @@ which entries below are marked `[!]`.
 - `[!]` `execv`, `execvp`, `execvpe`, `execve`, `execveat`, `fexecve`,
   `execl`, `execle`, `execlp` (blocker 4; `execl*` additionally need sentinel
   varargs)
-- `[!]` `posix_spawn`, `posix_spawnp` (callback/attr structs)
+- `[!]` `posix_spawn`, `posix_spawnp` (`argv` needs `**T`; blocker 4)
 - `[x]` `wait`, `waitpid` (status inspectable via `wait_status`, `wifexited`, `wexitstatus`, etc.)
 - `[x]` `pause`
 - `[x]` `sleep`, `usleep`, `alarm`
@@ -196,7 +205,9 @@ which entries below are marked `[!]`.
 
 - `[!]` `signal`, `sigaction`, `bsd_signal`, `sysv_signal`, `ssignal`,
   `gsignal`, `siginterrupt`, `sigset`, `sighold`, `sigrelse`, `sigignore`,
-  `sigpause`, `sigstack` (callbacks or legacy C-only interfaces)
+  `sigpause`, `sigstack` (function pointers are supported, but
+  `struct sigaction` stores its handler in a union, which the language has no
+  type for; the rest are legacy C-only interfaces)
 - `[x]` `kill`, `killpg`, `raise`
 - `[x]` `sigqueue` (`union sigval` passed as its pointer-sized `i64` payload)
 - `[x]` `sigemptyset`, `sigfillset`, `sigaddset`, `sigdelset`,
@@ -207,16 +218,17 @@ which entries below are marked `[!]`.
 - `[x]` `sigaltstack`
 - `[x]` `psignal`, `psiginfo`
 - `[ ]` `sigreturn` (raw only; not useful from a libc wrapper)
-- `[!]` `signalfd` (struct layout plus a readable fd type)
+- `[ ]` `signalfd` (struct layout plus a readable fd type)
 
 ## Time and timers (`time.lls`)
 
 - `[x]` `time`
 - `[x]` `clock_gettime`, `clock_settime`, `clock_getres`, `clock_nanosleep`, `nanosleep`
 - `[x]` `clock_getcpuclockid`
-- `[!]` `getitimer`, `setitimer`
+- `[ ]` `getitimer`, `setitimer` (`itimerval` is a plain nested extern
+  struct)
 - `[!]` `timer_create`, `timer_delete`, `timer_settime`, `timer_gettime`,
-  `timer_getoverrun` (callback in `sigevent`)
+  `timer_getoverrun` (`sigevent` carries its handler in a union)
 - `[x]` `adjtime`
 - `[x]` `mktime`, `timegm`, `timelocal`, `difftime`, `tzset` (libc date math)
 - `[!]` `strftime`, `strptime`, `localtime`, `gmtime`, `ctime`, `asctime`
@@ -250,7 +262,8 @@ which entries below are marked `[!]`.
 - `[x]` `getsockopt`, `setsockopt`
 - `[x]` `sockatmark`, `isfdtype`
 - `[!]` `getaddrinfo`, `freeaddrinfo`, `getnameinfo`, `gai_strerror`
-  (blocker 4; libc resolver, not a direct syscall)
+  (blockers 4 and 6: resolver results are `addrinfo` lists; not a direct
+  syscall)
 
 Planned typed surface: `RequestedAddressFamily` (`Inet`, `Inet6`, `Unix`),
 `SocketKind` (`Stream`, `Datagram`, `SequentialPacket`), `Address` as a
@@ -262,22 +275,28 @@ nominal struct with constructors rather than a raw `sockaddr`, and
 - `[ ]` `select`, `pselect` (`fd_set` is a fixed bitset, now expressible)
 - `[x]` `poll` (with `poll_one` and slice `poll`; `pollfd` layout)
 - `[ ]` `ppoll` (`pollfd` layout and `SigSet` are now available)
-- `[!]` `epoll_create`, `epoll_create1`, `epoll_ctl`, `epoll_wait`,
-  `epoll_pwait`, `epoll_pwait2` (event struct layout)
+- `[x]` `epoll_create1`, `epoll_ctl`, `epoll_wait` (with `EpollEvent`)
+- `[ ]` `epoll_create`, `epoll_pwait`, `epoll_pwait2` (`CEpollEvent` layout
+  and `SigSet` are available)
 
 ## Event, timer and notification descriptors (`event.lls`)
 
 - `[x]` `eventfd`, `eventfd_read`, `eventfd_write`
-- `[!]` `timerfd_create`, `timerfd_gettime`, `timerfd_settime`
+- `[ ]` `timerfd_create`, `timerfd_gettime`, `timerfd_settime`
+  (`itimerspec` is a plain nested extern struct)
 - `[!]` `inotify_init`, `inotify_init1`, `inotify_add_watch`,
-  `inotify_rm_watch` (path conversion is fine; event struct layout is not)
-- `[!]` `fanotify_init`, `fanotify_mark`
-- `[!]` `signalfd`
+  `inotify_rm_watch` (variable-length event records need pointer arithmetic;
+  blocker 6)
+- `[!]` `fanotify_init`, `fanotify_mark` (same record-walking requirement;
+  blocker 6)
+- `[ ]` `signalfd` (`SigSet` and the fixed `signalfd_siginfo` layout suffice)
 
 ## Users and groups (`user.lls`)
 
-All `[!]` on `struct passwd`/`struct group` layout; the `_r` variants also
-need caller buffers and `**` out-pointers.
+All `[!]` on out-pointers and borrowed C memory: the `_r` variants write
+through `struct passwd **` / `struct group **` (blocker 4), and the plain
+variants return libc-owned static structs (blocker 6). The struct layouts
+themselves are expressible now.
 
 - `[!]` `getpwnam`, `getpwuid`, `getpwent`, `fgetpwent`
 - `[!]` `getpwnam_r`, `getpwuid_r`, `getpwent_r`, `fgetpwent_r`
@@ -293,16 +312,17 @@ need caller buffers and `**` out-pointers.
 - `[ ]` `cfmakeraw`, `cfgetispeed`, `cfsetispeed`, `cfgetospeed`, `cfsetospeed`, `cfsetspeed`
 - `[x]` `tcgetpgrp`, `tcsetpgrp`, `tcgetsid`, `tcdrain`, `tcflow`, `tcflush`,
   `tcsendbreak`
-- `[!]` `ttyname`, `ttyname_r`, `ctermid`, `ttyslot` (string conversion)
+- `[ ]` `ttyname_r`, `ttyslot`
+- `[!]` `ttyname`, `ctermid` (return static buffers; blocker 6)
 
 ## System information (`system.lls`)
 
-- `[!]` `uname` (`utsname` layout)
-- `[!]` `gethostname`, `sethostname`, `getdomainname`, `setdomainname`
+- `[x]` `uname` (as `UtsInfo`; `utsname` layout)
+- `[x]` `gethostname`, `sethostname`, `getdomainname`, `setdomainname`
   (fixed char arrays plus string conversion)
 - `[x]` `sysconf`, `pathconf`, `fpathconf`
 - `[x]` `getauxval`
-- `[!]` `sysinfo` (struct layout)
+- `[x]` `sysinfo` (struct layout)
 - `[x]` `get_nprocs`, `get_nprocs_conf`, `get_phys_pages`, `get_avphys_pages`
 - `[x]` `gethostid`
 - `[x]` `personality`
@@ -313,35 +333,40 @@ need caller buffers and `**` out-pointers.
 ## Resources, scheduling and priority (`system.lls`)
 
 - `[x]` `getrlimit`, `setrlimit`, `prlimit` (`rlimit` layout)
-- `[!]` `getrusage` (struct layout)
+- `[x]` `getrusage` (struct layout)
 - `[x]` `getpriority`, `setpriority`, `nice`
 - `[x]` `sched_get_priority_max`, `sched_get_priority_min`, `sched_yield`
-- `[!]` `sched_getparam`, `sched_setparam`, `sched_getscheduler`,
-  `sched_setscheduler`, `sched_rr_get_interval` (struct layout)
-- `[!]` `sched_getaffinity`, `sched_setaffinity` (`cpu_set_t` layout)
+- `[ ]` `sched_getparam`, `sched_setparam`, `sched_getscheduler`,
+  `sched_setscheduler`, `sched_rr_get_interval` (`sched_param` is a plain
+  `i32` struct)
+- `[ ]` `sched_getaffinity`, `sched_setaffinity` (`cpu_set_t` is a fixed
+  128-byte bitset, expressible as `[16]u64`)
 
 ## Advisory locking (`io.lls`)
 
 - `[x]` `flock`
-- `[!]` `fcntl` record locks (`F_GETLK`, `F_SETLK`, `F_SETLKW`; `struct flock`
-  layout)
-- `[!]` `lockf` (same `struct flock` requirement)
+- `[ ]` `fcntl` record locks (`F_GETLK`, `F_SETLK`, `F_SETLKW`; the `struct
+  flock` layout is expressible, but the generic `fcntl` wrapper passes `i64`,
+  so these need a typed entry point)
+- `[ ]` `lockf` (`fd`/`cmd`/`len` only; no struct)
 
 ## System V IPC (`ipc.lls`)
 
-- `[!]` `shmget`, `shmat`, `shmdt`, `shmctl` (struct layout; `shmat` returns
-  an address)
+- `[!]` `shmget`, `shmat`, `shmdt`, `shmctl` (`shmat` returns an address that
+  needs casting; blocker 6)
 - `[!]` `semget`, `semop`, `semtimedop`, `semctl` (`union semun` needs
   explicit per-command wrappers)
-- `[!]` `msgget`, `msgsnd`, `msgrcv`, `msgctl` (struct layout)
+- `[!]` `msgget`, `msgsnd`, `msgrcv`, `msgctl` (variable-length message
+  payloads need pointer casts; blocker 6)
 - `[x]` `ftok`
 
 Prefer `shm_open`/`mmap` for new code; System V IPC is completeness only.
 
 ## Extended attributes (`xattr.lls`)
 
-All `[!]` until string conversion and layout/casting rules are settled; the
-value buffers themselves can be slices.
+All `[!]` until pointer casts and nullable buffer probes are settled; string
+conversion is done, and the value buffers themselves can be slices, but
+`listxattr` returns NUL-separated name lists (blocker 6).
 
 - `[!]` `getxattr`, `lgetxattr`, `fgetxattr`
 - `[!]` `setxattr`, `lsetxattr`, `fsetxattr`
@@ -384,13 +409,18 @@ stdlib modules:
 
 ## Suggested order
 
-1. Unblock C layout (blocker 1) and add `@sizeOf` agreement (blocker 2); this
-   unlocks stat, time, polling, sockets, terminals, users, resources.
-2. `io.lls`: `pread`/`pwrite`, `ftruncate`, `fsync`, `dup`, `pipe`, `fcntl`
-   basics, `mkdir`/`rmdir`/`rename`/`link`, `chdir`/`getcwd`.
-3. `time.lls` with `time`, `clock_gettime`, `nanosleep`.
-4. `process.lls`: identity, `waitpid`, `getrlimit`, `sysconf`.
-5. `signal.lls`: sets, mask, `kill`, `raise` (handlers wait on callbacks).
-6. `poll.lls` and `socket.lls`; then `event.lls`.
-7. Completeness passes: `user.lls`, `term.lls`, `ipc.lls`, `xattr.lls`,
+Layout, `@sizeOf`, scalar pointers, function pointers, string conversion, and
+varargs are done, and the descriptor, stat, path, socket, poll, and system
+layers exist. What remains, in dependency order:
+
+1. Land `**T` out-pointers (blocker 4); this unblocks `exec*`, `posix_spawn`,
+   `getaddrinfo`, `posix_memalign`, and the `_r` passwd/group calls.
+2. Close the cheap gaps: `select`/`pselect`, `ppoll`, `epoll_pwait*`,
+   `timerfd_*`, `signalfd`, `cfmakeraw` and the baud helpers, `sched_*`,
+   `sched_{get,set}affinity`, `mkostemp`, `getlogin_r`, `ttyname_r`.
+3. Signal handlers (`signal`, `sigaction`, `siginterrupt`) once callbacks in
+   exported signatures are settled.
+4. Pointer arithmetic (blocker 6) for `inotify`/`fanotify`, borrowed lookup
+   results (`ttyname`, `ctermid`, `getlogin`), and `scandir` callbacks.
+5. Completeness passes: `user.lls`, `ipc.lls` (SysV shm/sem/msg), `xattr.lls`,
    privileged mounts.
