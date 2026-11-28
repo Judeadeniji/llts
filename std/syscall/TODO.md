@@ -74,12 +74,16 @@ which entries below are marked `[!]`.
 3. **[RESOLVED] Function pointers in extern signatures.** Added `@func(...)` and
    `?@func(...)` support in extern signatures and extern structs. Native emitter
    generates C ABI thunks (`callconv(.c)`) with active runtime context routing.
-4. **No `**T` out-pointers.** `**T` type expressions parse and already appear
-   in extern signatures (`posix_memalign` takes `*?*u8`), but the language
-   still rejects taking the address of a pointer or of an array element
-   (`&p` where `p: *T`) to form a `**T` argument. Blocks
-   `exec*` argument vectors (which is why `execve` was removed), `getaddrinfo`,
-   `posix_memalign`, and the `_r` passwd/group calls.
+4. **`**T` out-pointers (in progress).** Address-of now reaches pointer
+   slots: `&p` where `p: *T` is `**T`, `p: ?*T` is `*?*T`, and `&argv[i]` on a
+   `?c_str` element is `*?*c_str` (design step 1, see
+   `docs/design/double-pointers.md`). Addressed locals are emitted writable, so
+   a callee storing through the pointer is observed by the binding. Still
+   missing: `**T` in *extern* signatures is rejected, the bytecode backend has
+   no indirect bindings for addressed pointer locals, and the wrappers below
+   are not re-added (which is why `execve` was removed). Blocks
+   `exec*` argument vectors, `getaddrinfo`, `posix_memalign`, and the `_r`
+   passwd/group calls.
 5. **[RESOLVED] Scalar pointers (`*i32`).** Scalar pointers work in extern
    signatures and expressions; the `IntCell`/`IdCell` wrapper structs remain as
    harmless ABI helpers.

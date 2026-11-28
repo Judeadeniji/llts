@@ -62,6 +62,13 @@ You can take the address of:
 - Nominal struct instances: `&struct_val` $\to$ `*StructName`
 - Sized fixed arrays: `&array_val` $\to$ `*[N]T`
 - Unsized slices: `&slice_val` $\to$ `*[]T`
+- Pointer bindings: `&p` where `p: *T` $\to$ `**T`, and where `p: ?*T` $\to$ `*?*T`.
+  This is how C out-parameters are formed; the binding's storage becomes
+  writable, so a callee may store a pointer through the address it is given.
+  ```llts
+  $p: ?*u8 = null;
+  $out: *?*u8 = &p;   # e.g. posix_memalign(&p, 16, 64)
+  ```
 
 ### 3.2 Rejected Targets (Compile-Time Errors)
 
@@ -74,16 +81,7 @@ $p = &x;
 ```
 *Rationale:* In systems code, scalar values are register-allocated or stack-copied with zero overhead. Allowing arbitrary scalar pointers complicates escape analysis, aliasing analysis, and compiler register optimization.
 
-#### 2. Existing Pointers (No `**T`)
-Taking the address of a pointer is rejected:
-```llts
-$v = Vector { x: 1.0, y: 2.0 };
-$p: *Vector = &v;
-# COMPILE ERROR: Cannot take the address of a pointer
-$pp = &p; 
-```
-
-#### 3. Optional Aggregates
+#### 2. Optional Aggregates
 Taking the address of an optional aggregate before unwrapping is rejected:
 ```llts
 $maybe_v: ?Vector = Vector { x: 1.0, y: 2.0 };
@@ -91,7 +89,7 @@ $maybe_v: ?Vector = Vector { x: 1.0, y: 2.0 };
 $p = &maybe_v; 
 ```
 
-#### 4. Immutable Constants
+#### 3. Immutable Constants
 Taking the address of a `@const` binding is rejected:
 ```llts
 @const $ORIGIN = Vector { x: 0.0, y: 0.0 };

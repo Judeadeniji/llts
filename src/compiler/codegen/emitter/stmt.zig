@@ -993,8 +993,10 @@ pub fn emitLocalDeclaration(self: *Emitter, node: *ast_mod.Node, d: *const ast_m
 
     // Index stores into `[]byte` / string views don't reassign the slice header,
     // so Zig wants `const` (same as `.slice` / `.pointer`). Use `var` only when
-    // the binding is actually reassigned.
-    const needs_var = info.reassigned or (info.assigned and vt.kind != .pointer and vt.kind != .slice and vt.kind != .string);
+    // the binding is actually reassigned, or when its address is taken and a
+    // callee may write through the pointer (`&p` out-parameters).
+    const addressed = self.state.addressed_decls.contains(d.value) and !self.state.addr_taken_decls.contains(d.value);
+    const needs_var = info.reassigned or addressed or (info.assigned and vt.kind != .pointer and vt.kind != .slice and vt.kind != .string);
     const kw = if (needs_var) "var" else "const";
     try self.writeIndent();
     try self.writer.print("{s} {s}: {s} = {s};\n", .{ kw, info.zig_name, vt.zig, init_code });

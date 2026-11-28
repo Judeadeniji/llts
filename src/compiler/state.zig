@@ -479,6 +479,15 @@ pub const CompilerState = struct {
     /// aggregate literal immortal, and the native emitter boxes the local in
     /// immortal heap instead of the Zig stack.
     addr_taken_decls: std.AutoHashMap(*const ast.Node, void),
+    /// Initializer node of every local that is the root of an `&place`
+    /// expression in its function body, whether or not the pointer escapes.
+    /// An addressed binding must be writable storage the emitter can hand out
+    /// (`var`, not `const`), independent of whether it also needs immortal
+    /// storage (`addr_taken_decls`). Recorded by `binding_facts`.
+    addressed_decls: std.AutoHashMap(*const ast.Node, void),
+    /// Parameters that are the root of an `&place` expression. Same split as
+    /// `addressed_decls` vs `addr_taken_params`.
+    addressed_params: std.AutoHashMap(*const ast.Param, void),
     /// Parameters whose own storage (`&param`) escapes the function. The native
     /// backend copies parameters into locals, so those copies need the same
     /// immortal boxing as address-taken locals.
@@ -558,6 +567,8 @@ pub fn create(allocator: std.mem.Allocator) !CompilerState {
     var state: CompilerState = .{
         .allocator = allocator,
         .addr_taken_decls = std.AutoHashMap(*const ast.Node, void).init(allocator),
+        .addressed_decls = std.AutoHashMap(*const ast.Node, void).init(allocator),
+        .addressed_params = std.AutoHashMap(*const ast.Param, void).init(allocator),
         .addr_taken_params = std.AutoHashMap(*const ast.Param, void).init(allocator),
         .escaping_params = std.AutoHashMap(*const ast.Param, void).init(allocator),
         .closure_params = std.AutoHashMap(*const ast.Param, u32).init(allocator),
@@ -802,6 +813,8 @@ pub fn deinit(self: *CompilerState) void {
     self.top_level_closure_ids.deinit(self.allocator);
     self.devirtualized_closures.deinit();
     self.addr_taken_decls.deinit();
+    self.addressed_decls.deinit();
+    self.addressed_params.deinit();
     self.addr_taken_params.deinit();
     self.escaping_params.deinit();
     self.closure_params.deinit();

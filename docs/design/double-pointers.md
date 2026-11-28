@@ -2,6 +2,10 @@
 
 Status: proposal. Companion to `std/syscall/TODO.md` blocker 4.
 
+Rollout: step 1 landed (address-of rule for pointer slots, `addressed_decls` /
+`addressed_params`, writable storage for addressed non-escaping locals). Steps
+2-5 remain.
+
 Scope: making `&place` legal when `place` holds a pointer, so LLTS can form and
 pass the `T **` arguments C APIs expect. Covers the type model, storage for
 address-taken pointer bindings, optional-pointer rules, and escape analysis.

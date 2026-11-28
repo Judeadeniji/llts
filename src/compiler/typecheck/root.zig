@@ -2078,9 +2078,12 @@ fn inferUnaryExpr(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAlloc, 
             return compiler_errors.compileFailFmt(state, "Cannot take the address of constant '{s}'", .{name});
         }
         if (ir.involvesUnknown(t)) return ir.TUnknown;
-        if (t == .ptr) {
-            return compiler_errors.compileFailFmt(state, "Cannot take the address of a pointer (no **T yet)", .{});
-        }
+        // `&p` where `p` holds a pointer yields a pointer to that slot: `**T`
+        // for `p: *T`, `*?*T` for `p: ?*T` (and `*?c_str` for an argv element).
+        // This is how C out-parameters are formed. Optional *aggregates* stay
+        // rejected: an inline optional has no storage a C callee could
+        // legitimately overwrite.
+        if (ir.isPointerSlot(t)) return try ta.ptrType(t);
         if (ir.optionalPayload(t) != null) {
             return compiler_errors.compileFailFmt(state, "Cannot take the address of an optional; use a non-optional aggregate", .{});
         }

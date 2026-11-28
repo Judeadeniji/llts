@@ -733,3 +733,60 @@ test "typecheck: @zeroed rejects a function value" {
     ;
     try helpers.expectCompileFail(allocator, src);
 }
+
+test "typecheck: address-of a pointer binding yields **T and *?*T" {
+    const allocator = std.testing.allocator;
+    const src =
+        \\@struct Point { x: i64; }
+        \\pub @func main() {
+        \\    $v: Point = Point { x: 1 };
+        \\    $p: *Point = &v;
+        \\    $pp: **Point = &p;
+        \\    $q: ?*Point = null;
+        \\    $qp: *?*Point = &q;
+        \\    print(v);
+        \\}
+    ;
+    var analyzed = try helpers.analyzeSource(allocator, src, null, true);
+    defer analyzed.deinit();
+}
+
+test "typecheck: address-of an optional aggregate is still rejected" {
+    const allocator = std.testing.allocator;
+    const src =
+        \\@struct Point { x: i64; }
+        \\pub @func main() {
+        \\    $maybe: ?Point = Point { x: 1 };
+        \\    $p = &maybe;
+        \\    print(p);
+        \\}
+    ;
+    try helpers.expectCompileFail(allocator, src);
+}
+
+test "typecheck: &p does not become *T" {
+    const allocator = std.testing.allocator;
+    const src =
+        \\@struct Point { x: i64; }
+        \\pub @func main() {
+        \\    $v: Point = Point { x: 1 };
+        \\    $p: *Point = &v;
+        \\    $not_a_pointer: *Point = &p;
+        \\    print(not_a_pointer);
+        \\}
+    ;
+    try helpers.expectCompileFail(allocator, src);
+}
+
+test "typecheck: address-of an argv element yields *?c_str" {
+    const allocator = std.testing.allocator;
+    const src =
+        \\pub @func main() {
+        \\    $argv: [2]?c_str = [null, null];
+        \\    $slot: *?c_str = &argv[0];
+        \\    print(argv.len);
+        \\}
+    ;
+    var analyzed = try helpers.analyzeSource(allocator, src, null, true);
+    defer analyzed.deinit();
+}

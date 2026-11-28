@@ -586,6 +586,22 @@ const Ctx = struct {
         };
     }
 
+    /// The named binding a place expression starts from: `obj` for `&obj`,
+    /// `&obj.field` and `&obj[i]`. Null for places that no binding backs.
+    fn placeRoot(place: *ast.Node) ?*ast.Node {
+        var root = place;
+        while (true) {
+            switch (root.*) {
+                .member => |m| root = m.object,
+                .index => |ix| root = ix.object,
+                .primary => break,
+                else => return null,
+            }
+        }
+        if (root.primary.kind != .identifier and root.primary.kind != .register) return null;
+        return root;
+    }
+
     /// Record that `&place` hands out a pointer that outlives this frame.
     ///
     /// Consumers rely on this: the bytecode backend allocates the binding's
@@ -598,22 +614,33 @@ const Ctx = struct {
     /// to outlive the frame.
     fn markAddrTaken(ctx: *Ctx, place: *ast.Node) anyerror!void {
         if (!ctx.in_function) return; // globals already live forever
-        var root = place;
-        while (true) {
-            switch (root.*) {
-                .member => |m| root = m.object,
-                .index => |ix| root = ix.object,
-                .primary => break,
-                else => return,
-            }
-        }
-        if (root.primary.kind != .identifier and root.primary.kind != .register) return;
+        // Escaping implies addressed: the slot has to be writable as well as
+        // long-lived.
+        try ctx.markAddressed(place);
+        const root = placeRoot(place) orelse return;
         const entry = ctx.lookup(root.primary.name) orelse return;
         switch (entry) {
             .decl => |decl_node| try ctx.state.addr_taken_decls.put(decl_node.declaration.value, {}),
             .param => |p| try ctx.state.addr_taken_params.put(p, {}),
             // Loop/if captures are re-bound per iteration by the backends; a
             // `&capture` is only reachable from inside that iteration.
+            .for_cap, .if_cap => {},
+        }
+    }
+
+    /// Record that `&place` was taken on this binding, regardless of whether the
+    /// pointer escapes. Both backends need it to make the storage writable; it
+    /// is a weaker fact than `addr_taken_*`, which additionally requires log
+    /// immorality. Recorded for every `&` in the body, not only escape sites.
+    fn markAddressed(ctx: *Ctx, place: *ast.Node) anyerror!void {
+        if (!ctx.in_function) return; // globals are already writable
+        const root = placeRoot(place) orelse return;
+        const entry = ctx.lookup(root.primary.name) orelse return;
+        switch (entry) {
+            .decl => |decl_node| try ctx.state.addressed_decls.put(decl_node.declaration.value, {}),
+            .param => |p| try ctx.state.addressed_params.put(p, {}),
+            // Captures are re-bound per iteration, so the backends never expose
+            // their storage directly.
             .for_cap, .if_cap => {},
         }
     }
@@ -781,6 +808,8 @@ const Ctx = struct {
                 if (std.mem.eql(u8, u.operator, "&")) {
                     // Merely taking an address does not escape the frame; the
                     // escape positions are the ones that call `noteEscape`.
+                    // It does make the binding's storage writable, though.
+                    try ctx.markAddressed(u.arg);
                     try ctx.walkPlaceRootAssigned(u.arg);
                 } else {
                     try ctx.walkExpr(u.arg);

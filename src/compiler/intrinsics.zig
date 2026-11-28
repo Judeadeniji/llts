@@ -302,7 +302,9 @@ pub fn typecheck(state: *CompilerState, env: *typecheck_root.Env, ta: ir.TypeAll
                 return compile_errors.compileFailFmt(state, "@addrOf does not accept optionals; unwrap first", .{});
             }
             const pointee = if (t == .ptr) t.ptr.* else t;
-            if (!ir.isAddressableAggregate(pointee)) {
+            // `@addrOf` yields a byte address of aggregate storage; it is not
+            // how `**T` out-pointers are formed, so it stays aggregate-only.
+            if (!ir.isAggregateBacked(pointee)) {
                 const d = try typecheck_root.ownDisplay(state, t);
                 return compile_errors.compileFailFmt(state, "@addrOf requires an aggregate or *T, got '{s}'", .{d});
             }

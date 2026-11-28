@@ -200,12 +200,29 @@ pub fn peelDefined(t: Type) Type {
 }
 
 /// True when `&x` is allowed: handle-backed aggregates (struct, array/`[]T`,
-/// tuple, shape). Scalars and pointers are not addressable (no stack places /
-/// `**T` yet).
+/// tuple, shape), plus pointers and optional pointers, whose slots may be
+/// addressed to form `**T` / `*?*T` out-parameters. Scalars and optional
+/// aggregates remain unaddressable.
 pub fn isAddressableAggregate(t: Type) bool {
+    return isAggregateBacked(t) or isPointerSlot(t);
+}
+
+/// True for handle-backed aggregates only (struct, array, tuple, shape).
+pub fn isAggregateBacked(t: Type) bool {
     return switch (peelDefined(t)) {
         .struct_, .array, .tuple, .shape => true,
         else => false,
+    };
+}
+
+/// True for types stored as a single machine-word pointer: `*T`, `c_str`, and
+/// their optionals (`?*T`, `?c_str`). Such a slot may be addressed to form the
+/// out-parameter spelling a C API expects (`T **`, `char **`).
+pub fn isPointerSlot(t: Type) bool {
+    const p = peelDefined(t);
+    return switch (p) {
+        .ptr, .c_str => true,
+        else => if (optionalPayload(p)) |payload| isPointerSlot(payload) else false,
     };
 }
 
