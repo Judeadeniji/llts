@@ -1462,6 +1462,9 @@ pub fn emitStrongCoercion(self: *Emitter, node: *ast_mod.Node, target: ValType) 
         if (target.kind == .int and isIntLiteral(node)) {
             return std.fmt.allocPrint(a, "@as({s}, {s})", .{ target.zig, code });
         }
+        if (target.kind == .float and isIntLiteral(node)) {
+            return std.fmt.allocPrint(a, "@as({s}, @floatFromInt(@as(i128, {s})))", .{ target.zig, code });
+        }
         if (target.kind == .float and isNumericLiteral(node)) {
             return std.fmt.allocPrint(a, "@as({s}, {s})", .{ target.zig, code });
         }
@@ -1744,6 +1747,9 @@ fn emitValueCoercedFrom(self: *Emitter, node: *ast_mod.Node, src_override: ?ValT
         }
         if (target.kind == .slice and !target.is_const and target.elem != null and std.mem.eql(u8, target.elem.?.zig, "u8") and node.literal.literal_type == .string) {
             return std.fmt.allocPrint(a, "(try rt.mem.cloneBytes(ctx, {s}))", .{code});
+        }
+        if (target.kind == .float and isIntLiteral(node)) {
+            return std.fmt.allocPrint(a, "@as({s}, @floatFromInt(@as(i128, {s})))", .{ target.zig, code });
         }
         return code;
     }

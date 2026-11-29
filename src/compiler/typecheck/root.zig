@@ -594,15 +594,29 @@ fn requireAssignAt(state: *state_mod.CompilerState, got: ir.Type, expected: ir.T
             .{ ctx, g, e },
         );
     }
-    if (ir.isSubtype(got, expected)) {
-        // When an untyped integer (int_lit) passes into a concrete integer context,
-        // record the target type on the expression node so codegen emits the right
-        // width rather than defaulting to i64.
-        if (from) |node| {
-            if (ir.peelDefined(got) == .int_lit and ir.widthOf(ir.peelDefined(expected)) != null) {
-                try recordExprType(state, node, expected);
+    // Untyped numeric expressions (`untyped_int`, `untyped_float`, or `int_lit`
+    // in a numeric target) materialize recursively to the target width with
+    // exact range/precision checking.
+    if (ir.isUntypedNumeric(got) or ir.peelDefined(got) == .int_lit) {
+        if (ir.peelDefined(got) == .untyped_int and ir.peelDefined(expected) == .untyped_float) {
+            return;
+        }
+        const maybe_target = integerAssignTarget(expected) orelse floatAssignTarget(expected);
+        if (maybe_target) |target| {
+            if (from) |node| {
+                // If expected is a union of literal types (e.g. `0 | 1`), check literal matching first.
+                if (matchesValueLiteralToType(node, expected)) return;
+                try materializeUntypedExpr(state, node, got, target, loc, ctx);
+                return;
+            }
+            if (ir.peelDefined(got) == .untyped_float and !ir.isFloat(target)) {
+                // Untyped float cannot implicitly convert to an integer target.
+            } else {
+                return;
             }
         }
+    }
+    if (ir.isSubtype(got, expected)) {
         return;
     }
     // String literals are compile-time NUL-terminated C strings when assigned
@@ -722,6 +736,16 @@ fn requireAssignAt(state: *state_mod.CompilerState, got: ir.Type, expected: ir.T
                         }
                     }
                 }
+            }
+            if (from.?.* == .array_literal and ir.isUntypedNumeric(ga.elem.*) and ir.widthOf(ir.peelDefined(ea.elem.*)) != null) {
+                for (from.?.array_literal.elements) |el| {
+                    const el_ty = state.type_ir_of_results.get(el) orelse ga.elem.*;
+                    if (ir.isUntypedNumeric(el_ty) or el_ty == .i64 or el_ty == .f64) {
+                        try materializeUntypedExpr(state, el, ga.elem.*, ea.elem.*, el.loc(), ctx);
+                    }
+                }
+                try recordExprTypeForced(state, from.?, expected);
+                return;
             }
         }
     }
@@ -1009,6 +1033,356 @@ fn foldIntLiteralExpr(node: *ast.Node) ?i64 {
     }
 }
 
+fn parseFloatWithUnderscores(raw: []const u8) ?f64 {
+    var buf: [128]u8 = undefined;
+    var len: usize = 0;
+    for (raw) |c| {
+        if (c == '_') continue;
+        if (len >= buf.len) return null;
+        buf[len] = c;
+        len += 1;
+    }
+    return std.fmt.parseFloat(f64, buf[0..len]) catch null;
+}
+
+fn evalUntypedInt(state: *state_mod.CompilerState, node: *ast.Node) ?i128 {
+    switch (node.*) {
+        .literal => |lit| return switch (lit.literal_type) {
+            .number => blk: {
+                if (std.mem.indexOfAny(u8, lit.value, ".eE") != null) break :blk null;
+                break :blk parseNumWithUnderscores(i128, lit.value, 10);
+            },
+            .hex => parseNumWithUnderscores(i128, lit.value[2..], 16),
+            .octal => parseNumWithUnderscores(i128, lit.value[2..], 8),
+            .binary => parseNumWithUnderscores(i128, lit.value[2..], 2),
+            else => null,
+        },
+        .primary => |p| {
+            if (p.kind == .identifier or p.kind == .register) {
+                if (state.const_values.get(p.name)) |cv| {
+                    return switch (cv) {
+                        .i64 => |n| n,
+                        .bool => |b| if (b) 1 else 0,
+                        else => null,
+                    };
+                }
+            }
+            return null;
+        },
+        .unary => |u| {
+            const v = evalUntypedInt(state, u.arg) orelse return null;
+            if (std.mem.eql(u8, u.operator, "-")) {
+                if (v == std.math.minInt(i128)) return null;
+                return -v;
+            }
+            if (std.mem.eql(u8, u.operator, "+")) return v;
+            if (std.mem.eql(u8, u.operator, "~")) return ~v;
+            return null;
+        },
+        .binary => |b| {
+            const lhs = evalUntypedInt(state, b.left) orelse return null;
+            const rhs = evalUntypedInt(state, b.right) orelse return null;
+            const op = b.operator;
+            if (std.mem.eql(u8, op, "+")) {
+                const r = @addWithOverflow(lhs, rhs);
+                return if (r[1] != 0) null else r[0];
+            }
+            if (std.mem.eql(u8, op, "-")) {
+                const r = @subWithOverflow(lhs, rhs);
+                return if (r[1] != 0) null else r[0];
+            }
+            if (std.mem.eql(u8, op, "*")) {
+                const r = @mulWithOverflow(lhs, rhs);
+                return if (r[1] != 0) null else r[0];
+            }
+            if (std.mem.eql(u8, op, "%")) {
+                if (rhs == 0) return null;
+                if (lhs == std.math.minInt(i128) and rhs == -1) return null;
+                return @rem(lhs, rhs);
+            }
+            if (std.mem.eql(u8, op, "&")) return lhs & rhs;
+            if (std.mem.eql(u8, op, "|")) return lhs | rhs;
+            if (std.mem.eql(u8, op, "~")) return lhs ^ rhs;
+            if (std.mem.eql(u8, op, "<<")) {
+                if (rhs < 0 or rhs >= 128) return null;
+                return lhs << @intCast(rhs);
+            }
+            if (std.mem.eql(u8, op, ">>")) {
+                if (rhs < 0 or rhs >= 128) return null;
+                return lhs >> @intCast(rhs);
+            }
+            if (std.mem.eql(u8, op, "^") or std.mem.eql(u8, op, "**")) {
+                if (rhs < 0) return null;
+                return std.math.powi(i128, lhs, rhs) catch null;
+            }
+            return null;
+        },
+        .comptime_expr => |ce| return evalUntypedInt(state, ce.expr),
+        else => return null,
+    }
+}
+
+fn evalUntypedFloat(state: *state_mod.CompilerState, node: *ast.Node) ?f64 {
+    switch (node.*) {
+        .literal => |lit| return switch (lit.literal_type) {
+            .number => parseFloatWithUnderscores(lit.value),
+            .hex, .octal, .binary => if (evalUntypedInt(state, node)) |n| @floatFromInt(n) else null,
+            else => null,
+        },
+        .primary => |p| {
+            if (p.kind == .identifier or p.kind == .register) {
+                if (state.const_values.get(p.name)) |cv| {
+                    return switch (cv) {
+                        .f64 => |f| f,
+                        .i64 => |n| @floatFromInt(n),
+                        else => null,
+                    };
+                }
+            }
+            return null;
+        },
+        .unary => |u| {
+            const v = evalUntypedFloat(state, u.arg) orelse return null;
+            if (std.mem.eql(u8, u.operator, "-")) return -v;
+            if (std.mem.eql(u8, u.operator, "+")) return v;
+            return null;
+        },
+        .binary => |b| {
+            const lhs = evalUntypedFloat(state, b.left) orelse return null;
+            const rhs = evalUntypedFloat(state, b.right) orelse return null;
+            const op = b.operator;
+            if (std.mem.eql(u8, op, "+")) return lhs + rhs;
+            if (std.mem.eql(u8, op, "-")) return lhs - rhs;
+            if (std.mem.eql(u8, op, "*")) return lhs * rhs;
+            if (std.mem.eql(u8, op, "/")) return if (rhs == 0.0) null else lhs / rhs;
+            if (std.mem.eql(u8, op, "%")) return if (rhs == 0.0) null else @rem(lhs, rhs);
+            if (std.mem.eql(u8, op, "^") or std.mem.eql(u8, op, "**")) return std.math.pow(f64, lhs, rhs);
+            return null;
+        },
+        .comptime_expr => |ce| return evalUntypedFloat(state, ce.expr),
+        else => return null,
+    }
+}
+
+fn intFitsFloatExact(val: i128, w: widths.Width) bool {
+    const cw = w.concrete();
+    if (cw == .f32) {
+        const f: f32 = @floatFromInt(val);
+        if (!std.math.isFinite(f)) return false;
+        const max_i128_f: f32 = @floatFromInt(std.math.maxInt(i128));
+        const min_i128_f: f32 = @floatFromInt(std.math.minInt(i128));
+        if (f >= max_i128_f or f < min_i128_f) return false;
+        return @as(i128, @intFromFloat(f)) == val;
+    }
+    const f: f64 = @floatFromInt(val);
+    if (!std.math.isFinite(f)) return false;
+    const max_i128_f: f64 = @floatFromInt(std.math.maxInt(i128));
+    const min_i128_f: f64 = @floatFromInt(std.math.minInt(i128));
+    if (f >= max_i128_f or f < min_i128_f) return false;
+    return @as(i128, @intFromFloat(f)) == val;
+}
+
+fn floatLiteralHasExcessPrecisionForF32(node: *ast.Node) bool {
+    switch (node.*) {
+        .literal => |lit| {
+            if (lit.literal_type != .number) return false;
+            var sig_digits: usize = 0;
+            var seen_nonzero = false;
+            for (lit.value) |c| {
+                if (c == 'e' or c == 'E') break;
+                if (c == '.' or c == '_') continue;
+                if (c >= '0' and c <= '9') {
+                    if (c != '0' or seen_nonzero) {
+                        seen_nonzero = true;
+                        sig_digits += 1;
+                    }
+                }
+            }
+            return sig_digits > 7;
+        },
+        .unary => |u| return floatLiteralHasExcessPrecisionForF32(u.arg),
+        .comptime_expr => |ce| return floatLiteralHasExcessPrecisionForF32(ce.expr),
+        else => return false,
+    }
+}
+
+fn floatLosesF32Precision(node: *ast.Node, val: f64) bool {
+    if (!std.math.isFinite(val)) return false;
+    const f32_val: f32 = @floatCast(val);
+    if (!std.math.isFinite(f32_val)) return true; // overflows f32 to inf
+    if (val != 0.0 and f32_val == 0.0) return true; // underflows f32 to 0
+    if (@trunc(val) == val and @abs(val) > 16_777_216.0 and @as(f64, f32_val) != val) return true;
+    return floatLiteralHasExcessPrecisionForF32(node);
+}
+
+fn recordUntypedTree(state: *state_mod.CompilerState, node: *ast.Node, target: ir.Type) TypecheckError!void {
+    try recordExprTypeForced(state, node, target);
+    switch (node.*) {
+        .unary => |u| {
+            if (state.type_ir_of_results.get(u.arg)) |arg_t| {
+                if (ir.isUntypedNumeric(arg_t) or arg_t == .i64 or arg_t == .f64) {
+                    try recordUntypedTree(state, u.arg, target);
+                }
+            } else {
+                try recordUntypedTree(state, u.arg, target);
+            }
+        },
+        .binary => |b| {
+            const op = b.operator;
+            if (std.mem.eql(u8, op, "<<") or std.mem.eql(u8, op, ">>")) {
+                try recordUntypedTree(state, b.left, target);
+                if (b.right.* == .literal or b.right.* == .unary or b.right.* == .binary) {
+                    const rt = state.type_ir_of_results.get(b.right) orelse ir.TInt;
+                    if (ir.isUntypedNumeric(rt) or isUntypedAstSubtree(state, b.right)) {
+                        try recordUntypedTree(state, b.right, ir.TInt);
+                    }
+                }
+                return;
+            }
+            if (isUntypedAstSubtree(state, b.left)) {
+                try recordUntypedTree(state, b.left, target);
+            }
+            if (isUntypedAstSubtree(state, b.right)) {
+                try recordUntypedTree(state, b.right, target);
+            }
+        },
+        .comptime_expr => |ce| try recordUntypedTree(state, ce.expr, target),
+        .if_expr => |ife| {
+            try recordUntypedBranch(state, ife.body, target);
+            if (ife.else_body) |eb| try recordUntypedBranch(state, eb, target);
+        },
+        .block => |blk| {
+            if (blk.statements.len > 0) {
+                const last = blk.statements[blk.statements.len - 1];
+                if (last.* == .break_expr and last.break_expr.value != null) {
+                    try recordUntypedTree(state, last.break_expr.value.?, target);
+                }
+            }
+        },
+        else => {},
+    }
+}
+
+fn recordUntypedBranch(state: *state_mod.CompilerState, node: *ast.Node, target: ir.Type) TypecheckError!void {
+    switch (node.*) {
+        .block => |blk| {
+            try recordExprTypeForced(state, node, target);
+            if (blk.statements.len > 0) {
+                const last = blk.statements[blk.statements.len - 1];
+                if (last.* == .break_expr and last.break_expr.value != null) {
+                    try recordUntypedTree(state, last.break_expr.value.?, target);
+                }
+            }
+        },
+        else => try recordUntypedTree(state, node, target),
+    }
+}
+
+fn isUntypedAstSubtree(state: *state_mod.CompilerState, node: *ast.Node) bool {
+    return switch (node.*) {
+        .literal => |lit| switch (lit.literal_type) {
+            .number, .hex, .octal, .binary => true,
+            else => false,
+        },
+        .primary => |p| (p.kind == .identifier or p.kind == .register) and state.const_values.contains(p.name) and blk: {
+            const t = state.type_ir_of_results.get(node) orelse break :blk false;
+            break :blk ir.isUntypedNumeric(t) or t == .i64 or t == .f64;
+        },
+        .unary => |u| (std.mem.eql(u8, u.operator, "-") or std.mem.eql(u8, u.operator, "+") or std.mem.eql(u8, u.operator, "~")) and isUntypedAstSubtree(state, u.arg),
+        .binary => |b| isUntypedAstSubtree(state, b.left) and isUntypedAstSubtree(state, b.right),
+        .comptime_expr => |ce| isUntypedAstSubtree(state, ce.expr),
+        else => false,
+    };
+}
+
+fn materializeUntypedExpr(
+    state: *state_mod.CompilerState,
+    node: *ast.Node,
+    got: ir.Type,
+    target: ir.Type,
+    loc: ast.Location,
+    ctx: []const u8,
+) TypecheckError!void {
+    const peeled_got = ir.peelDefined(got);
+    const peeled_target = ir.peelDefined(target);
+    const target_w = ir.widthOf(peeled_target) orelse return;
+    const file_path = if (loc.path.len > 0) loc.path else state.chunk.file;
+    const line = if (loc.line > 0) loc.line else 1;
+    const col = if (loc.column > 0) loc.column else 1;
+    const target_name = try ownDisplay(state, target);
+
+    if (peeled_got == .untyped_float) {
+        if (!target_w.isFloat()) {
+            return compiler_errors.compileFailAt(
+                state,
+                file_path,
+                line,
+                col,
+                "{s}: cannot implicitly convert untyped float to integer type '{s}' (use @as({s}, ...))",
+                .{ ctx, target_name, target_name },
+            );
+        }
+        if (target_w.concrete() == .f32) {
+            if (evalUntypedFloat(state, node)) |fval| {
+                if (floatLosesF32Precision(node, fval)) {
+                    compiler_errors.compileWarnAt(
+                        state,
+                        file_path,
+                        line,
+                        col,
+                        "{s}: float constant loses precision when converted to '{s}' (use @as({s}, ...) or type as f64 to silence)",
+                        .{ ctx, target_name, target_name },
+                    );
+                }
+            }
+        }
+        try recordUntypedTree(state, node, target);
+        return;
+    }
+
+    // untyped_int or int_lit
+    if (target_w.isFloat()) {
+        if (evalUntypedInt(state, node)) |ival| {
+            if (!intFitsFloatExact(ival, target_w)) {
+                compiler_errors.compileWarnAt(
+                    state,
+                    file_path,
+                    line,
+                    col,
+                    "{s}: integer constant {d} loses precision when converted to '{s}' (use @as({s}, {d}) or a float literal to silence)",
+                    .{ ctx, ival, target_name, target_name, ival },
+                );
+            }
+        }
+        try recordUntypedTree(state, node, target);
+        return;
+    }
+
+    // untyped_int -> integer target
+    if (evalUntypedInt(state, node)) |ival| {
+        if (!widths.i128Fits(target_w, ival)) {
+            return compiler_errors.compileFailAt(
+                state,
+                file_path,
+                line,
+                col,
+                "Constant {d} overflows target type '{s}'",
+                .{ ival, target_name },
+            );
+        }
+    } else if (isIntegerLiteral(node) and !intLiteralFits(node, target_w)) {
+        return compiler_errors.compileFailAt(
+            state,
+            file_path,
+            line,
+            col,
+            "Literal {s} overflows target type '{s}'",
+            .{ node.literal.value, target_name },
+        );
+    }
+    try recordUntypedTree(state, node, target);
+}
+
 /// True when `node` is an integer literal that fits in `u8` (for `@as(string, […])`).
 pub fn intLiteralFitsU8(node: *ast.Node) bool {
     return intLiteralFits(node, .u8);
@@ -1033,10 +1407,10 @@ fn integerAssignTarget(expected: ir.Type) ?ir.Type {
 /// Float width for literal coercion into `expected`, including `?f32` and unions.
 fn floatAssignTarget(expected: ir.Type) ?ir.Type {
     const pe = ir.peelDefined(expected);
-    if (pe == .f32 or pe == .f64) return pe;
+    if (pe == .f32 or pe == .f64 or pe == .fsize) return pe;
     if (ir.optionalPayload(pe)) |payload| {
         const pp = ir.peelDefined(payload);
-        if (pp == .f32 or pp == .f64) return pp;
+        if (pp == .f32 or pp == .f64 or pp == .fsize) return pp;
     }
     if (pe == .union_) {
         for (pe.union_) |arm| {
@@ -1182,25 +1556,24 @@ fn inferLiteral(ta: ir.TypeAlloc, lit: ast.Literal, prefer_literals: bool) !ir.T
                 std.mem.indexOfScalar(u8, lit.value, 'e') != null or
                 std.mem.indexOfScalar(u8, lit.value, 'E') != null)
             {
-                break :blk ir.TF64;
+                break :blk ir.TUntypedFloat;
             }
-            // Integer literals are always untyped (int_lit) so they silently
-            // coerce to whatever integer width their context demands, just like
-            // Zig's comptime_int.  The concrete width is resolved at point of use.
             if (prefer_literals) {
                 if (std.fmt.parseInt(i64, lit.value, 10)) |n| break :blk .{ .int_lit = n } else |_| {}
             }
-            break :blk ir.TInt;
+            break :blk ir.TUntypedInt;
         },
         .hex, .octal, .binary => blk: {
-            const n: i64 = switch (lit.literal_type) {
-                .hex => std.fmt.parseInt(i64, lit.value[2..], 16) catch break :blk ir.TInt,
-                .octal => std.fmt.parseInt(i64, lit.value[2..], 8) catch break :blk ir.TInt,
-                .binary => std.fmt.parseInt(i64, lit.value[2..], 2) catch break :blk ir.TInt,
-                else => unreachable,
-            };
-            if (prefer_literals) break :blk .{ .int_lit = n };
-            break :blk ir.TInt;
+            if (prefer_literals) {
+                const maybe_n: ?i64 = switch (lit.literal_type) {
+                    .hex => std.fmt.parseInt(i64, lit.value[2..], 16) catch null,
+                    .octal => std.fmt.parseInt(i64, lit.value[2..], 8) catch null,
+                    .binary => std.fmt.parseInt(i64, lit.value[2..], 2) catch null,
+                    else => unreachable,
+                };
+                if (maybe_n) |n| break :blk .{ .int_lit = n };
+            }
+            break :blk ir.TUntypedInt;
         },
     };
 }
@@ -1824,7 +2197,8 @@ pub fn recordExprTypeForced(state: *state_mod.CompilerState, node: *ast.Node, t:
 
 fn recordExprTypeMode(state: *state_mod.CompilerState, node: *ast.Node, t: ir.Type, overwrite: bool) !void {
     const codegen_t: ir.Type = switch (t) {
-        .int_lit => ir.TInt,
+        .int_lit, .untyped_int => ir.TInt,
+        .untyped_float => ir.TF64,
         .bool_lit => ir.TBool,
         .str_lit => ir.TString,
         else => t,
@@ -1851,15 +2225,43 @@ fn isBareIntLiteral(node: *ast.Node) bool {
     };
 }
 
-/// A bare integer literal may take on the other operand's integer width.
+/// A bare integer literal or untyped numeric expression may take on the other operand's numeric width.
 fn coerceNumericPair(
     state: *state_mod.CompilerState,
     l: ir.Type,
     r: ir.Type,
     left_node: *ast.Node,
     right_node: *ast.Node,
+    op: []const u8,
     ctx: []const u8,
 ) TypecheckError!ir.Type {
+    const pl = ir.peelDefined(l);
+    const pr = ir.peelDefined(r);
+    const left_untyped = ir.isUntypedNumeric(pl) or pl == .int_lit;
+    const right_untyped = ir.isUntypedNumeric(pr) or pr == .int_lit;
+
+    if (left_untyped and right_untyped) {
+        if (pl == .untyped_float or pr == .untyped_float) {
+            if (pl != .untyped_float) try recordUntypedTree(state, left_node, ir.TF64);
+            if (pr != .untyped_float) try recordUntypedTree(state, right_node, ir.TF64);
+            return ir.TUntypedFloat;
+        }
+        if (std.mem.eql(u8, op, "/")) {
+            try recordUntypedTree(state, left_node, ir.TF64);
+            try recordUntypedTree(state, right_node, ir.TF64);
+            return ir.TUntypedFloat;
+        }
+        return ir.TUntypedInt;
+    }
+    if (left_untyped and ir.widthOf(pr) != null) {
+        try materializeUntypedExpr(state, left_node, pl, r, left_node.loc(), ctx);
+        return r;
+    }
+    if (right_untyped and ir.widthOf(pl) != null) {
+        try materializeUntypedExpr(state, right_node, pr, l, right_node.loc(), ctx);
+        return l;
+    }
+
     const lw = numericOpType(l);
     const rw = numericOpType(r);
     if (!isNumericType(lw) or !isNumericType(rw)) {
@@ -2098,6 +2500,10 @@ fn inferUnaryExpr(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAlloc, 
         }
         return try ta.ptrType(t);
     }
+    if (std.mem.eql(u8, u.operator, "~") and ir.isFloat(t)) {
+        const d = try ownDisplay(state, t);
+        return compiler_errors.compileFailFmt(state, "Bitwise NOT '~' is not defined on '{s}'", .{d});
+    }
     return t;
 }
 
@@ -2121,31 +2527,29 @@ fn inferBinaryExpr(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAlloc,
         return compiler_errors.compileFailFmt(state, "Operator '{s}' is not defined on 'type' values", .{op});
     }
     if (isCmpOrLogic(op)) {
-        if (std.mem.eql(u8, op, "<") or std.mem.eql(u8, op, "<=") or std.mem.eql(u8, op, ">") or std.mem.eql(u8, op, ">=")) {
-            if (!ir.involvesUnknown(l) and !ir.involvesUnknown(r)) {
-                // A bare integer literal takes the other operand's width, so
-                // `i32_value < 0` is an i32 comparison, not a mixed one.
-                var l_adj = l;
-                var r_adj = r;
-                if (isBareIntLiteral(b.right) and !isBareIntLiteral(b.left)) {
-                    if (ir.widthOf(ir.peelDefined(l))) |lw| {
-                        if (lw != .i64 and constIntFitsExpr(b.right, lw)) {
-                            l_adj = ir.peelDefined(l);
-                            r_adj = l_adj;
-                            try recordExprType(state, b.right, l_adj);
-                        }
-                    }
-                } else if (isBareIntLiteral(b.left) and !isBareIntLiteral(b.right)) {
-                    if (ir.widthOf(ir.peelDefined(r))) |rw| {
-                        if (rw != .i64 and constIntFitsExpr(b.left, rw)) {
-                            r_adj = ir.peelDefined(r);
-                            l_adj = r_adj;
-                            try recordExprType(state, b.left, r_adj);
-                        }
-                    }
-                }
-                // Ordered comparisons allow mixed numeric widths with a
-                // warning (runtime widens via f64). Arithmetic stays strict.
+        const is_ord = std.mem.eql(u8, op, "<") or std.mem.eql(u8, op, "<=") or std.mem.eql(u8, op, ">") or std.mem.eql(u8, op, ">=");
+        const is_eq = std.mem.eql(u8, op, "==") or std.mem.eql(u8, op, "!=");
+        if ((is_ord or is_eq) and !ir.involvesUnknown(l) and !ir.involvesUnknown(r)) {
+            const pl = ir.peelDefined(l);
+            const pr = ir.peelDefined(r);
+            const lu = ir.isUntypedNumeric(pl) or pl == .int_lit;
+            const ru = ir.isUntypedNumeric(pr) or pr == .int_lit;
+            var l_adj = l;
+            var r_adj = r;
+            if (lu and ru) {
+                const def_ty: ir.Type = if (pl == .untyped_float or pr == .untyped_float) ir.TF64 else ir.TInt;
+                try materializeUntypedExpr(state, b.left, pl, def_ty, b.left.loc(), "comparison");
+                try materializeUntypedExpr(state, b.right, pr, def_ty, b.right.loc(), "comparison");
+                l_adj = def_ty;
+                r_adj = def_ty;
+            } else if (ru and ir.widthOf(pl) != null) {
+                try materializeUntypedExpr(state, b.right, pr, l, b.right.loc(), "comparison");
+                r_adj = l;
+            } else if (lu and ir.widthOf(pr) != null) {
+                try materializeUntypedExpr(state, b.left, pl, r, b.left.loc(), "comparison");
+                l_adj = r;
+            }
+            if (is_ord) {
                 _ = try requireNumericPair(state, l_adj, r_adj, "comparison");
             }
         }
@@ -2162,13 +2566,13 @@ fn inferBinaryExpr(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAlloc,
             );
         }
         if (!ir.involvesUnknown(l) and !ir.involvesUnknown(r)) {
-            return try coerceNumericPair(state, l, r, b.left, b.right, "numeric +");
+            return try coerceNumericPair(state, l, r, b.left, b.right, op, "numeric +");
         }
         return ir.TInt;
     }
     if (isArith(op)) {
         if (!ir.involvesUnknown(l) and !ir.involvesUnknown(r)) {
-            return try coerceNumericPair(state, l, r, b.left, b.right, "operator");
+            return try coerceNumericPair(state, l, r, b.left, b.right, op, "operator");
         }
         return ir.TInt;
     }
@@ -3222,11 +3626,17 @@ fn coerceBitwisePair(
         const dr = try ownDisplay(state, r);
         return compiler_errors.compileFailFmt(state, "bitwise: operands must be integers, got '{s}' and '{s}'", .{ dl, dr });
     }
-    const left_untyped = ir.peelDefined(l) == .int_lit or (lw == .i64 and isBareIntLiteral(left_node));
-    const right_untyped = ir.peelDefined(r) == .int_lit or (rw == .i64 and isBareIntLiteral(right_node));
-    if (left_untyped) return ir.TInt;
+    const pl = ir.peelDefined(l);
+    const pr = ir.peelDefined(r);
+    const left_untyped = pl == .untyped_int or pl == .int_lit or (lw == .i64 and isBareIntLiteral(left_node));
+    const right_untyped = pr == .untyped_int or pr == .int_lit or (rw == .i64 and isBareIntLiteral(right_node));
+    if (left_untyped and right_untyped) return ir.TUntypedInt;
+    if (left_untyped) {
+        try materializeUntypedExpr(state, left_node, pl, lw, left_node.loc(), "bitwise");
+        return lw;
+    }
     if (right_untyped) {
-        try recordExprType(state, right_node, lw);
+        try materializeUntypedExpr(state, right_node, pr, lw, right_node.loc(), "bitwise");
         return lw;
     }
     if (ir.typeEquals(lw, rw)) return lw;
@@ -3243,7 +3653,6 @@ fn coerceShiftPair(
     left_node: *ast.Node,
     right_node: *ast.Node,
 ) TypecheckError!ir.Type {
-    _ = right_node;
     const lw = numericOpType(l);
     const rw = numericOpType(r);
     if (!ir.isInteger(lw) or !ir.isInteger(rw)) {
@@ -3251,8 +3660,13 @@ fn coerceShiftPair(
         const dr = try ownDisplay(state, r);
         return compiler_errors.compileFailFmt(state, "shift: operands must be integers, got '{s}' and '{s}'", .{ dl, dr });
     }
-    if (ir.peelDefined(l) == .int_lit or (lw == .i64 and isBareIntLiteral(left_node))) {
-        return ir.TInt;
+    const pl = ir.peelDefined(l);
+    const pr = ir.peelDefined(r);
+    if (pr == .untyped_int) {
+        try materializeUntypedExpr(state, right_node, pr, ir.TInt, right_node.loc(), "shift");
+    }
+    if (pl == .untyped_int or pl == .int_lit or (lw == .i64 and isBareIntLiteral(left_node))) {
+        return ir.TUntypedInt;
     }
     return lw;
 }
@@ -4028,7 +4442,7 @@ const TypeFnEval = struct {
                 if (ir.involvesUnknown(t)) {
                     return compiler_errors.compileFailFmt(state, "Type function '{s}' returned a type that is not known here", .{name});
                 }
-                return t;
+    return t;
             },
             .if_expr => |i| {
                 const go = (try self.cond(i.condition)) orelse {
@@ -4264,6 +4678,33 @@ fn inferArrayLiteral(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAllo
             const inner = if (ir.isSubtype(ti.array.elem.*, elem.array.elem.*)) elem.array.elem.* else ti.array.elem.*;
             elem = try ta.arrayType(inner, len, elem.array.is_const and ti.array.is_const);
             continue;
+        }
+        if (ir.isUntypedNumeric(elem) or ir.isUntypedNumeric(ti)) {
+            if (ir.isUntypedNumeric(elem) and ir.isUntypedNumeric(ti)) {
+                if (elem == .untyped_float or ti == .untyped_float) {
+                    elem = ir.TUntypedFloat;
+                }
+                continue;
+            }
+            if (ir.isUntypedNumeric(elem) and ir.widthOf(ir.peelDefined(ti)) != null) {
+                if (elem == .untyped_float and !ir.isFloat(ti)) {
+                    homogeneous = false;
+                    break;
+                }
+                for (a.elements[0..i]) |prev_el| {
+                    try materializeUntypedExpr(state, prev_el, elem, ti, prev_el.loc(), "array element");
+                }
+                elem = ti;
+                continue;
+            }
+            if (ir.isUntypedNumeric(ti) and ir.widthOf(ir.peelDefined(elem)) != null) {
+                if (ti == .untyped_float and !ir.isFloat(elem)) {
+                    homogeneous = false;
+                    break;
+                }
+                try materializeUntypedExpr(state, a.elements[i], ti, elem, a.elements[i].loc(), "array element");
+                continue;
+            }
         }
         if (!ir.isSubtype(ti, elem) and !ir.isSubtype(elem, ti)) {
             homogeneous = false;
@@ -4642,7 +5083,9 @@ fn checkStmt(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAlloc, node:
                 // Contextual typing: initializer / uses see the annotation width for codegen,
                 // but when the target is a union, preserve the concrete evaluated type of the RHS.
                 if (ir.peelDefined(annot) == .union_) {
-                    try recordExprTypeForced(state, d.value, value_type);
+                    if (!ir.isUntypedNumeric(value_type) and ir.peelDefined(value_type) != .int_lit) {
+                        try recordExprTypeForced(state, d.value, value_type);
+                    }
                 } else {
                     try recordExprTypeForced(state, d.value, annot);
                 }
@@ -4660,7 +5103,23 @@ fn checkStmt(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAlloc, node:
                         return compiler_errors.compileFailFmt(state, "Cannot infer the type of local '${s}'; add an explicit type annotation", .{d.name});
                     }
                 }
-                if (value_type == .struct_) {
+                if (ir.isUntypedNumeric(value_type)) {
+                    const bound_type: ir.Type = if (d.is_const)
+                        value_type
+                    else if (value_type == .untyped_float)
+                        ir.TF64
+                    else
+                        ir.TInt;
+                    if (!d.is_const) {
+                        try materializeUntypedExpr(state, d.value, value_type, bound_type, d.loc, "variable declaration");
+                    }
+                    try env.define(d.name, bound_type);
+                    if (persist_global) {
+                        const disp = try ownDisplayQualified(state, bound_type);
+                        try state.global_types.put(d.name, disp);
+                        try state.global_type_irs.put(d.name, bound_type);
+                    }
+                } else if (value_type == .struct_) {
                     try env.define(d.name, value_type);
                     if (persist_global) {
                         const disp = try ownDisplayQualified(state, value_type);
@@ -4723,7 +5182,7 @@ fn checkStmt(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAlloc, node:
             if (r.return_value) |v| {
                 if (try inferReturnInit(state, env, ta, v)) |t| {
                     try rejectTypeValue(state, t, "a return value");
-                    return t;
+    return t;
                 }
             }
             const t = if (r.return_value) |v| try inferExpr(state, env, ta, v) else ir.TVoid;
@@ -4749,7 +5208,7 @@ fn checkStmt(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAlloc, node:
                     };
                 }
             }
-            return t;
+    return t;
         },
         // `break value` / `continue` feed the enclosing `@switch`/`@for` — not a discard.
         .break_expr => |br| {

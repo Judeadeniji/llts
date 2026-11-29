@@ -401,3 +401,69 @@ test "layout contract: VM and native agree on ordinary aggregate sizes" {
     try std.testing.expectEqualStrings(expected, native.stdout);
     try std.testing.expectEqualStrings(expected, vm.stdout);
 }
+
+test "untyped numeric literals and const expressions coerce to target widths" {
+    const allocator = std.testing.allocator;
+    const src =
+        \\@const $K = 10;
+        \\@const $KF = 2.5;
+        \\@const $KEXPR = 1 + 2;
+        \\@func take_u8(x: u8): u8 { return x + 1; }
+        \\@func take_f32(x: f32): f32 { return x + 0.5; }
+        \\pub @func main() {
+        \\    $a: u8 = K;
+        \\    $b: i32 = K;
+        \\    $c: f32 = KF;
+        \\    $d: f64 = KF;
+        \\    $e: u8 = KEXPR;
+        \\    $f: f32 = KEXPR;
+        \\    $g: u8 = 1 + 2;
+        \\    $h: i8 = -128;
+        \\    $i: u64 = 18446744073709551615;
+        \\    $j: f32 = 1 / 2;
+        \\    $k: f64 = (1 + 2) / 2;
+        \\    $arr: [3]u8 = [1, 2, 1 + 2];
+        \\    print(a, b, c, d, e, f, g, h, i, j, k, 1 / 2, arr[2], take_u8(1 + 2), take_f32(1 / 2));
+        \\}
+    ;
+    const res = try runLlts(allocator, src);
+    defer allocator.free(res.stdout);
+    defer allocator.free(res.stderr);
+    try std.testing.expectEqual(@as(u8, 0), res.code);
+    try std.testing.expect(std.mem.indexOf(u8, res.stdout, "10 10 2.5 2.5 3 3 3 -128 18446744073709551615 0.5 1.5 0.5 3 4 1") != null);
+}
+
+test "untyped numeric precision warnings include help" {
+    const allocator = std.testing.allocator;
+    const src =
+        \\pub @func main() {
+        \\    $p1: f32 = 16777217;
+        \\    $p2: f32 = 3.141592653589793;
+        \\    print(p1, p2);
+        \\}
+    ;
+    const res = try runLlts(allocator, src);
+    defer allocator.free(res.stdout);
+    defer allocator.free(res.stderr);
+    try std.testing.expectEqual(@as(u8, 0), res.code);
+    try std.testing.expect(std.mem.indexOf(u8, res.stderr, "loses precision when converted to 'f32'") != null);
+    try std.testing.expect(std.mem.indexOf(u8, res.stderr, "@as(f32,") != null);
+}
+
+test "untyped numeric overflow and float-to-int errors" {
+    const allocator = std.testing.allocator;
+    const src =
+        \\pub @func main() {
+        \\    $bad_u8: u8 = 200 + 100;
+        \\    $bad_flt: i32 = 1.5;
+        \\    $bad_div: i32 = 1 / 2;
+        \\    print(bad_u8, bad_flt, bad_div);
+        \\}
+    ;
+    const res = try runLlts(allocator, src);
+    defer allocator.free(res.stdout);
+    defer allocator.free(res.stderr);
+    try std.testing.expect(res.code != 0);
+    try std.testing.expect(std.mem.indexOf(u8, res.stderr, "overflows target type 'u8'") != null);
+    try std.testing.expect(std.mem.indexOf(u8, res.stderr, "cannot implicitly convert untyped float to integer type 'i32'") != null);
+}

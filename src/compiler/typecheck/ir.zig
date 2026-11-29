@@ -57,6 +57,9 @@ pub const Type = union(enum) {
     str_lit: []const u8,
     int_lit: i64,
     bool_lit: bool,
+    /// Untyped numeric literals/expressions (resolve at point of use or default to i64/f64).
+    untyped_int,
+    untyped_float,
     array: struct { elem: *Type, length: ?usize, is_const: bool = false },
     /// `[T, U, …]` fixed heterogeneous product (runtime: value array).
     tuple: []Type,
@@ -108,6 +111,8 @@ pub const TVoid: Type = .{ .void = {} };
 pub const TError: Type = .{ .error_ = {} };
 pub const TNever: Type = .{ .never = {} };
 pub const TType: Type = .{ .type_ = {} };
+pub const TUntypedInt: Type = .{ .untyped_int = {} };
+pub const TUntypedFloat: Type = .{ .untyped_float = {} };
 
 var byte_elem: Type = .{ .u8 = {} };
 pub const TString: Type = .{ .array = .{ .elem = &byte_elem, .length = null, .is_const = true } };
@@ -313,12 +318,21 @@ pub fn isBuiltinTypeName(name: []const u8) bool {
     };
 }
 
+pub fn isUntypedNumeric(t: Type) bool {
+    const p = peelDefined(t);
+    return p == .untyped_int or p == .untyped_float;
+}
+
 pub fn isNumeric(t: Type) bool {
-    return widthOf(t) != null;
+    return widthOf(t) != null or isUntypedNumeric(t);
 }
 
 pub fn isInteger(t: Type) bool {
-    return if (widthOf(t)) |w| !w.isFloat() else false;
+    return if (widthOf(t)) |w| !w.isFloat() else peelDefined(t) == .untyped_int;
+}
+
+pub fn isFloat(t: Type) bool {
+    return if (widthOf(t)) |w| w.isFloat() else peelDefined(t) == .untyped_float;
 }
 
 fn displayWidth(t: Type) []const u8 {
@@ -364,6 +378,8 @@ fn displayTypeAllocFlags(allocator: std.mem.Allocator, t: Type, qualified: bool)
         .str_lit => |s| try std.fmt.allocPrint(allocator, "\"{s}\"", .{s}),
         .int_lit => |n| try std.fmt.allocPrint(allocator, "{d}", .{n}),
         .bool_lit => |b| try allocator.dupe(u8, if (b) "true" else "false"),
+        .untyped_int => try allocator.dupe(u8, "untyped_int"),
+        .untyped_float => try allocator.dupe(u8, "untyped_float"),
         .array => |a| blk: {
             const elem = try displayTypeAllocFlags(allocator, a.elem.*, qualified);
             defer allocator.free(elem);
@@ -524,6 +540,8 @@ pub fn displayTypeSimple(t: Type) ?[]const u8 {
         .enum_ => |n| cleanTypeName(n),
         .enum_lit => null,
         .str_lit, .int_lit, .bool_lit => null,
+        .untyped_int => "untyped_int",
+        .untyped_float => "untyped_float",
         .array => |a| if (a.elem.* == .u8 and a.length == null) (if (a.is_const) "const []u8" else "[]u8") else null,
         .ptr, .union_, .func, .tuple, .shape => null,
         .error_set => |n| cleanTypeName(n),
@@ -586,7 +604,7 @@ pub fn typeEquals(a: Type, b: Type) bool {
         .error_set => |n| b == .error_set and std.mem.eql(u8, n, b.error_set),
         .error_lit => |e| b == .error_lit and std.mem.eql(u8, e.set_name, b.error_lit.set_name) and std.mem.eql(u8, e.variant, b.error_lit.variant),
         .defined => |d| (b == .defined and std.mem.eql(u8, d.name, b.defined.name)) or typeEquals(d.underlying.*, b),
-        .u1, .i8, .i16, .i32, .i64, .u8, .u16, .u32, .u64, .f32, .f64, .isize, .usize, .fsize, .c_str, .null, .void, .error_, .unknown, .never, .type_ => std.meta.activeTag(a) == std.meta.activeTag(b),
+        .u1, .i8, .i16, .i32, .i64, .u8, .u16, .u32, .u64, .f32, .f64, .isize, .usize, .fsize, .c_str, .null, .void, .error_, .unknown, .never, .type_, .untyped_int, .untyped_float => std.meta.activeTag(a) == std.meta.activeTag(b),
         .union_ => |arms| blk: {
             if (b != .union_) break :blk false;
             if (arms.len != b.union_.len) break :blk false;
@@ -1008,6 +1026,8 @@ pub fn typeTag(t: Type) ?TypeTag {
         .struct_, .shape => .struct_,
         .enum_, .enum_lit => .i64,
         .int_lit => .i64,
+        .untyped_int => .i64,
+        .untyped_float => .f64,
         .bool_lit => .u1,
         .str_lit => .string,
         .union_ => |u| if (isErrorUnion(.{ .union_ = u })) .error_union else null,
@@ -1205,6 +1225,8 @@ pub fn parseDisplayType(ta: TypeAlloc, s_in: []const u8) !Type {
     // Historical display used "int" / "byte".
     if (std.mem.eql(u8, s, "int") or std.mem.eql(u8, s, "number")) return TI64;
     if (std.mem.eql(u8, s, "byte")) return TU8;
+    if (std.mem.eql(u8, s, "untyped_int")) return TUntypedInt;
+    if (std.mem.eql(u8, s, "untyped_float")) return TUntypedFloat;
     if (s.len >= 2 and s[0] == '"' and s[s.len - 1] == '"') {
         return .{ .str_lit = s[1 .. s.len - 1] };
     }
