@@ -94,7 +94,7 @@ pub fn hasNestedStructFields(state: *CompilerState, tn: []const u8) bool {
 fn isDeepCloneableFieldIr(state: *CompilerState, t: ir.Type, depth: u8) bool {
     return switch (ir.peelDefined(t)) {
         .u1, .i8, .i16, .i32, .i64, .u8, .u16, .u32, .u64, .f32, .f64, .isize, .usize, .fsize => true,
-        .int_lit, .bool_lit, .enum_, .enum_lit => true,
+        .int_lit, .untyped_int, .untyped_float, .bool_lit, .enum_, .enum_lit => true,
         .struct_ => |name| state.structs.contains(name) and isDeepCloneableStruct(state, name, depth + 1),
         else => false,
     };

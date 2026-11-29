@@ -98,7 +98,7 @@ pub fn sizeOfNamedType(state: *state_mod.CompilerState, type_name: []const u8) i
 pub fn sizeOfType(state: *state_mod.CompilerState, t: ir.Type) !?i32 {
     return switch (t) {
         .u1, .i8, .i16, .i32, .i64, .u8, .u16, .u32, .u64, .f32, .f64, .isize, .usize, .fsize => ir.widthOf(t).?.size(),
-        .int_lit => 8,
+        .int_lit, .untyped_int, .untyped_float => 8,
         .bool_lit => widths.Width.u1.size(),
         .null, .void => 0,
         .defined => |d| try sizeOfType(state, d.underlying.*),
@@ -176,7 +176,7 @@ pub fn alignOfType(state: *state_mod.CompilerState, t: ir.Type) error{ OutOfMemo
         .i16, .u16 => 2,
         .i32, .u32, .f32 => 4,
         .i64, .u64, .f64, .isize, .usize, .fsize => 8,
-        .int_lit => 8,
+        .int_lit, .untyped_int, .untyped_float => 8,
         .bool_lit => 1,
         .null, .void => 1,
         .defined => |d| try alignOfType(state, d.underlying.*),
@@ -329,7 +329,8 @@ pub fn layoutFieldsWithState(
 pub fn fieldKindFromType(t: ir.Type) FieldKind {
     return switch (ir.peelDefined(t)) {
         .u1, .i8, .i16, .i32, .i64, .u8, .u16, .u32, .u64, .f32, .f64, .isize, .usize, .fsize => fieldKindFromWidth(ir.widthOf(ir.peelDefined(t)).?),
-        .int_lit => .i64,
+        .int_lit, .untyped_int => .i64,
+        .untyped_float => .f64,
         .bool_lit => .u1,
         .enum_, .enum_lit => .i64,
         else => .handle,

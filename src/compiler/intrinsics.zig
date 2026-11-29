@@ -558,7 +558,7 @@ fn asmOperandSize(state: *CompilerState, t: ir.Type) !?i64 {
         .i8, .u8 => 1,
         .i16, .u16 => 2,
         .i32, .u32, .f32 => 4,
-        .i64, .u64, .f64, .isize, .usize, .fsize, .int_lit, .enum_, .enum_lit, .error_, .error_set, .error_lit, .ptr, .func, .str_lit => 8,
+        .i64, .u64, .f64, .isize, .usize, .fsize, .int_lit, .untyped_int, .untyped_float, .enum_, .enum_lit, .error_, .error_set, .error_lit, .ptr, .func, .str_lit => 8,
         .null, .void => 0,
         .array => |a| blk: {
             const len = a.length orelse break :blk 16;
@@ -1283,7 +1283,7 @@ fn zeroCheck(ctx: *ZeroCheck, t: ir.Type, part: []const u8) anyerror!void {
     if (ir.widthOf(p) != null) return;
 
     switch (p) {
-        .null => return,
+        .null, .untyped_int, .untyped_float => return,
         .void => return zeroFail(ctx, t, part, "a unit type ('void'), which has no zero value", null),
         .never => return zeroFail(ctx, t, part, "an uninhabited type ('never'), which has no value", null),
         .ptr => {

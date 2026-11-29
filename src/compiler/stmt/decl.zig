@@ -287,7 +287,8 @@ fn isUntypedIntDisplay(s: []const u8) bool {
 
 fn untypedIntCoerces(g: ir.Type, e: ir.Type) bool {
     const pe = ir.peelDefined(e);
-    if (ir.isInteger(pe) and (g == .i64 or ir.peelDefined(g) == .int_lit)) return true;
+    if (ir.isInteger(pe) and (g == .i64 or ir.peelDefined(g) == .int_lit or ir.peelDefined(g) == .untyped_int)) return true;
+    if (ir.isFloat(pe) and (ir.peelDefined(g) == .untyped_int or ir.peelDefined(g) == .untyped_float)) return true;
     if (ir.optionalPayload(pe)) |payload| {
         if (untypedIntCoerces(g, payload)) return true;
     }

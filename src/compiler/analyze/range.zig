@@ -128,7 +128,7 @@ pub const RangeAnalyzer = struct {
     fn irTypeWidth(self: *RangeAnalyzer, node: *ast.Node) ?widths.Width {
         const t = self.state.type_ir_of_results.get(node) orelse return null;
         return switch (ir.peelDefined(t)) {
-            .i64, .int_lit => .i64,
+            .i64, .int_lit, .untyped_int => .i64,
             .i32 => .i32,
             .i16 => .i16,
             .i8 => .i8,
@@ -406,7 +406,7 @@ fn integerTypeRangeFromAnnotation(state: *state_mod.CompilerState, node: *ast.No
 
 fn integerTypeRangeFromIR(t: ir.Type) ?IntRange {
     return switch (ir.peelDefined(t)) {
-        .i64, .int_lit => integerTypeRange(widths.Width.i64),
+        .i64, .int_lit, .untyped_int => integerTypeRange(widths.Width.i64),
         .i32 => integerTypeRange(widths.Width.i32),
         .i16 => integerTypeRange(widths.Width.i16),
         .i8 => integerTypeRange(widths.Width.i8),

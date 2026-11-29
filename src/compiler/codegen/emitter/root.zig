@@ -795,10 +795,15 @@ pub const Emitter = struct {
                 vt.zig = "[]const u8";
                 vt.is_const = true;
             },
-            .int_lit => {
+            .int_lit, .untyped_int => {
                 vt.kind = .int;
                 vt.width = .i64;
                 vt.zig = "i64";
+            },
+            .untyped_float => {
+                vt.kind = .float;
+                vt.width = .f64;
+                vt.zig = "f64";
             },
             .bool_lit => {
                 vt.kind = .bool;
