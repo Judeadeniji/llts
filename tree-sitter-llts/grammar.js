@@ -129,7 +129,15 @@ export default grammar({
       ),
 
     struct_field: ($) =>
-      seq(field("name", $.identifier), ":", field("type", $._type), ";"),
+      seq(
+        optional($.pub),
+        optional("readonly"),
+        field("name", $.identifier),
+        ":",
+        field("type", $._type),
+        optional(seq("=", field("default", $._expression))),
+        ";",
+      ),
 
     enum_declaration: ($) =>
       seq(

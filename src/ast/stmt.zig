@@ -126,6 +126,9 @@ pub const Extern = struct {
 pub const StructField = struct {
     name: []const u8,
     type_annotation: ?*Node,
+    is_public: bool = false,
+    is_readonly: bool = false,
+    default: ?*Node = null,
 };
 
 pub const StructDecl = struct {

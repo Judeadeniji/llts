@@ -2251,6 +2251,7 @@ fn inferMemberExpr(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAlloc,
                 if (def.types.get(m.property.primary.name) == null) {
                     return compiler_errors.compileFailFmt(state, "Field '{s}' does not exist on '{s}'", .{ m.property.primary.name, ir.cleanTypeName(sname) });
                 }
+                try checkStructFieldVisibility(state, sname, &def, m.property.primary.name, m.property.loc());
             }
             return try fieldTypeFromStruct(state, ta, sname, m.property.primary.name);
         }
@@ -2524,6 +2525,16 @@ fn inferAssignmentExpr(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAl
                         ) catch {};
                         noteStructDecl(state, sname, "struct '{s}' is declared here", .{ir.cleanTypeName(sname)});
                         return error.CompileError;
+                    }
+                    try checkStructFieldVisibility(state, sname, &def, mem.property.primary.name, mem.loc);
+                    if (def.field_metadata.get(mem.property.primary.name)) |meta| {
+                        if (meta.is_readonly) {
+                            return compiler_errors.compileFailFmt(
+                                state,
+                                "Cannot assign to readonly field '{s}'",
+                                .{mem.property.primary.name},
+                            );
+                        }
                     }
                 }
                 const ft = try fieldTypeFromStruct(state, ta, sname, mem.property.primary.name);
@@ -4412,10 +4423,8 @@ fn checkInitAgainstStruct(
             var it = def.types.iterator();
             while (it.next()) |entry| {
                 const required_name = entry.key_ptr.*;
-                const field_type_name = entry.value_ptr.*;
-                const is_optional = std.mem.startsWith(u8, field_type_name, "?") or
-                    std.mem.indexOf(u8, field_type_name, "| null") != null;
-                if (!is_optional) {
+                const has_default = if (def.field_metadata.get(required_name)) |meta| meta.default != null else false;
+                if (!has_default) {
                     var provided = false;
                     for (init.fields) |f| {
                         if (std.mem.eql(u8, f.name, required_name)) {
@@ -4426,7 +4435,7 @@ fn checkInitAgainstStruct(
                     if (!provided) {
                         compiler_errors.compileFailFmt(
                             state,
-                            "Missing required field '{s}' in initialization of '{s}'; provide it in the initializer or declare the field optional ('?T')",
+                            "Missing required field '{s}' in initialization of '{s}'; provide it in the initializer, declare the field optional ('?T'), or give it a default value",
                             .{ required_name, ir.cleanTypeName(struct_name) },
                         ) catch {};
                         noteStructDecl(state, struct_name, "struct '{s}' is declared here", .{ir.cleanTypeName(struct_name)});
@@ -5502,6 +5511,30 @@ fn checkStructFieldTypes(state: *state_mod.CompilerState, env: *Env, ta: ir.Type
     def.alignment = laid.alignment;
 }
 
+fn checkStructFieldVisibility(
+    state: *state_mod.CompilerState,
+    sname: []const u8,
+    def: *const state_mod.StructDef,
+    field_name: []const u8,
+    loc: ast.Location,
+) TypecheckError!void {
+    if (std.mem.indexOf(u8, sname, "::")) |sep| {
+        const mod_prefix = sname[0..sep];
+        const current_file = if (loc.path.len > 0) loc.path else state.chunk.file;
+        if (!std.mem.eql(u8, mod_prefix, current_file)) {
+            if (def.field_metadata.get(field_name)) |meta| {
+                if (!meta.is_public) {
+                    return compiler_errors.compileFailFmt(
+                        state,
+                        "Field '{s}' is private to module '{s}'",
+                        .{ field_name, mod_prefix },
+                    );
+                }
+            }
+        }
+    }
+}
+
 fn checkOneStructField(
     state: *state_mod.CompilerState,
     env: *Env,
@@ -5522,6 +5555,22 @@ fn checkOneStructField(
     } else if (state.strict) {
         compiler_errors.compileFailFmt(state, "Field '{s}' of struct '{s}' must have an explicit type annotation in strict mode; did you mean '{s}: int'?", .{ field.name, s.name, field.name }) catch {};
     }
+    if (field.default) |def_expr| {
+        const cval = const_eval.evalExpr(state, null, def_expr) catch null;
+        if (cval == null) {
+            return compiler_errors.compileFailFmt(state, "Default expression must be constant", .{});
+        }
+        const got_t = try inferExpr(state, env, ta, def_expr);
+        if (field.type_annotation != null) {
+            const expected_t = def.field_irs.get(field.name) orelse ir.TUnknown;
+            _ = try assignRec(state, got_t, expected_t, "default value of field", def_expr);
+        }
+    }
+    try def.field_metadata.put(state.allocator, field.name, .{
+        .is_public = field.is_public or s.is_extern,
+        .is_readonly = field.is_readonly,
+        .default = field.default,
+    });
 }
 
 /// Resolve a declaration-level type AST (struct field, signature, typedef) that

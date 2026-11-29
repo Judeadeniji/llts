@@ -382,3 +382,46 @@ test "parser: template with escape characters" {
 
     try std.testing.expectEqual(@as(usize, 1), doc.statements.len);
 }
+
+test "parser: struct field modifiers and defaults" {
+    const allocator = std.testing.allocator;
+    const src =
+        \\@struct S {
+        \\    pub a: f64;
+        \\    readonly b: f64;
+        \\    c: f64 = 5;
+        \\    pub readonly d: f64 = 5;
+        \\    pub pub: i64;
+        \\}
+    ;
+    var doc = try helpers.parseSource(allocator, src, null);
+    defer doc.deinit();
+
+    try std.testing.expectEqual(@as(usize, 1), doc.statements.len);
+    const fields = doc.statements[0].struct_decl.fields;
+    try std.testing.expectEqual(@as(usize, 5), fields.len);
+
+    try std.testing.expectEqualStrings("a", fields[0].name);
+    try std.testing.expect(fields[0].is_public);
+    try std.testing.expect(!fields[0].is_readonly);
+    try std.testing.expect(fields[0].default == null);
+
+    try std.testing.expectEqualStrings("b", fields[1].name);
+    try std.testing.expect(!fields[1].is_public);
+    try std.testing.expect(fields[1].is_readonly);
+    try std.testing.expect(fields[1].default == null);
+
+    try std.testing.expectEqualStrings("c", fields[2].name);
+    try std.testing.expect(!fields[2].is_public);
+    try std.testing.expect(!fields[2].is_readonly);
+    try std.testing.expect(fields[2].default != null);
+
+    try std.testing.expectEqualStrings("d", fields[3].name);
+    try std.testing.expect(fields[3].is_public);
+    try std.testing.expect(fields[3].is_readonly);
+    try std.testing.expect(fields[3].default != null);
+
+    try std.testing.expectEqualStrings("pub", fields[4].name);
+    try std.testing.expect(fields[4].is_public);
+    try std.testing.expect(!fields[4].is_readonly);
+}

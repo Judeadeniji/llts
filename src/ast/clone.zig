@@ -140,6 +140,7 @@ pub fn cloneNode(a: std.mem.Allocator, n: *const Node) Error!*Node {
             for (s.fields, fields) |src, *dst| {
                 dst.* = src;
                 dst.type_annotation = try cloneOpt(a, src.type_annotation);
+                dst.default = try cloneOpt(a, src.default);
             }
             c.fields = fields;
             c.methods = try cloneSlice(a, s.methods);

@@ -104,8 +104,8 @@ pub @enum FallocateMode {
 
 # A unidirectional data channel returned by `pipe` and `pipe2`.
 pub @struct Pipe {
-    read: core.Fd;
-    write: core.Fd;
+    pub read: core.Fd;
+    pub write: core.Fd;
 }
 
 pub @func permission_bits(permissions: []Permission): i32 {
@@ -607,8 +607,8 @@ pub @func flock(fd: core.Fd, operation: i32): void | core.SyscallError {
 }
 
 pub @struct TempFile {
-    fd: core.Fd;
-    path: string;
+    pub fd: core.Fd;
+    pub path: string;
 }
 
 # Create and open a unique temporary file from `template`. The template must end with 'XXXXXX'.

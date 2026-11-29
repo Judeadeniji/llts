@@ -2,6 +2,7 @@ const std = @import("std");
 const ctx = @import("ctx.zig");
 const ast = @import("../ast/root.zig");
 const decl = @import("decl.zig");
+const expr = @import("expr.zig");
 const types = @import("types.zig");
 
 const Parser = ctx.Parser;
@@ -44,13 +45,53 @@ pub fn parseCompilerStructWithExtern(self: *Parser, is_extern: bool, abi: ?[]con
             }
         }
 
-        const field_name = try self.consume(.identifier, "Expected field name in struct declaration", null);
+        var is_public = false;
+        var is_readonly = false;
+        if (self.check(.keyword)) {
+            if (self.peek(0)) |t| {
+                if (std.mem.eql(u8, t.value, "pub")) {
+                    const next_is_colon = if (self.peek(1)) |n| n.type == .delimiter and std.mem.eql(u8, n.value, ":") else false;
+                    if (!next_is_colon) {
+                        _ = self.advance();
+                        is_public = true;
+                    }
+                }
+            }
+        }
+        if (self.check(.identifier)) {
+            if (self.peek(0)) |t| {
+                if (std.mem.eql(u8, t.value, "readonly")) {
+                    const next_is_colon = if (self.peek(1)) |n| n.type == .delimiter and std.mem.eql(u8, n.value, ":") else false;
+                    if (!next_is_colon) {
+                        _ = self.advance();
+                        is_readonly = true;
+                    }
+                }
+            }
+        }
+
+        const field_name = if (self.check(.keyword) and self.peek(0) != null and std.mem.eql(u8, self.peek(0).?.value, "pub"))
+            self.advance().?
+        else
+            try self.consume(.identifier, "Expected field name in struct declaration", null);
         _ = try self.consume(.delimiter, "Expected ':' after field name", ":");
         const field_type = try types.parseType(self);
+        var default_expr: ?*Node = null;
+        if (self.check(.assign_op)) {
+            if (self.peek(0)) |t| {
+                if (std.mem.eql(u8, t.value, "=")) {
+                    _ = self.advance();
+                    default_expr = try expr.parseExpression(self);
+                }
+            }
+        }
         _ = try self.consume(.delimiter, "Expected ';' after field declaration", ";");
         try fields.append(self.arena, .{
             .name = try self.dupe(field_name.value),
             .type_annotation = field_type,
+            .is_public = is_public,
+            .is_readonly = is_readonly,
+            .default = default_expr,
         });
     }
 

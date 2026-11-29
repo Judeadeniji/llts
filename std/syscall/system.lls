@@ -298,12 +298,12 @@ pub @func prlimit(pid: core.Pid, resource: i32, new_limit: ?*Rlimit): Rlimit | c
 
 # High-level system information returned by `uname`.
 pub @struct UtsInfo {
-    sysname: string;
-    nodename: string;
-    release: string;
-    version: string;
-    machine: string;
-    domainname: string;
+    pub sysname: string;
+    pub nodename: string;
+    pub release: string;
+    pub version: string;
+    pub machine: string;
+    pub domainname: string;
 }
 
 pub @alias Utsname = c.Utsname;

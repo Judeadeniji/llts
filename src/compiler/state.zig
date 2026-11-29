@@ -149,6 +149,12 @@ pub const PendingInstance = struct {
     site: ast.Location,
 };
 
+pub const FieldMetadata = struct {
+    is_public: bool = false,
+    is_readonly: bool = false,
+    default: ?*ast.Node = null,
+};
+
 pub const StructDef = struct {
     name: []const u8,
     size: i32,
@@ -162,6 +168,8 @@ pub const StructDef = struct {
     types: std.StringHashMap([]const u8),
     /// Canonical field types, dual-written while display types are migrated.
     field_irs: std.StringHashMapUnmanaged(ir.Type) = .{},
+    /// Field modifiers and optional default expression AST nodes.
+    field_metadata: std.StringHashMapUnmanaged(FieldMetadata) = .{},
     /// Declared field names in source order; used by emitter to preserve ABI order.
     field_names: [][]const u8 = &.{},
 };
@@ -731,6 +739,7 @@ pub fn deinit(self: *CompilerState) void {
         e.value_ptr.offsets.deinit();
         e.value_ptr.types.deinit();
         e.value_ptr.field_irs.deinit(self.allocator);
+        e.value_ptr.field_metadata.deinit(self.allocator);
         if (e.value_ptr.field_names.len > 0) self.allocator.free(e.value_ptr.field_names);
     }
     self.structs.deinit();

@@ -1,0 +1,7 @@
+# expect: Default expression must be constant
+$v: i64 = 5;
+@struct S { x: i64 = v; }
+pub @func main() {
+    $s = S {};
+    print(s.x);
+}

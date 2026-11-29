@@ -20,7 +20,7 @@ Zig implementation. The TypeScript prototype/reference is [`llts-js`](../llts-js
 - [x] Expressions: Binary, Unary, Call, Member access, Pipe (`|>`), Index (`[]`).
 - [x] Control Flow: `@if`/`@else`, `@for` (range `0..N`, condition, and iterable forms).
 - [x] Loops: `break`, `continue`, labeled loops (`outer: @for … break :outer`).
-- [x] Structs: `@struct` with fields and methods.
+- [x] **Structs:** `@struct` with fields (`pub`, `readonly`, `= default`) and methods.
 - [x] Arrays: Array literals `[a, b, c]` and index access `arr[i]` (incl. nested).
 - [x] Imports: `@import("path")` with module namespacing and `pub` exports.
 - [x] Explicit errors for unsupported / invalid syntax.
