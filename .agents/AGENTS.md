@@ -45,3 +45,13 @@ The compiler front end (scanner → parser → typecheck → analysis) is the si
 * **Strict Mode:** All new code, refactors, and test cases MUST be fully typed (parameter/field annotations). Unannotated code is rejected.
 * **Native Backend:** The native pipeline is the primary compilation target. All toolchain changes must be verified against native emission (`llts emit-zig`).
 
+## 7. Remote Builds & Tests (GitHub Codespaces)
+
+* **Offload Builds & Tests:** Do NOT run `zig build` or test suites (`zig build test`, `zig build suite-test`, `zig build native-test`) on the local machine. Run them on the GitHub Codespace instead.
+* **Codespace Name:** Default is `llts-dev-p5w5jgg4g94f9wvq` (repo `Judeadeniji/llts`, workspace `/workspaces/llts`). If it is missing or deleted, check `gh cs list` or recreate one using `.devcontainer/devcontainer.json`.
+* **Sync Before Running:** Before running tests on the Codespace, sync local modified/untracked files to `/workspaces/llts`:
+  `git ls-files -m -o --exclude-standard | tar -czf - -T - | gh cs ssh -c llts-dev-p5w5jgg4g94f9wvq -- 'cd /workspaces/llts && tar -xzf -'`
+* **Run & Log:** Execute the build/test command via `gh cs ssh` (outside sandbox so `gh` can access keyring and network) and redirect full output to `./.tmpdir/*.log`:
+  `gh cs ssh -c llts-dev-p5w5jgg4g94f9wvq -- 'cd /workspaces/llts && zig build test' > ./.tmpdir/test.log 2>&1`
+
+
