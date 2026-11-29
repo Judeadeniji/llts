@@ -66,7 +66,8 @@ fn parseUnary(self: *Parser) ParseError!*Node {
         } });
     }
     if (tok.type == .bin_op and (std.mem.eql(u8, tok.value, "+") or std.mem.eql(u8, tok.value, "-") or
-        std.mem.eql(u8, tok.value, "~") or std.mem.eql(u8, tok.value, "&")))
+        std.mem.eql(u8, tok.value, "~") or std.mem.eql(u8, tok.value, "&") or
+        std.mem.eql(u8, tok.value, "*")))
     {
         _ = self.advance();
         const arg = try parseUnary(self);

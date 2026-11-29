@@ -790,3 +790,78 @@ test "typecheck: address-of an argv element yields *?c_str" {
     var analyzed = try helpers.analyzeSource(allocator, src, null, true);
     defer analyzed.deinit();
 }
+
+
+test "typecheck: unary * dereferences *T to T and **T to *T" {
+    const allocator = std.testing.allocator;
+    const src =
+        \\pub @func main() {
+        \\    $x: i64 = 10;
+        \\    $p: *i64 = &x;
+        \\    $pp: **i64 = &p;
+        \\    $deref_p: i64 = *p;
+        \\    $deref_pp: *i64 = *pp;
+        \\    $deref_twice: i64 = **pp;
+        \\    *p = 42;
+        \\    $re_addr: *i64 = &(*p);
+        \\    print(deref_p, *deref_pp, deref_twice, *re_addr);
+        \\}
+    ;
+    var analyzed = try helpers.analyzeSource(allocator, src, null, true);
+    defer analyzed.deinit();
+}
+
+test "typecheck: unary * rejects non-pointer types" {
+    const allocator = std.testing.allocator;
+    const src_int =
+        \\pub @func main() {
+        \\    $x: i64 = 10;
+        \\    $bad: i64 = *x;
+        \\    print(bad);
+        \\}
+    ;
+    try helpers.expectCompileFail(allocator, src_int);
+
+    const src_opt =
+        \\pub @func main() {
+        \\    $x: i64 = 10;
+        \\    $q: ?*i64 = &x;
+        \\    $bad: *i64 = *q;
+        \\    print(bad);
+        \\}
+    ;
+    try helpers.expectCompileFail(allocator, src_opt);
+}
+
+test "typecheck: @as and cast sugar reject pointer deref and address casts" {
+    const allocator = std.testing.allocator;
+    const deref_as =
+        \\pub @func main() {
+        \\    $x: i64 = 10;
+        \\    $p: *i64 = &x;
+        \\    $bad: i64 = @as(i64, p);
+        \\    print(bad);
+        \\}
+    ;
+    try helpers.expectCompileFail(allocator, deref_as);
+
+    const double_ptr_as =
+        \\pub @func main() {
+        \\    $x: i64 = 10;
+        \\    $p: *i64 = &x;
+        \\    $pp: **i64 = &p;
+        \\    $bad: *i64 = @as(*i64, pp);
+        \\    print(bad);
+        \\}
+    ;
+    try helpers.expectCompileFail(allocator, double_ptr_as);
+
+    const addr_as =
+        \\pub @func main() {
+        \\    $x: i64 = 10;
+        \\    $bad: *i64 = @as(*i64, x);
+        \\    print(bad);
+        \\}
+    ;
+    try helpers.expectCompileFail(allocator, addr_as);
+}

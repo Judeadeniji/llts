@@ -570,11 +570,10 @@ pub fn emitCall(self: *Emitter, node: *ast_mod.Node, c: *const ast_mod.Call) any
                 try args_buf.append(a, object);
                 continue;
             }
-            // Pointers are not printable values — require an explicit `@as(T, ptr)`
+            // Pointers are not printable values — require an explicit `*ptr`
             // (or `@addrOf` above). Do not auto-deref; that would hide the load.
             if (at.kind == .pointer) {
-                const pointee = if (at.payload) |p| p.display else "T";
-                return self.failAt(arg, "cannot print pointer type '{s}'; use @as({s}, ...) to load the pointee", .{ at.display, pointee });
+                return self.failAt(arg, "cannot print pointer type '{s}'; use * to load the pointee", .{at.display});
             }
             if (at.kind == .null_value) {
                 try args_buf.append(a, std.fmt.allocPrint(a, "@as(?u8, {s})", .{try emitExpr(self, arg)}) catch unreachable);
@@ -1514,6 +1513,12 @@ pub fn emitUnary(self: *Emitter, node: *ast_mod.Node, u: *const ast_mod.Unary) !
     if (t.may_error) {
         return self.failAt(u.arg, "error-union value must be handled with '?' first", .{});
     }
+    if (std.mem.eql(u8, u.operator, "*")) {
+        if (t.kind != .pointer) {
+            return self.failAt(node, "cannot dereference non-pointer type '{s}'", .{t.display});
+        }
+        return std.fmt.allocPrint(a, "({s}).*", .{try emitExpr(self, u.arg)});
+    }
     if (std.mem.eql(u8, u.operator, "!")) {
         if (t.kind != .bool) {
             return self.failAt(node, "'!' requires a boolean operand, got '{s}'", .{t.display});
@@ -1845,15 +1850,6 @@ fn emitValueCoercedFrom(self: *Emitter, node: *ast_mod.Node, src_override: ?ValT
     {
         return std.fmt.allocPrint(a, "({s}).*", .{code});
     }
-    // Explicit `@as(T, ptr)` only (`force`): load the pointee. Never auto-deref
-    // on ordinary assign/argument conversion — that would hide the load.
-    if (force and src.kind == .pointer) {
-        if (src.payload) |p| {
-            if (pointerPointeeMatches(p.*, target)) {
-                return std.fmt.allocPrint(a, "({s}).*", .{code});
-            }
-        }
-    }
     if (target.kind == .array and src.kind == .array) return code;
     if (target.kind == .slice and src.kind == .slice) return code;
     if (target.kind == .pointer and src.kind == .pointer) return code;
@@ -1957,17 +1953,6 @@ fn coerceStructField(self: *Emitter, node: *ast_mod.Node, code: []const u8, src:
         return coerceStructValue(self, node, code, src, target);
     }
     return code;
-}
-
-fn pointerPointeeMatches(pointee: ValType, target: ValType) bool {
-    if (pointee.kind == target.kind and std.mem.eql(u8, pointee.zig, target.zig)) return true;
-    // string ≡ []byte ≡ []const u8 at the ValType layer.
-    if (pointee.kind == .string and target.kind == .string) return true;
-    if (pointee.kind == .slice and target.kind == .slice) {
-        if (pointee.elem == null or target.elem == null) return false;
-        return std.mem.eql(u8, pointee.elem.?.zig, target.elem.?.zig);
-    }
-    return false;
 }
 
 pub fn isNullLiteral(node: *ast_mod.Node) bool {

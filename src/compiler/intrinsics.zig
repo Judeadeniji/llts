@@ -858,8 +858,17 @@ fn isBareTypeNode(state: *CompilerState, env: *typecheck_root.Env, node: *ast.No
             return false;
         },
         .member => |m| {
-            if (m.object.* == .primary and env.lookup(m.object.primary.name) != null) return false;
-            if (m.object.* == .primary and (state.global_vars.contains(m.object.primary.name) or state.global_consts.contains(m.object.primary.name))) return false;
+            // A member chain rooted at a value (`rec.field.sub`) is an
+            // expression, never a type; only module/type paths qualify.
+            if (memberChainRoot(m.object)) |root| {
+                const is_module = path.aliasModuleType(state, root) != null;
+                if (!is_module) {
+                    if (env.lookup(root) != null) return false;
+                    if (state.global_vars.contains(root) or state.global_consts.contains(root)) return false;
+                    if (state.functions.contains(root) or state.native_globals.contains(root)) return false;
+                    if (state.externs.contains(root)) return false;
+                }
+            }
             if (isEnumOrErrorMember(state, node)) return false;
             var arena = std.heap.ArenaAllocator.init(state.allocator);
             defer arena.deinit();
@@ -875,6 +884,17 @@ fn isBareTypeNode(state: *CompilerState, env: *typecheck_root.Env, node: *ast.No
         },
         else => return false,
     }
+}
+
+/// Root identifier of a `.member` chain (`a.b.c` → `a`), or null when the
+/// chain is not rooted at a plain identifier.
+fn memberChainRoot(node: *const ast.Node) ?[]const u8 {
+    var cur = node;
+    while (true) switch (cur.*) {
+        .primary => |p| return if (p.kind == .identifier) p.name else null,
+        .member => |m| cur = m.object,
+        else => return null,
+    };
 }
 
 /// Returns true when `node` is a bare primary identifier whose text equals `name`.
@@ -1089,13 +1109,6 @@ pub fn checkAsCast(state: *CompilerState, src: ir.Type, target: ir.Type, value: 
         if (ir.optionalPayload(tu)) |t_opt| {
             if ((s_opt == .c_str and isStringyIr(t_opt)) or (isStringyIr(s_opt) and t_opt == .c_str)) return;
         }
-    }
-    // Explicit deref via `@as(T, ptr)` — `*T → T`. No implicit pointee load elsewhere
-    // (keeps control flow / loads visible at the cast site).
-    if (su == .ptr) {
-        const pointee = ir.peelDefined(su.ptr.*);
-        if (ir.typeEquals(pointee, tu) or ir.isSubtype(pointee, tu) or ir.isSubtype(tu, pointee)) return;
-        if (isStringyIr(pointee) and isStringyIr(tu)) return;
     }
     // `@as(string, [104, 105])` / `@as([2]u8, [104, 105])`: integer-literal arrays
     // coerce element-wise into bytes when every element fits in u8.

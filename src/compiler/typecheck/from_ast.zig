@@ -216,9 +216,6 @@ fn ctypeFromIr(
         if (payload == .c_str) return .{ .optional_c_str = {} };
         if (payload == .ptr) {
             const inner = payload.ptr.*;
-            if (inner == .ptr) {
-                return externFail(state, loc, "Pointer-to-pointer extern types are not supported", .{});
-            }
             if (!isExternPointee(inner)) {
                 return externFail(state, loc, "Unsupported C type '{s}' in extern signature", .{externTypeDisplay(state, node, t)});
             }
@@ -237,9 +234,6 @@ fn ctypeFromIr(
     }
     if (t == .c_str) return .{ .c_str = {} };
     if (t == .ptr) {
-        if (t.ptr.* == .ptr) {
-            return externFail(state, loc, "Pointer-to-pointer extern types are not supported", .{});
-        }
         if (!isExternPointee(t.ptr.*)) {
             return externFail(state, loc, "Unsupported C type '{s}' in extern signature", .{externTypeDisplay(state, node, t)});
         }
@@ -1575,6 +1569,11 @@ pub fn resolveType(state: *state_mod.CompilerState, node: *ast.Node) ?[]const u8
                 const s = std.fmt.allocPrint(state.allocator, "*{s}", .{inner}) catch break :blk null;
                 state.owned.append(state.allocator, s) catch {};
                 break :blk s;
+            }
+            if (std.mem.eql(u8, u.operator, "*")) {
+                const inner = resolveType(state, u.arg) orelse break :blk null;
+                if (inner.len > 1 and inner[0] == '*') break :blk inner[1..];
+                break :blk null;
             }
             break :blk resolveType(state, u.arg);
         },

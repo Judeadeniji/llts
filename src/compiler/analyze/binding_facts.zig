@@ -824,6 +824,7 @@ const Ctx = struct {
                 // reason.
                 const stores_into_place = switch (asn.left.*) {
                     .member, .index => true,
+                    .unary => |u| std.mem.eql(u8, u.operator, "*"),
                     .primary => |p| (p.kind == .identifier or p.kind == .register) and ctx.lookup(p.name) == null,
                     else => false,
                 };

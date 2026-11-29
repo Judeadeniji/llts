@@ -1227,3 +1227,23 @@ test "native execution: @const static table with @comptime loop and struct array
     ;
     try expectNativeStdout(allocator, src, "10 20 30 40\nalice 99 bob 88\n7 8 9\n");
 }
+
+test "native execution: explicit * deref and & address-of" {
+    const allocator = std.testing.allocator;
+    const src =
+        \\pub @func main() {
+        \\    $x: i64 = 10;
+        \\    $y: i64 = 20;
+        \\    $p: *i64 = &x;
+        \\    $pp: **i64 = &p;
+        \\    print(*p, **pp);
+        \\    *p = 15;
+        \\    print(x, **pp);
+        \\    *pp = &y;
+        \\    print(*p, **pp);
+        \\    **pp = 99;
+        \\    print(y);
+        \\}
+    ;
+    try expectNativeStdout(allocator, src, "10 10\n15 15\n20 20\n99\n");
+}

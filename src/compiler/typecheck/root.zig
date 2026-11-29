@@ -1100,7 +1100,7 @@ fn isNumericType(t: ir.Type) bool {
 
 /// Same-width numeric ops only (no implicit int↔float or f32↔f64).
 /// Singleton int/bool literals widen to i64/u1 for operators.
-fn requireNumericPair(state: *state_mod.CompilerState, l: ir.Type, r: ir.Type, ctx: []const u8) TypecheckError!ir.Type {
+fn requireNumericPair(state: *state_mod.CompilerState, l: ir.Type, r: ir.Type, ctx: []const u8, loc: ast.Location) TypecheckError!ir.Type {
     const lw = numericOpType(l);
     const rw = numericOpType(r);
     if (!isNumericType(lw) or !isNumericType(rw)) {
@@ -1122,8 +1122,14 @@ fn requireNumericPair(state: *state_mod.CompilerState, l: ir.Type, r: ir.Type, c
                 const dl = try ownDisplay(state, l);
                 const dr = try ownDisplay(state, r);
                 const dres = try ownDisplay(state, result_type);
-                compiler_errors.compileWarnFmt(
+                const file_path = if (loc.path.len > 0) loc.path else state.chunk.file;
+                const line = if (loc.line > 0) loc.line else 1;
+                const col = if (loc.column > 0) loc.column else 1;
+                compiler_errors.compileWarnAt(
                     state,
+                    file_path,
+                    line,
+                    col,
                     "{s}: mixed '{s}' and '{s}' — widening to '{s}' (use @as to silence)",
                     .{ ctx, dl, dr, dres },
                 );
@@ -2073,6 +2079,13 @@ fn inferUnaryExpr(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAlloc, 
     if (!arg.ok) return ir.TUnknown;
     const t = arg.ty;
     if (std.mem.eql(u8, u.operator, "!")) return ir.TBool;
+    if (std.mem.eql(u8, u.operator, "*")) {
+        if (ir.involvesUnknown(t)) return ir.TUnknown;
+        const peeled = ir.peelDefined(t);
+        if (peeled == .ptr) return peeled.ptr.*;
+        const d = try ownDisplay(state, t);
+        return compiler_errors.compileFailFmt(state, "Cannot dereference non-pointer type '{s}'", .{d});
+    }
     if (std.mem.eql(u8, u.operator, "&")) {
         if (env.anyConstPlaceRoot(u.arg)) |name| {
             return compiler_errors.compileFailFmt(state, "Cannot take the address of constant '{s}'", .{name});
@@ -2090,6 +2103,7 @@ fn inferUnaryExpr(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAlloc, 
         const is_place = switch (u.arg.*) {
             .primary => |p| p.kind == .identifier or p.kind == .register,
             .member, .index => true,
+            .unary => |inner_u| std.mem.eql(u8, inner_u.operator, "*"),
             else => false,
         };
         if (!is_place) {
@@ -2146,7 +2160,7 @@ fn inferBinaryExpr(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAlloc,
                 }
                 // Ordered comparisons allow mixed numeric widths with a
                 // warning (runtime widens via f64). Arithmetic stays strict.
-                _ = try requireNumericPair(state, l_adj, r_adj, "comparison");
+                _ = try requireNumericPair(state, l_adj, r_adj, "comparison", b.left.loc());
             }
         }
         return ir.TBool;
@@ -2332,11 +2346,11 @@ fn inferIndexExpr(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAlloc, 
     if (idx.is_slice) {
         if (idx.index) |start_node| {
             const i = try inferExpr(state, env, ta, start_node);
-            if (!ir.involvesUnknown(i)) try requireAssign(state, i, ir.TInt, "slice start");
+            if (!ir.involvesUnknown(i)) try requireAssignFrom(state, i, ir.TInt, "slice start", start_node);
         }
         if (idx.end) |end_node| {
             const e = try inferExpr(state, env, ta, end_node);
-            if (!ir.involvesUnknown(e)) try requireAssign(state, e, ir.TInt, "slice end");
+            if (!ir.involvesUnknown(e)) try requireAssignFrom(state, e, ir.TInt, "slice end", end_node);
         }
         if (obj == .array) {
             const is_const_view = obj.array.is_const or env.anyConstPlaceRoot(idx.object) != null;
@@ -2352,7 +2366,7 @@ fn inferIndexExpr(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAlloc, 
         return compiler_errors.compileFailFmt(state, "Expected index expression", .{});
     };
     const i = try inferExpr(state, env, ta, start_node);
-    if (!ir.involvesUnknown(i)) try requireAssign(state, i, ir.TInt, "index");
+    if (!ir.involvesUnknown(i)) try requireAssignFrom(state, i, ir.TInt, "index", start_node);
     if (obj == .array) return obj.array.elem.*;
     if (obj == .tuple) {
         if (try constIntIndex(idx.index.?)) |ci| {
@@ -2557,7 +2571,7 @@ fn inferAssignmentExpr(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAl
             return compiler_errors.compileFailFmt(state, "Expected index expression", .{});
         };
         const i = try inferExpr(state, env, ta, start_node);
-        if (!ir.involvesUnknown(i)) try requireAssign(state, i, ir.TInt, "index");
+        if (!ir.involvesUnknown(i)) try requireAssignFrom(state, i, ir.TInt, "index", start_node);
         if (obj_t == .array) {
             if (obj_t.array.is_const) {
                 return compiler_errors.compileFailFmt(state, "Cannot mutate elements of a constant slice", .{});
@@ -2575,6 +2589,18 @@ fn inferAssignmentExpr(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAl
                 try recordExprType(state, a.left, elem_t);
                 try requireAssignFrom(state, val, elem_t, "assignment to tuple index", a.right);
             }
+        }
+    } else if (a.left.* == .unary and std.mem.eql(u8, a.left.unary.operator, "*")) {
+        const ptr_t = try inferExpr(state, env, ta, a.left.unary.arg);
+        if (!ir.involvesUnknown(ptr_t)) {
+            const peeled = ir.peelDefined(ptr_t);
+            if (peeled != .ptr) {
+                const d = try ownDisplay(state, ptr_t);
+                return compiler_errors.compileFailFmt(state, "Cannot dereference non-pointer type '{s}'", .{d});
+            }
+            const pointee = peeled.ptr.*;
+            try recordExprType(state, a.left, pointee);
+            try requireAssignFrom(state, val, pointee, "assignment through pointer", a.right);
         }
     }
     return val;

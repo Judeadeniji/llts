@@ -209,6 +209,13 @@ pub fn emitPlaceLvalue(self: *Emitter, node: *ast_mod.Node) ![]const u8 {
             const deref: []const u8 = if (obj_t.kind == .pointer) ".*" else "";
             return std.fmt.allocPrint(a, "({s}){s}.{s}", .{ base, deref, target.zigName() });
         },
+        .unary => |u| {
+            if (!std.mem.eql(u8, u.operator, "*")) {
+                return self.failAt(node, "native backend only supports assigning to places", .{});
+            }
+            const ptr_code = try expr_mod.emitExpr(self, u.arg);
+            return std.fmt.allocPrint(a, "({s}).*", .{ptr_code});
+        },
         .index => |ix| {
             if (ix.is_slice) {
                 return self.failAt(node, "Cannot assign to a slice view", .{});
