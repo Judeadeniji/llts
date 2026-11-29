@@ -19,6 +19,24 @@ A struct declaration is nominal and is not terminated by a semicolon. Fields are
 }
 ```
 
+### Field Modifiers & Defaults
+
+Struct fields support optional `pub` visibility, `readonly` immutability, and explicit compile-time default values:
+
+```lls
+@struct Account {
+    pub id: i64;              # accessible across modules
+    balance: f64 = 0.0;       # module-private, explicit default
+    readonly created_at: i64; # module-private, set once at construction
+    email: ?string = null;    # nullable with explicit null default
+    tag: ?string;             # nullable, required (no implicit null)
+}
+```
+
+- **Visibility (`pub`):** Fields are module-private by default. Adding `pub` exposes the field to other modules.
+- **`readonly`:** A `readonly` field is initialized at construction and cannot be reassigned afterward.
+- **Defaults (`= expr`):** Omitted fields with a compile-time constant default are initialized to that value. Nullable fields (`?T`) do **not** imply a `null` default; omit them only if they have an explicit `= null` (or other) default.
+
 LLTS provides two idiomatic ways to instantiate a struct:
 
 1. **Inferred binding with named constructor:**

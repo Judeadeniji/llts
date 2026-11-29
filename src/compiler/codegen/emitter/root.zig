@@ -24,6 +24,7 @@ const reachability = @import("../../reachability.zig");
 const from_ast = @import("../../typecheck/from_ast.zig");
 const ir = @import("../../typecheck/ir.zig");
 const path_mod = @import("../../expr/path.zig");
+const const_eval_mod = @import("../../const_eval.zig");
 const widths = @import("../../widths.zig");
 const compile_errors = @import("../../../errors/compile.zig");
 const root_mod = @import("../root.zig");
@@ -89,6 +90,8 @@ pub const StructField = struct {
     display: []const u8,
     vt: ValType,
     offset: i32,
+    is_readonly: bool = false,
+    default_zig: []const u8 = "",
 };
 
 pub const StructType = struct {
@@ -405,12 +408,25 @@ pub const Emitter = struct {
                     clean, seed.name, seed.display,
                 });
             }
+            const meta = def.field_metadata.get(seed.name);
+            var default_zig: []const u8 = "";
+            if (meta) |fm| {
+                if (fm.default) |def_node| {
+                    if (const_eval_mod.evalExpr(self.state, null, def_node) catch null) |cval| {
+                        if (unit_mod.constValueZig(self, def_node, vt, cval) catch null) |z| {
+                            default_zig = z;
+                        }
+                    }
+                }
+            }
             fields[i] = .{
                 .name = seed.name,
                 .zig_name = try std.fmt.allocPrint(a, "f{d}", .{i}),
                 .display = seed.display,
                 .vt = vt,
                 .offset = seed.offset,
+                .is_readonly = if (meta) |fm| fm.is_readonly else false,
+                .default_zig = default_zig,
             };
             try info.field_index.put(seed.name, i);
         }

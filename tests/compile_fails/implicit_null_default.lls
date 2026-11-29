@@ -1,0 +1,6 @@
+# expect: Missing required field 'tag'
+@struct S { id: i64; tag: ?string; }
+pub @func main() {
+    $s = S { id: 1 };
+    print(s.id);
+}

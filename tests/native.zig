@@ -1251,3 +1251,63 @@ test "native execution: explicit * deref and & address-of" {
     ;
     try expectNativeStdout(allocator, src, "10 10\n15 15\n20 20\n99\n");
 }
+
+test "native emit: struct field default used when omitted" {
+    const allocator = std.testing.allocator;
+    const src =
+        \\@struct Account {
+        \\    id: i64;
+        \\    balance: f64 = 0.0;
+        \\}
+        \\pub @func main() {
+        \\    $a = Account { id: 1 };
+        \\    print(a.id, a.balance);
+        \\}
+    ;
+    try expectNativeEmitContains(allocator, src, "0.0");
+    try expectNativeStdout(allocator, src, "1 0\n");
+}
+
+test "native execution: struct readonly and nullable explicit default" {
+    const allocator = std.testing.allocator;
+    const src =
+        \\@struct Account {
+        \\    pub id: i64;
+        \\    readonly created_at: i64;
+        \\    email: ?string = null;
+        \\}
+        \\pub @func main() {
+        \\    $a = Account { id: 7, created_at: 42 };
+        \\    print(a.id, a.created_at, a.email == null);
+        \\}
+    ;
+    try expectNativeStdout(allocator, src, "7 42 1\n");
+}
+
+test "native compile-fail: struct field readonly, missing nullable, non-const default" {
+    const allocator = std.testing.allocator;
+    try expectCompileFail(allocator,
+        \\@struct S { readonly x: i64; }
+        \\pub @func main() {
+        \\    $s = S { x: 1 };
+        \\    s.x = 2;
+        \\}
+    , "Cannot assign to readonly field 'x'");
+
+    try expectCompileFail(allocator,
+        \\@struct S { id: i64; email: ?string; }
+        \\pub @func main() {
+        \\    $s = S { id: 1 };
+        \\    print(s.id);
+        \\}
+    , "Missing required field 'email'");
+
+    try expectCompileFail(allocator,
+        \\$v: i64 = 5;
+        \\@struct S { x: i64 = v; }
+        \\pub @func main() {
+        \\    $s = S {};
+        \\    print(s.x);
+        \\}
+    , "Default expression must be constant");
+}

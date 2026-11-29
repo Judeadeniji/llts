@@ -386,12 +386,21 @@ pub fn compileStruct(state: *CompilerState, s: *const ast.StructDecl) !void {
         try field_irs.put(state.allocator, field.name, field_ir);
         try field_list.append(state.allocator, .{ .name = field.name, .type_name = disp });
     }
+    var field_metadata: std.StringHashMapUnmanaged(state_mod.FieldMetadata) = .{};
+    for (s.fields) |field| {
+        try field_metadata.put(state.allocator, field.name, .{
+            .is_public = field.is_public or s.is_extern,
+            .is_readonly = field.is_readonly,
+            .default = field.default,
+        });
+    }
     const laid = try layout.layoutFieldsWithState(state, state.allocator, field_list.items);
     if (state.structs.fetchRemove(s.name)) |kv| {
         var old = kv.value;
         old.offsets.deinit();
         old.types.deinit();
         old.field_irs.deinit(state.allocator);
+        old.field_metadata.deinit(state.allocator);
         if (old.field_names.len > 0) state.allocator.free(old.field_names);
     }
     try state.structs.put(s.name, .{
@@ -403,6 +412,7 @@ pub fn compileStruct(state: *CompilerState, s: *const ast.StructDecl) !void {
         .offsets = laid.offsets,
         .types = type_map,
         .field_irs = field_irs,
+        .field_metadata = field_metadata,
         .field_names = field_names,
     });
 

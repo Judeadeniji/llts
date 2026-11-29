@@ -21,8 +21,8 @@ pub @alias Timespec = c.Timespec;
 
 # Return value for `accept` containing descriptor and client address
 pub @struct AcceptedSocket {
-    fd: core.Fd;
-    address: SockaddrIn;
+    pub fd: core.Fd;
+    pub address: SockaddrIn;
 }
 
 # Address family domains
@@ -274,8 +274,8 @@ pub @func sendto(sockfd: core.Fd, buf: []const u8, flags: i32, addr: SockaddrIn)
 
 # A received datagram: byte count plus the sender's IPv4 address.
 pub @struct Datagram {
-    size: usize;
-    address: SockaddrIn;
+    pub size: usize;
+    pub address: SockaddrIn;
 }
 
 # Receive a datagram and its source address from `sockfd`.

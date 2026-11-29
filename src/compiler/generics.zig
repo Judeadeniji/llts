@@ -395,6 +395,7 @@ fn layoutStructInstance(
 ) Error!void {
     var type_map = std.StringHashMap([]const u8).init(state.allocator);
     var field_irs: std.StringHashMapUnmanaged(ir.Type) = .{};
+    var field_metadata: std.StringHashMapUnmanaged(state_mod.FieldMetadata) = .{};
     var specs: std.ArrayList(layout.FieldSpec) = .empty;
     defer specs.deinit(state.allocator);
 
@@ -407,6 +408,11 @@ fn layoutStructInstance(
         try state.owned.append(state.allocator, disp);
         try type_map.put(field.name, disp);
         try field_irs.put(state.allocator, field.name, t);
+        try field_metadata.put(state.allocator, field.name, .{
+            .is_public = field.is_public,
+            .is_readonly = field.is_readonly,
+            .default = field.default,
+        });
         try specs.append(state.allocator, .{ .name = field.name, .type_name = disp });
     }
 
@@ -416,6 +422,7 @@ fn layoutStructInstance(
     def.offsets = laid.offsets;
     def.types = type_map;
     def.field_irs = field_irs;
+    def.field_metadata = field_metadata;
 }
 
 /// Instance of a generic (value) function for `qualified_args`, created and

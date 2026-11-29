@@ -28,34 +28,34 @@
 pub @const $PATH_CAPACITY: usize = 4096;
 
 pub @struct CBuffer {
-    bytes: [4096]u8;
+    pub bytes: [4096]u8;
 }
 
 # `errno` lives behind a per-thread pointer; a one-field struct lets the
 # wrappers read it without making `*i32` part of the language surface.
 pub @struct ErrnoCell {
-    value: i32;
+    pub value: i32;
 }
 
 pub @struct PipeFds {
-    read_fd: i32;
-    write_fd: i32;
+    pub read_fd: i32;
+    pub write_fd: i32;
 }
 
 pub @struct WaitStatus {
-    value: i32;
+    pub value: i32;
 }
 
 pub @struct ClockIdCell {
-    value: i32;
+    pub value: i32;
 }
 
 pub @struct EventfdValue {
-    value: u64;
+    pub value: u64;
 }
 
 pub @struct IdCell {
-    value: u32;
+    pub value: u32;
 }
 
 # glibc `struct passwd` (LP64). The `_r` lookups fill this record and one
@@ -81,11 +81,11 @@ pub @extern "c" @struct CGroup {
 
 # One-field scratch cells used where a C API takes an out-pointer to a scalar.
 pub @struct IntCell {
-    value: i32;
+    pub value: i32;
 }
 
 pub @struct OffCell {
-    value: i64;
+    pub value: i64;
 }
 
 # POSIX timespec aggregate (tv_sec: seconds, tv_nsec: nanoseconds).

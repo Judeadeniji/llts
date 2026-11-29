@@ -143,6 +143,17 @@ fn assignMember(state: *CompilerState, mem: *const ast.Member, node: *ast.Node, 
         }
         if (mem.property.* == .primary) {
             if (types.lookupStructField(state, type_name, mem.property.primary.name)) |info| {
+                if (state.structs.getPtr(type_name)) |def| {
+                    if (def.field_metadata.get(mem.property.primary.name)) |meta| {
+                        if (meta.is_readonly) {
+                            return compile_errors.compileFailFmt(
+                                state,
+                                "Cannot assign to readonly field '{s}'",
+                                .{mem.property.primary.name},
+                            );
+                        }
+                    }
+                }
                 const kind: u8 = @intFromEnum(layout.fieldKind(state, info.field_ty));
                 if (arith) |op| {
                     try expr.compileExpression(state, mem.object);

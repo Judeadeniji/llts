@@ -75,8 +75,8 @@ pub @enum EpollOp {
 
 # Safe user-facing representation of epoll events with 64-bit user data.
 pub @struct EpollEvent {
-    events: u32;
-    data: u64;
+    pub events: u32;
+    pub data: u64;
 }
 
 # Open an epoll file descriptor. Flags can be 0 or EPOLL_CLOEXEC (0o2000000).

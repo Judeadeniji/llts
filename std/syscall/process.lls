@@ -133,15 +133,15 @@ pub @func setresgid(rgid: core.Gid, egid: core.Gid, sgid: core.Gid): void | core
 }
 
 pub @struct ResUid {
-    real: core.Uid;
-    effective: core.Uid;
-    saved: core.Uid;
+    pub real: core.Uid;
+    pub effective: core.Uid;
+    pub saved: core.Uid;
 }
 
 pub @struct ResGid {
-    real: core.Gid;
-    effective: core.Gid;
-    saved: core.Gid;
+    pub real: core.Gid;
+    pub effective: core.Gid;
+    pub saved: core.Gid;
 }
 
 # Return the real, effective, and saved user IDs of the calling process.
@@ -349,8 +349,8 @@ pub @const $WUNTRACED: i32 = 2;
 pub @const $WCONTINUED: i32 = 8;
 
 pub @struct WaitResult {
-    pid: core.Pid;
-    status: i32;
+    pub pid: core.Pid;
+    pub status: i32;
 }
 
 # Create a child process duplicating the calling process.

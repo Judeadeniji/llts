@@ -80,7 +80,12 @@ pub fn emitAssignment(self: *Emitter, node: *ast_mod.Node, asn: *const ast_mod.A
                 return self.failAt(asn.left, "native backend only supports assigning to struct fields", .{});
             };
             const field_vt = switch (target) {
-                .field => target.valueType(),
+                .field => |f| blk: {
+                    if (f.info.fields[f.index].is_readonly) {
+                        return self.failAt(asn.left, "Cannot assign to readonly field '{s}'", .{f.info.fields[f.index].name});
+                    }
+                    break :blk f.info.fields[f.index].vt;
+                },
                 .builtin => return self.failAt(asn.left, "cannot assign to builtin member '{s}'", .{target.zigName()}),
             };
             try self.requireValueType(asn.left, field_vt);

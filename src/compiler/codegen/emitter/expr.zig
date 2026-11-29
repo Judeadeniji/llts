@@ -2392,6 +2392,8 @@ pub fn emitStructLiteral(self: *Emitter, node: *ast_mod.Node, si: *const ast_mod
         }
         const code = if (provided) |value|
             try emitValueCoerced(self, value, field.vt)
+        else if (field.default_zig.len > 0)
+            field.default_zig
         else
             try unit_mod.zeroValue(self, field.vt);
         try parts.append(a, try std.fmt.allocPrint(a, ".{s} = {s}", .{ field.zig_name, code }));
