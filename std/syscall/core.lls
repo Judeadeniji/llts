@@ -17,8 +17,9 @@ pub @type Pid = i32;
 # A user identifier.
 pub @type Uid = u32;
 
-# A group identifier.
-pub @type Gid = u32;
+# A group identifier (`gid_t`). Kept as an alias, not a nominal type, so a
+# `[]Gid` buffer reaches C as `gid_t *` without a pointer cast.
+pub @alias Gid = u32;
 
 # The descriptors every process starts with.
 pub @enum Stdio {

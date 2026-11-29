@@ -74,16 +74,17 @@ which entries below are marked `[!]`.
 3. **[RESOLVED] Function pointers in extern signatures.** Added `@func(...)` and
    `?@func(...)` support in extern signatures and extern structs. Native emitter
    generates C ABI thunks (`callconv(.c)`) with active runtime context routing.
-4. **`**T` out-pointers (in progress).** Address-of now reaches pointer
-   slots: `&p` where `p: *T` is `**T`, `p: ?*T` is `*?*T`, and `&argv[i]` on a
-   `?c_str` element is `*?*c_str` (design step 1, see
-   `docs/design/double-pointers.md`). Addressed locals are emitted writable, so
-   a callee storing through the pointer is observed by the binding. Still
-   missing: `**T` in *extern* signatures is rejected, the bytecode backend has
-   no indirect bindings for addressed pointer locals, and the wrappers below
-   are not re-added (which is why `execve` was removed). Blocks
-   `exec*` argument vectors, `getaddrinfo`, `posix_memalign`, and the `_r`
-   passwd/group calls.
+4. **[RESOLVED] `**T` out-pointers.** `&place` reaches pointer slots: `&p`
+   where `p: *T` is `**T`, `p: ?*T` is `*?*T`, and `&argv[i]` on a `?c_str`
+   element is `*?*c_str`. Addressed locals are emitted writable, so a callee
+   storing through the pointer is observed by the binding, and extern
+   signatures accept `*T`, `?*T`, `**T`, and `*?*T` parameters and returns.
+   `*` and `**` dereference expressions exist for reading values back. The
+   bytecode backend is no longer maintained, so this work targets the native
+   backend only. Shipped wrappers: `exec*`, `posix_spawn*`,
+   `posix_memalign` (`aligned_alloc`), `getpwnam_r`/`getpwuid_r`,
+   `getgrnam_r`/`getgrgid_r`, and the `timer_*` family. `getaddrinfo` still
+   needs blocker 6 to walk its result list.
 5. **[RESOLVED] Scalar pointers (`*i32`).** Scalar pointers work in extern
    signatures and expressions; the `IntCell`/`IdCell` wrapper structs remain as
    harmless ABI helpers.
@@ -196,10 +197,11 @@ which entries below are marked `[!]`.
 ## Process creation and exec (`process.lls`)
 
 - `[x]` `fork` (`vfork` omitted: unsafe with runtime allocator/stdio)
-- `[!]` `execv`, `execvp`, `execvpe`, `execve`, `execveat`, `fexecve`,
-  `execl`, `execle`, `execlp` (blocker 4; `execl*` additionally need sentinel
-  varargs)
-- `[!]` `posix_spawn`, `posix_spawnp` (`argv` needs `**T`; blocker 4)
+- `[x]` `execv`, `execvp`, `execvpe`, `execve`, `execveat`, `fexecve`
+  (`argv`/`envp` are caller `[N]?c_str` vectors, passed as `&args[0]`)
+- `[ ]` `execl`, `execle`, `execlp` (sentinel varargs, C-only interface)
+- `[x]` `posix_spawn`, `posix_spawnp` (`file_actions`/`attrp` reserved for
+  null: the opaque types are out of scope)
 - `[x]` `wait`, `waitpid` (status inspectable via `wait_status`, `wifexited`, `wexitstatus`, etc.)
 - `[x]` `pause`
 - `[x]` `sleep`, `usleep`, `alarm`
@@ -231,8 +233,9 @@ which entries below are marked `[!]`.
 - `[x]` `clock_getcpuclockid`
 - `[ ]` `getitimer`, `setitimer` (`itimerval` is a plain nested extern
   struct)
-- `[!]` `timer_create`, `timer_delete`, `timer_settime`, `timer_gettime`,
-  `timer_getoverrun` (`sigevent` carries its handler in a union)
+- `[x]` `timer_create`, `timer_delete`, `timer_settime`, `timer_gettime`,
+  `timer_getoverrun` (`SigEvent` keeps the union tail as raw 48-byte storage;
+  wrappers only touch `value`, `signo`, and `notify`)
 - `[x]` `adjtime`
 - `[x]` `mktime`, `timegm`, `timelocal`, `difftime`, `tzset` (libc date math)
 - `[!]` `strftime`, `strptime`, `localtime`, `gmtime`, `ctime`, `asctime`
@@ -245,7 +248,7 @@ which entries below are marked `[!]`.
 - `[x]` `mlock`, `munlock`, `mlockall`, `munlockall`
 - `[x]` `brk`, `sbrk` (legacy, exported for completeness)
 - `[x]` `getpagesize`, `sysconf(_SC_PAGESIZE)`
-- `[!]` `posix_memalign` (blocker 4)
+- `[x]` `posix_memalign` as `aligned_alloc(alignment, size)`
 - `[x]` `memfd_create`
 - `[x]` `shm_open`, `shm_unlink` (also listed under opening)
 
@@ -297,17 +300,21 @@ nominal struct with constructors rather than a raw `sockaddr`, and
 
 ## Users and groups (`user.lls`)
 
-All `[!]` on out-pointers and borrowed C memory: the `_r` variants write
-through `struct passwd **` / `struct group **` (blocker 4), and the plain
-variants return libc-owned static structs (blocker 6). The struct layouts
-themselves are expressible now.
+The `_r` variants are in `std/syscall/user.lls`: they fill caller-supplied
+`Passwd`/`Group` records and a 4096-byte `Storage` buffer, then report found
+versus absent as a boolean. The plain variants return libc-owned static
+structs and stay blocked on blocker 6.
 
-- `[!]` `getpwnam`, `getpwuid`, `getpwent`, `fgetpwent`
-- `[!]` `getpwnam_r`, `getpwuid_r`, `getpwent_r`, `fgetpwent_r`
-- `[!]` `setpwent`, `endpwent`, `putpwent`
-- `[!]` `getgrnam`, `getgrgid`, `getgrent`, `fgetgrent`
-- `[!]` `getgrnam_r`, `getgrgid_r`, `getgrent_r`, `fgetgrent_r`
-- `[!]` `setgrent`, `endgrent`, `putgrent`
+- `[!]` `getpwnam`, `getpwuid`, `getpwent`, `fgetpwent` (borrowed static
+  structs)
+- `[x]` `getpwnam_r`, `getpwuid_r`
+- `[ ]` `getpwent_r`, `fgetpwent_r` (enumeration state)
+- `[ ]` `setpwent`, `endpwent`, `putpwent`
+- `[!]` `getgrnam`, `getgrgid`, `getgrent`, `fgetgrent` (borrowed static
+  structs)
+- `[x]` `getgrnam_r`, `getgrgid_r`
+- `[ ]` `getgrent_r`, `fgetgrent_r` (enumeration state)
+- `[ ]` `setgrent`, `endgrent`, `putgrent`
 
 ## Terminals (`term.lls`)
 
@@ -417,8 +424,9 @@ Layout, `@sizeOf`, scalar pointers, function pointers, string conversion, and
 varargs are done, and the descriptor, stat, path, socket, poll, and system
 layers exist. What remains, in dependency order:
 
-1. Land `**T` out-pointers (blocker 4); this unblocks `exec*`, `posix_spawn`,
-   `getaddrinfo`, `posix_memalign`, and the `_r` passwd/group calls.
+1. `**T` out-pointers are landed (blocker 4): `exec*`, `posix_spawn*`,
+   `aligned_alloc`, the `_r` passwd/group lookups, and `timer_*` are in the
+   library. `getaddrinfo` still needs blocker 6 to walk its result list.
 2. Close the cheap gaps: `select`/`pselect`, `ppoll`, `epoll_pwait*`,
    `timerfd_*`, `signalfd`, `cfmakeraw` and the baud helpers, `sched_*`,
    `sched_{get,set}affinity`, `mkostemp`, `getlogin_r`, `ttyname_r`.

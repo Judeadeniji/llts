@@ -130,6 +130,18 @@ pub @func munlockall(): void | core.SyscallError {
     }
 }
 
+# Allocate `size` bytes aligned to `alignment` (a power of two that is a
+# multiple of the pointer size), returning the block or `null` on failure.
+# Free the result with `c.free`; the wrapper writes the slot through `&block`,
+# which is the `**T` out-parameter shape this library is built on.
+pub @func aligned_alloc(alignment: usize, size: usize): ?*c.CBuffer | core.SyscallError {
+    $block: ?*c.CBuffer = null;
+    @if (c.posix_memalign(&block, alignment, size) != 0) {
+        return core.last_error();
+    }
+    return block;
+}
+
 # Return the system memory page size in bytes.
 pub @func getpagesize(): usize {
     return @as(usize, c.getpagesize());

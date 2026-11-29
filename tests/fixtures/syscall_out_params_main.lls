@@ -1,0 +1,61 @@
+# Out-parameters written through `&place`: aligned allocation, passwd/group
+# records, spawn, and POSIX timers. Every line prints 1 on success.
+@const $sys = @import("std/syscall");
+@const $c = @import("std/syscall/c");
+@const $core = @import("std/syscall/core");
+
+pub @func main() {
+    # posix_memalign writes the new block through `*?*CBuffer`.
+    $raw = sys.memory.aligned_alloc(64, 128)?;
+    @if (raw == null) {
+        print(0);
+        return;
+    }
+    $block = raw.?;
+    print(@addrOf(block) % 64 == 0);
+    block.bytes[0] = 42;
+    print(block.bytes[0] == 42);
+    c.free(block);
+
+    # The _r lookups fill caller storage and report through a pointer slot.
+    $uid = sys.process.getuid();
+    $pwd = @zeroed(sys.user.Passwd);
+    $storage = @zeroed(sys.user.Storage);
+    $found = sys.user.getpwuid_r(uid, &pwd, &storage)?;
+    print(found);
+    @if (found) {
+        print(pwd.uid == uid);
+    }
+
+    $gid = sys.process.getgid();
+    $grp = @zeroed(sys.user.Group);
+    $found_group = sys.user.getgrgid_r(gid, &grp, &storage)?;
+    print(found_group);
+    @if (found_group) {
+        print(grp.gid == gid);
+    }
+
+    # argv is an array of pointers; `&args[0]` is the C `char *const argv[]`.
+    $args: [2]?c_str = [core.opt_to_c_str("true"), null];
+    $child = sys.process.posix_spawnp("true", &args[0], null)?;
+    $status = sys.process.wait_status(child, 0)?;
+    print(sys.process.wexitstatus(status.status) == 0);
+
+    # timer_t is an out-parameter too.
+    $ev = @zeroed(sys.time.SigEvent);
+    ev.notify = sys.time.SIGEV_NONE;
+    $timer = sys.time.timer_create(sys.time.CLOCK_MONOTONIC, &ev)?;
+    $spec = @zeroed(sys.time.Itimerspec);
+    spec.value.tv_sec = 10;
+    $previous = sys.time.timer_settime(timer, 0, spec)?;
+    $current = sys.time.timer_gettime(timer)?;
+    print(current.value.tv_sec >= 9);
+    sys.time.timer_delete(timer)?;
+
+    # A pointer slot is one machine word at any indirection depth.
+    print(@sizeOf(**u8) == 8);
+
+    # Nested field reads through an extern struct (stat -> timespec).
+    $st = @zeroed(sys.stat.Stat);
+    print(st.st_atim.tv_sec == 0);
+}

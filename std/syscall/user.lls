@@ -1,0 +1,70 @@
+# Users and groups: reentrant passwd and group database lookups.
+#
+# Each call fills a caller-supplied record and buffer, so nothing borrows libc
+# storage and nothing outlives the call:
+#
+#   $pwd = @zeroed(user.Passwd);
+#   $buf = @zeroed(user.Storage);
+#   @if (user.getpwnam_r("root", &pwd, &buf)?) {
+#       print(pwd.uid == 0);
+#   }
+#
+# The boolean result is "an entry was found". The string fields of the record
+# point into `buf`, which must stay alive while they are used.
+
+@const $c = @import("std/syscall/c");
+@const $core = @import("std/syscall/core");
+
+# A password database record (`struct passwd`).
+pub @alias Passwd = c.CPasswd;
+
+# A group database record (`struct group`).
+pub @alias Group = c.CGroup;
+
+# The scratch storage the record strings are written into. `CBuffer` is the
+# 4096-byte byte buffer the C layer already uses for path strings.
+pub @alias Storage = c.CBuffer;
+
+# Look up the password record for user name `name`.
+pub @func getpwnam_r(name: string, pwd: *Passwd, storage: *Storage): bool | core.SyscallError {
+    $name_buf = core.path_buffer(name)?;
+    defer c.free(name_buf);
+    $result: ?*Passwd = null;
+    $rc = c.getpwnam_r(name_buf, pwd, storage, c.PATH_CAPACITY, &result);
+    @if (rc != 0) {
+        return core.error_from_errno(rc);
+    }
+    return result != null;
+}
+
+# Look up the password record for user ID `uid`.
+pub @func getpwuid_r(uid: core.Uid, pwd: *Passwd, storage: *Storage): bool | core.SyscallError {
+    $result: ?*Passwd = null;
+    $rc = c.getpwuid_r(@as(u32, uid), pwd, storage, c.PATH_CAPACITY, &result);
+    @if (rc != 0) {
+        return core.error_from_errno(rc);
+    }
+    return result != null;
+}
+
+# Look up the group record for group name `name`.
+pub @func getgrnam_r(name: string, grp: *Group, storage: *Storage): bool | core.SyscallError {
+    $name_buf = core.path_buffer(name)?;
+    defer c.free(name_buf);
+    $result: ?*Group = null;
+    $rc = c.getgrnam_r(name_buf, grp, storage, c.PATH_CAPACITY, &result);
+    @if (rc != 0) {
+        return core.error_from_errno(rc);
+    }
+    return result != null;
+}
+
+# Look up the group record for group ID `gid`.
+pub @func getgrgid_r(gid: core.Gid, grp: *Group, storage: *Storage): bool | core.SyscallError {
+    $result: ?*Group = null;
+    $rc = c.getgrgid_r(@as(u32, gid), grp, storage, c.PATH_CAPACITY, &result);
+    @if (rc != 0) {
+        return core.error_from_errno(rc);
+    }
+    return result != null;
+}

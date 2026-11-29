@@ -58,6 +58,27 @@ pub @struct IdCell {
     value: u32;
 }
 
+# glibc `struct passwd` (LP64). The `_r` lookups fill this record and one
+# pointer slot; the char pointers point into the caller-supplied buffer.
+pub @extern "c" @struct CPasswd {
+    name: ?c_str;
+    passwd: ?c_str;
+    uid: u32;
+    gid: u32;
+    gecos: ?c_str;
+    dir: ?c_str;
+    shell: ?c_str;
+}
+
+# glibc `struct group` (LP64). `mem` is a NULL-terminated vector of member
+# names that lives in the caller-supplied buffer.
+pub @extern "c" @struct CGroup {
+    name: ?c_str;
+    passwd: ?c_str;
+    gid: u32;
+    mem: ?*?c_str;
+}
+
 # One-field scratch cells used where a C API takes an out-pointer to a scalar.
 pub @struct IntCell {
     value: i32;
@@ -78,6 +99,22 @@ pub @extern "c" @struct Timespec {
 pub @extern "c" @struct TimePair {
     atime: Timespec;
     mtime: Timespec;
+}
+
+# POSIX `struct itimerspec`: the interval and the initial expiration.
+pub @extern "c" @struct Itimerspec {
+    interval: Timespec;
+    value: Timespec;
+}
+
+# POSIX `struct sigevent`. Its tail is a union of opaque notifier state, which
+# the language cannot spell; the raw 48-byte tail keeps the C ABI layout, and
+# the wrappers only ever set the `value`, `signo`, and `notify` fields.
+pub @extern "c" @struct SigEvent {
+    value: i64;
+    signo: i32;
+    notify: i32;
+    un: [6]i64;
 }
 
 # Linux x86-64 C ABI struct stat (144 bytes, 8-byte aligned).
@@ -340,6 +377,14 @@ pub @extern "c" @func setresuid(ruid: u32, euid: u32, suid: u32): i32;
 pub @extern "c" @func setresgid(rgid: u32, egid: u32, sgid: u32): i32;
 
 pub @extern "c" @func getgroups(size: i32, list: ?*u32): i32;
+
+# Reentrant user and group database lookups. Each writes the record into
+# `pwd`/`grp`, uses `buf` for the variable-length strings, and stores a pointer
+# to the filled record (or NULL when there is no entry) through `result`.
+pub @extern "c" @func getpwnam_r(name: *CBuffer, pwd: *CPasswd, buf: *CBuffer, buflen: usize, result: *?*CPasswd): i32;
+pub @extern "c" @func getpwuid_r(uid: u32, pwd: *CPasswd, buf: *CBuffer, buflen: usize, result: *?*CPasswd): i32;
+pub @extern "c" @func getgrnam_r(name: *CBuffer, grp: *CGroup, buf: *CBuffer, buflen: usize, result: *?*CGroup): i32;
+pub @extern "c" @func getgrgid_r(gid: u32, grp: *CGroup, buf: *CBuffer, buflen: usize, result: *?*CGroup): i32;
 pub @extern "c" @func setgroups(size: usize, list: ?*u32): i32;
 pub @extern "c" @func initgroups(user: *CBuffer, group: u32): i32;
 pub @extern "c" @func getgrouplist(user: *CBuffer, group: u32, groups: ?*u32, ngroups: *IntCell): i32;
@@ -438,11 +483,29 @@ pub @extern "c" @struct Tm {
     tm_zone: ?*u8;
 }
 
+# POSIX per-process timers. `timer_t` is an opaque pointer-sized handle.
+pub @extern "c" @func timer_create(clock_id: i32, evp: ?*SigEvent, timer_id: *?*u8): i32;
+pub @extern "c" @func timer_delete(timer_id: ?*u8): i32;
+pub @extern "c" @func timer_settime(timer_id: ?*u8, flags: i32, new_value: *Itimerspec, old_value: ?*Itimerspec): i32;
+pub @extern "c" @func timer_gettime(timer_id: ?*u8, current: *Itimerspec): i32;
+pub @extern "c" @func timer_getoverrun(timer_id: ?*u8): i32;
+
 pub @extern "c" @func adjtime(delta: ?*Timeval, olddelta: ?*Timeval): i32;
 pub @extern "c" @func mktime(tm: *Tm): i64;
 pub @extern "c" @func timegm(tm: *Tm): i64;
 pub @extern "c" @func difftime(t1: i64, t0: i64): f64;
 pub @extern "c" @func tzset(): void;
+
+# Process execution. `argv`/`envp` are NULL-terminated vectors of C strings;
+# the wrappers take the address of the first element of an `[N]?c_str`.
+pub @extern "c" @func execv(path: *CBuffer, argv: *?c_str): i32;
+pub @extern "c" @func execvp(file: *CBuffer, argv: *?c_str): i32;
+pub @extern "c" @func execve(path: *CBuffer, argv: *?c_str, envp: *?c_str): i32;
+pub @extern "c" @func execvpe(file: *CBuffer, argv: *?c_str, envp: *?c_str): i32;
+pub @extern "c" @func fexecve(fd: i32, argv: *?c_str, envp: *?c_str): i32;
+pub @extern "c" @func execveat(dirfd: i32, path: *CBuffer, argv: *?c_str, envp: *?c_str, flags: i32): i32;
+pub @extern "c" @func posix_spawn(pid: *IntCell, path: *CBuffer, file_actions: ?*u8, attrp: ?*u8, argv: *?c_str, envp: ?*?c_str): i32;
+pub @extern "c" @func posix_spawnp(pid: *IntCell, file: *CBuffer, file_actions: ?*u8, attrp: ?*u8, argv: *?c_str, envp: ?*?c_str): i32;
 
 # Process fork & wait
 pub @extern "c" @func fork(): i32;
@@ -684,7 +747,7 @@ pub @extern "c" @func mkdtemp(template: *u8): ?c_str;
 pub @extern "c" @func signal(sig: i32, handler: ?@func(i32): void): ?@func(i32): void;
 
 # Process execution and aligned allocation with double indirection
-pub @extern "c" @func posix_memalign(memptr: *?*u8, alignment: usize, size: usize): i32;
+pub @extern "c" @func posix_memalign(memptr: *?*CBuffer, alignment: usize, size: usize): i32;
 
 pub @extern "c" @func malloc(size: usize): ?*CBuffer;
 pub @extern "c" @func free(p: *CBuffer): void;

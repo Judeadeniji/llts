@@ -181,7 +181,7 @@ pub @func getgroups(groups: []core.Gid): usize | core.SyscallError {
     $count = @as(i32, std.len(groups));
     $list: ?*u32 = null;
     @if (count > 0) {
-        list = @as(*u32, &groups[0]);
+        list = &groups[0];
     }
     $n = c.getgroups(count, list);
     @if (n < 0) {
@@ -195,7 +195,7 @@ pub @func setgroups(groups: []core.Gid): void | core.SyscallError {
     $count: usize = @as(usize, std.len(groups));
     $list: ?*u32 = null;
     @if (count > 0) {
-        list = @as(*u32, &groups[0]);
+        list = &groups[0];
     }
     @if (c.setgroups(count, list) != 0) {
         return core.last_error();
@@ -223,7 +223,7 @@ pub @func getgrouplist(user: string, group: core.Gid, groups: []core.Gid): usize
     $buf = core.path_buffer(user)?;
     defer c.free(buf);
     $ngroups = c.IntCell{ value: count };
-    $raw = c.getgrouplist(buf, @as(u32, group), @as(*u32, &groups[0]), &ngroups);
+    $raw = c.getgrouplist(buf, @as(u32, group), &groups[0], &ngroups);
     @if (raw < 0) {
         return core.last_error();
     }
@@ -360,6 +360,84 @@ pub @func fork(): core.Pid | core.SyscallError {
         return core.last_error();
     }
     return @as(core.Pid, raw);
+}
+
+# Replace the process image with `path`, passing the NULL-terminated vector
+# `argv` (`&args[0]` where `args` is `[N]?c_str`). Returns only on failure;
+# deferred cleanup does not run, matching C `execv`.
+pub @func execv(path: string, argv: *?c_str): void | core.SyscallError {
+    $buf = core.path_buffer(path)?;
+    defer c.free(buf);
+    @if (c.execv(buf, argv) < 0) {
+        return core.last_error();
+    }
+}
+
+# Like `execv`, searching `PATH` for `file`.
+pub @func execvp(file: string, argv: *?c_str): void | core.SyscallError {
+    $buf = core.path_buffer(file)?;
+    defer c.free(buf);
+    @if (c.execvp(buf, argv) < 0) {
+        return core.last_error();
+    }
+}
+
+# Replace the process image with `path`, using the caller's environment vector.
+pub @func execve(path: string, argv: *?c_str, envp: *?c_str): void | core.SyscallError {
+    $buf = core.path_buffer(path)?;
+    defer c.free(buf);
+    @if (c.execve(buf, argv, envp) < 0) {
+        return core.last_error();
+    }
+}
+
+# Like `execve`, searching `PATH` for `file`.
+pub @func execvpe(file: string, argv: *?c_str, envp: *?c_str): void | core.SyscallError {
+    $buf = core.path_buffer(file)?;
+    defer c.free(buf);
+    @if (c.execvpe(buf, argv, envp) < 0) {
+        return core.last_error();
+    }
+}
+
+# Replace the process image with the executable open on `fd`.
+pub @func fexecve(fd: core.Fd, argv: *?c_str, envp: *?c_str): void | core.SyscallError {
+    @if (c.fexecve(@as(i32, fd), argv, envp) < 0) {
+        return core.last_error();
+    }
+}
+
+# Like `execve`, resolving `path` relative to `dirfd` (`AT_FDCWD` for the cwd).
+pub @func execveat(dirfd: core.Fd, path: string, argv: *?c_str, envp: *?c_str, flags: i32): void | core.SyscallError {
+    $buf = core.path_buffer(path)?;
+    defer c.free(buf);
+    @if (c.execveat(@as(i32, dirfd), buf, argv, envp, flags) < 0) {
+        return core.last_error();
+    }
+}
+
+# Spawn `path` as a child without replacing the caller, returning its PID.
+# `argv` is the NULL-terminated vector (`&args[0]` from `[N]?c_str`); `envp`
+# may be `null` to inherit the parent environment.
+pub @func posix_spawn(path: string, argv: *?c_str, envp: ?*?c_str): core.Pid | core.SyscallError {
+    $buf = core.path_buffer(path)?;
+    defer c.free(buf);
+    $pid = c.IntCell{ value: 0 };
+    @if (c.posix_spawn(&pid, buf, null, null, argv, envp) != 0) {
+        return core.last_error();
+    }
+    return @as(core.Pid, pid.value);
+}
+
+# Like `posix_spawn`, searching `PATH` for `file`.
+pub @func posix_spawnp(file: string, argv: *?c_str, envp: ?*?c_str): core.Pid | core.SyscallError {
+    $buf = core.path_buffer(file)?;
+    defer c.free(buf);
+    $pid = c.IntCell{ value: 0 };
+    @if (c.posix_spawnp(&pid, buf, null, null, argv, envp) != 0) {
+        return core.last_error();
+    }
+    return @as(core.Pid, pid.value);
 }
 
 # Wait for any child process to terminate.

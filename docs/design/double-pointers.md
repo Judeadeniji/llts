@@ -1,10 +1,18 @@
 # Design: `**T` out-pointers
 
-Status: proposal. Companion to `std/syscall/TODO.md` blocker 4.
+Status: implemented on the native backend. Companion to `std/syscall/TODO.md`
+blocker 4.
 
-Rollout: step 1 landed (address-of rule for pointer slots, `addressed_decls` /
-`addressed_params`, writable storage for addressed non-escaping locals). Steps
-2-5 remain.
+Rollout: steps 1, 3, 4, and 5 landed. Step 2 (VM indirect bindings) was
+dropped: the bytecode backend is no longer maintained, so `**T` targets the
+native emitter only. `*` / `**` dereference expressions and assignment through
+`*p` / `**pp` were added alongside the type rules, and `@sizeOf` / `@alignOf`
+now parse full type expressions (`@sizeOf(**T) == 8`).
+
+One rule from section 3 differs in practice: `&scalar` is accepted (std hands
+C `&buf[0]` for `read`/`getcwd`/`mkstemp`), while `@addrOf` stays
+aggregate-only. The scalar row below is kept as the original proposal, not as
+the shipped behavior.
 
 Scope: making `&place` legal when `place` holds a pointer, so LLTS can form and
 pass the `T **` arguments C APIs expect. Covers the type model, storage for

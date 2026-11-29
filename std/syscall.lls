@@ -26,6 +26,7 @@ pub @const $term = @import("std/syscall/term");
 pub @const $system = @import("std/syscall/system");
 pub @const $ipc = @import("std/syscall/ipc");
 pub @const $socket = @import("std/syscall/socket");
+pub @const $user = @import("std/syscall/user");
 
 @const $c = @import("std/syscall/c");
 
@@ -74,6 +75,10 @@ pub @alias AcceptedSocket = socket.AcceptedSocket;
 pub @alias UtsInfo = system.UtsInfo;
 pub @alias Sysinfo = system.Sysinfo;
 pub @alias RUsage = system.RUsage;
+
+# User and group database records
+pub @alias Passwd = user.Passwd;
+pub @alias Group = user.Group;
 
 # Epoll event polling
 pub @alias EpollEvent = poll.EpollEvent;

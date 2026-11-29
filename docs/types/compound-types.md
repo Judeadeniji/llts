@@ -113,7 +113,7 @@ $id_alt = user[0];
 Pointers in LLTS provide reference semantics for **aggregate types** (structs and arrays).
 
 ### Pointer Model & Rules
-1. **Pointers are for Aggregates:** Pointers point to structs (`*Point`) or arrays (`*[4]u8`). LLTS does not permit raw pointers to scalars (`*i64`) or multi-level indirection (`**T`).
+1. **Typed Pointers:** Pointers point to structs (`*Point`), arrays (`*[4]u8`), scalars for C buffers (`*u8`), or another pointer. Multi-level indirection is allowed when it names writable storage: `&p` where `p: *T` is `**T`, and `&p` where `p: ?*T` is `*?*T`; this is how C out-parameters are passed. Pointer arithmetic and pointer-to-pointer casts do not exist.
 2. **Value vs. Pointer Semantics:**
    - Assigning an aggregate value copies it.
    - Assigning a pointer (`*T`) or taking the address (`&place`) shares the aggregate in-place.

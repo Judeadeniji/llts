@@ -135,7 +135,9 @@ fn isExternPointee(t: ir.Type) bool {
     if (ir.optionalPayload(t)) |payload| {
         return isExternPointee(payload);
     }
-    return isExternScalar(t) or t == .c_str or t == .struct_ or t == .func or t == .ptr;
+    // Nominal types (`@type Gid = u32`) reach C as their underlying width.
+    const p = ir.peelDefined(t);
+    return isExternScalar(p) or p == .c_str or p == .struct_ or p == .func or p == .ptr;
 }
 
 fn isNullTypeNode(node: *const ast.Node) bool {
@@ -232,12 +234,13 @@ fn ctypeFromIr(
             .{externTypeDisplay(state, node, t)},
         );
     }
-    if (t == .c_str) return .{ .c_str = {} };
-    if (t == .ptr) {
-        if (!isExternPointee(t.ptr.*)) {
+    const peeled = ir.peelDefined(t);
+    if (peeled == .c_str) return .{ .c_str = {} };
+    if (peeled == .ptr) {
+        if (!isExternPointee(peeled.ptr.*)) {
             return externFail(state, loc, "Unsupported C type '{s}' in extern signature", .{externTypeDisplay(state, node, t)});
         }
-        return .{ .ptr = t };
+        return .{ .ptr = peeled };
     }
     if (t == .func) {
         try checkExternFuncSignature(state, node, t, loc);
@@ -259,7 +262,7 @@ fn ctypeFromIr(
             .data => externFail(state, loc, "Extern data symbols cannot have type 'never'", .{}),
         };
     }
-    if (isExternScalar(t)) return .{ .scalar = t };
+    if (isExternScalar(peeled)) return .{ .scalar = peeled };
     return externFail(
         state,
         loc,

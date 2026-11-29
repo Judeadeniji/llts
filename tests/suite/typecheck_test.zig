@@ -274,6 +274,45 @@ test "extern: registers native C signatures" {
     try std.testing.expectEqual(@as(usize, 0), getpid.params.len);
 }
 
+test "extern: accepts pointer-to-pointer out-parameter types" {
+    const allocator = std.testing.allocator;
+    const ir = helpers.compiler.ir;
+    const src =
+        \\pub @extern "c" @func fill(out: **u8): i32;
+        \\pub @extern "c" @func execvp(file: c_str, argv: *?c_str): i32;
+        \\pub @extern "c" @func lookup(out: *?*u8, len: usize): i32;
+        \\pub @func main() {}
+    ;
+    var analyzed = try helpers.analyzeSource(allocator, src, null, true);
+    defer analyzed.deinit();
+
+    const fill = analyzed.state.externs.get("fill").?;
+    switch (fill.params[0].ctype) {
+        .ptr => |t| {
+            const disp = try ir.displayTypeAlloc(allocator, t);
+            defer allocator.free(disp);
+            try std.testing.expectEqualStrings("**u8", disp);
+        },
+        else => return error.TestUnexpectedResult,
+    }
+
+    const execvp = analyzed.state.externs.get("execvp").?;
+    switch (execvp.params[1].ctype) {
+        .ptr => |t| {
+            const disp = try ir.displayTypeAlloc(allocator, t);
+            defer allocator.free(disp);
+            try std.testing.expectEqualStrings("*?c_str", disp);
+        },
+        else => return error.TestUnexpectedResult,
+    }
+
+    const lookup = analyzed.state.externs.get("lookup").?;
+    switch (lookup.params[0].ctype) {
+        .ptr => {},
+        else => return error.TestUnexpectedResult,
+    }
+}
+
 test "extern: registers data symbols and typechecks reads and writes" {
     const allocator = std.testing.allocator;
     const ir = helpers.compiler.ir;
@@ -354,9 +393,6 @@ test "extern: registration rejects invalid declarations" {
         \\pub @func main() {}
         ,
         \\@extern "c" @func f(x: i32 | error): void;
-        \\pub @func main() {}
-        ,
-        \\@extern "c" @func f(x: **u8): void;
         \\pub @func main() {}
         ,
         \\@extern "c" @func f(x: i32, x: i32): void;

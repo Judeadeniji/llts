@@ -774,6 +774,10 @@ test "native execution: never-returning exit sets the process status" {
     try std.testing.expectEqualStrings("", res.stdout);
 }
 
+test "native execution: syscall out-parameters through &place (**T)" {
+    try expectNativeFileStdout(std.testing.allocator, "tests/fixtures/syscall_out_params_main.lls", "1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n");
+}
+
 test "native execution: imported extern signatures naming module-local types" {
     try expectNativeFileStdout(std.testing.allocator, "tests/fixtures/syscall_extern_main.lls", "7\n");
 }

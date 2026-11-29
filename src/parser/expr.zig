@@ -65,6 +65,21 @@ fn parseUnary(self: *Parser) ParseError!*Node {
             .loc = arg.loc(),
         } });
     }
+    // `**p` lexes as one token but means `*(*p)`: two nested dereferences.
+    if (tok.type == .bin_op and std.mem.eql(u8, tok.value, "**")) {
+        _ = self.advance();
+        const arg = try parseUnary(self);
+        const inner = try self.create(.{ .unary = .{
+            .operator = try self.dupe("*"),
+            .arg = arg,
+            .loc = arg.loc(),
+        } });
+        return self.create(.{ .unary = .{
+            .operator = try self.dupe("*"),
+            .arg = inner,
+            .loc = arg.loc(),
+        } });
+    }
     if (tok.type == .bin_op and (std.mem.eql(u8, tok.value, "+") or std.mem.eql(u8, tok.value, "-") or
         std.mem.eql(u8, tok.value, "~") or std.mem.eql(u8, tok.value, "&") or
         std.mem.eql(u8, tok.value, "*")))
@@ -244,7 +259,9 @@ pub fn parseStructInitWithType(self: *Parser, type_expr: *Node) ParseError!*Node
 /// `{x: i64}` would become a struct initializer instead of a shape type.
 fn takesTypeArgs(callee: *const Node) bool {
     if (callee.* != .primary) return false;
-    return std.mem.eql(u8, callee.primary.name, "@zeroed");
+    return std.mem.eql(u8, callee.primary.name, "@zeroed") or
+        std.mem.eql(u8, callee.primary.name, "@sizeOf") or
+        std.mem.eql(u8, callee.primary.name, "@alignOf");
 }
 
 pub fn finishCall(self: *Parser, callee: *Node) ParseError!*Node {

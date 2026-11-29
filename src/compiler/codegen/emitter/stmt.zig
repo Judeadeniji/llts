@@ -92,6 +92,21 @@ pub fn emitAssignment(self: *Emitter, node: *ast_mod.Node, asn: *const ast_mod.A
             try self.writeIndent();
             try self.writer.print("{s} = {s};\n", .{ lvalue, rhs });
         },
+        .unary => |u| {
+            // Assignment through a pointer: `*p = v`, `**pp = v`.
+            if (!std.mem.eql(u8, u.operator, "*")) {
+                return self.failAt(asn.left, "native backend only supports assigning to places", .{});
+            }
+            const vt = try self.valueType(asn.left);
+            try self.requireValueType(node, vt);
+            const rhs = if (compound) |c|
+                try expr_mod.emitCompoundValue(self, node, asn.left, asn.right, c, vt)
+            else
+                try expr_mod.emitValueCoerced(self, asn.right, vt);
+            const lvalue = try emitPlaceLvalue(self, asn.left);
+            try self.writeIndent();
+            try self.writer.print("{s} = {s};\n", .{ lvalue, rhs });
+        },
         .index => |*ix| try emitIndexAssignment(self, node, asn, ix, compound),
         else => return self.failAt(asn.left, "native backend only supports assigning to names, fields, or array elements", .{}),
     }

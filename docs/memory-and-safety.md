@@ -76,7 +76,7 @@ If an aggregate contains pointers (`*T`) or slices (`[]T`) pointing to variables
 Pointers provide explicit reference semantics for aggregates.
 
 ### The Pointer Model:
-1. **Aggregates Only:** Pointers can point to structs (`*Point`) or fixed-size arrays (`*[4]u8`). LLTS does not permit raw pointers to scalar primitives (`*i64`) or multi-level indirection (`**T`).
+1. **Typed, Never Arithmetic:** Every pointer has a static type: aggregates (`*Point`), fixed-size arrays (`*[4]u8`), or another pointer. Nested indirection exists for C out-parameters: `&p` where `p: *T` yields `**T`, and `&p` where `p: ?*T` yields `*?*T`. Pointers are never offset or cast, and scalar element pointers (`&buf[0]`) are only for handing C a writable buffer.
 2. **Borrowing with `&`:** The address-of operator `&` takes a pointer to an aggregate place:
    ```lls
    $origin = Point { x: 0.0, y: 0.0 };

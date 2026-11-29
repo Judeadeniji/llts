@@ -163,3 +163,64 @@ pub @func difftime(t1: i64, t0: i64): f64 {
 pub @func tzset(): void {
     c.tzset();
 }
+
+# A POSIX timer handle from `timer_create`. glibc may hand back a zero handle
+# on success, so the handle stays nullable rather than being unwrapped.
+pub @alias Timer = ?*u8;
+
+# A timer event record (`struct sigevent`). Its opaque notifier tail is kept as
+# raw storage; only `value`, `signo`, and `notify` are meant to be set.
+pub @alias SigEvent = c.SigEvent;
+
+# The interval and initial expiration of a timer (`struct itimerspec`).
+pub @alias Itimerspec = c.Itimerspec;
+
+# Notification methods for `SigEvent.notify`.
+pub @const $SIGEV_SIGNAL: i32 = 0;
+pub @const $SIGEV_NONE: i32 = 1;
+pub @const $SIGEV_THREAD: i32 = 2;
+
+# Create a per-process timer for `clock_id`, returning its handle. `event`
+# selects the notification method; pass the address of a local `SigEvent`.
+pub @func timer_create(clock_id: i32, event: ?*SigEvent): Timer | core.SyscallError {
+    $id: Timer = null;
+    @if (c.timer_create(clock_id, event, &id) != 0) {
+        return core.last_error();
+    }
+    return id;
+}
+
+# Destroy `timer`.
+pub @func timer_delete(timer: Timer): void | core.SyscallError {
+    @if (c.timer_delete(timer) != 0) {
+        return core.last_error();
+    }
+}
+
+# Arm `timer`, returning its previous settings.
+pub @func timer_settime(timer: Timer, flags: i32, value: Itimerspec): Itimerspec | core.SyscallError {
+    $new_value: Itimerspec = value;
+    $old_value: Itimerspec = @zeroed(Itimerspec);
+    @if (c.timer_settime(timer, flags, &new_value, &old_value) != 0) {
+        return core.last_error();
+    }
+    return old_value;
+}
+
+# Return the current settings of `timer`.
+pub @func timer_gettime(timer: Timer): Itimerspec | core.SyscallError {
+    $value: Itimerspec = @zeroed(Itimerspec);
+    @if (c.timer_gettime(timer, &value) != 0) {
+        return core.last_error();
+    }
+    return value;
+}
+
+# Return the number of expirations of `timer` that were missed.
+pub @func timer_getoverrun(timer: Timer): i32 | core.SyscallError {
+    $raw = c.timer_getoverrun(timer);
+    @if (raw < 0) {
+        return core.last_error();
+    }
+    return raw;
+}
