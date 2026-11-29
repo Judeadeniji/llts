@@ -208,6 +208,7 @@ Prefix operators bind tighter than any binary operator:
 - `!expr` — Logical NOT
 - `~expr` — Bitwise NOT (unary inversion)
 - `&place` — Address-of operator (takes pointer to place)
+- `*expr` — Pointer dereference operator (loads or assigns pointee)
 - `const expr` — Literal type narrowing assertion (e.g. `const "ok"`)
 
 ### Postfix Operators

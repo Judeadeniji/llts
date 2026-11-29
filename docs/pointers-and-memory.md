@@ -1,6 +1,6 @@
 # Pointers & Low-Level Memory Mechanics
 
-LLTS is designed with an explicit, stack-first memory architecture. Unlike languages that rely on tracing garbage collection or permissive pointer arithmetic, LLTS provides **aggregate-only capability pointers** that permit controlled in-place mutation and zero-copy data sharing while statically preventing memory safety bugs like dangling pointers, wild pointer arithmetic, and double-indirection aliasing.
+LLTS is designed with an explicit, stack-first memory architecture. Unlike languages that rely on tracing garbage collection or permissive pointer arithmetic, LLTS provides **capability pointers** that permit controlled in-place mutation and zero-copy data sharing while statically preventing memory safety bugs like dangling pointers and wild pointer arithmetic. Indirection can be nested when a C API needs a writable pointer slot, but every level is an ordinary typed pointer, never arithmetic.
 
 ---
 
@@ -11,7 +11,7 @@ Pointers in LLTS are type-level handles that share the identity of aggregate dat
 ### Core Safety Invariants
 1. **Aggregate-Only (`&agg`):** You can only take the address of aggregate data structures (structs, sized arrays, slices). Pointers to scalar primitives (`*i64`, `*f64`) are strictly disallowed.
 2. **No Pointer Arithmetic:** Expressions like `ptr + 1` or `ptr++` do not exist. Contiguous sub-ranges of memory are modeled safely using fat-pointer slices (`[]T`) with bounds checking.
-3. **No Multi-Level Indirection:** Double pointers (`**T`) are forbidden. A pointer cannot point to another pointer variable.
+3. **Indirection Only Through Slots:** `&place` may target an aggregate, an array/slice element, or a pointer binding. `&p` where `p: *T` is `**T`; this is how C out-parameters (`posix_memalign`, `getpwnam_r`, `execv`) are formed. Nesting is structural: a `**T` binding can be addressed to give `***T`.
 4. **No Constant Addresses:** Taking the address of an immutable `@const` binding is rejected at compile time.
 5. **Strict Frame Escape Analysis:** A pointer to a local stack-allocated aggregate cannot escape its defining stack frame. Pointers may only flow **downward** through function parameters.
 
@@ -23,8 +23,14 @@ LLTS defines two distinct pointer categories:
 
 | Type | Name | Can be Null? | Description |
 |---|---|:---:|---|
-| `*T` | Raw Pointer | No | Non-null pointer to an aggregate of type `T` |
+| `*T` | Raw Pointer | No | Non-null pointer to a `T` |
 | `?*T` | Nullable Pointer | Yes | Optional pointer that may be either `*T` or `null` |
+| `**T` | Out-Pointer | No | Non-null pointer to a writable `*T` slot (`T **`) |
+| `*?*T` | Nullable Out-Pointer | No | Pointer to a writable `?*T` slot that may hold `null` |
+
+Pointers and optionals compose freely in a type expression, and `**T` has the
+same one-word representation as `*T`: `@sizeOf(**T) == @sizeOf(*?*T) == 8`,
+and the null-pointer optimization applies to optional wrappers at any depth.
 
 ### Size in Memory
 A pointer in LLTS occupies exactly one machine word:
@@ -72,14 +78,17 @@ You can take the address of:
 
 ### 3.2 Rejected Targets (Compile-Time Errors)
 
-#### 1. Scalar Primitives
-Taking the address of a scalar integer, float, or boolean is rejected:
+#### 1. Scalar Element Pointers
+`&place` on a scalar place is accepted, but only as a short-lived handoff to
+C: a buffer element (`&buf[0]` for `read`, `getcwd`, `mkstemp`) or a scalar
+out-slot. LLTS does not perform alias analysis on such pointers, so keep them
+within the call that gave them out:
 ```llts
-$x: i64 = 42;
-# COMPILE ERROR: Address-of requires an aggregate value
-$p = &x; 
+$buf: [4096]u8 = @zeroed([4096]u8);
+$n = c.read(fd, &buf[0], 4096);   # C writes through the element pointer
 ```
-*Rationale:* In systems code, scalar values are register-allocated or stack-copied with zero overhead. Allowing arbitrary scalar pointers complicates escape analysis, aliasing analysis, and compiler register optimization.
+The address-reflection intrinsic `@addrOf` remains stricter: it accepts only
+aggregate places and pointer bindings, never a bare scalar.
 
 #### 2. Optional Aggregates
 Taking the address of an optional aggregate before unwrapping is rejected:
@@ -106,9 +115,24 @@ view[0] = 9;        # COMPILE ERROR: Cannot mutate elements of a constant slice
 
 ---
 
-## 4. Automatic Dereference Syntax
+## 4. Dereference Syntax
 
-In LLTS, you do **not** use C-style dereference operators (`*ptr` or `ptr->field`). The compiler automatically dereferences pointer handles when accessing fields or indices:
+Field and index access dereference pointer handles automatically, so `ptr->field`
+does not exist. An explicit prefix `*` loads the pointee when the whole value is
+needed (and can be assigned through with `*p = val`), and `**pp` dereferences twice:
+
+```llts
+$p: *Node = &node;
+print(p.id);     # auto-deref on field access (or (*p).id; *p.id parses as *(p.id))
+$copy = *p;      # explicit dereference to a Node value
+$pp: **Node = &p;
+$same = **pp;    # two dereferences: **pp == *p
+*p = other_node; # write through pointer
+```
+
+Pointer indirection and address-taking must use explicit `*` and `&`; `@as` / `T(x)` casts cannot convert between `T`, `*T`, and `**T`.
+
+The rest of this section describes the automatic form.
 
 ```llts
 @struct Node {

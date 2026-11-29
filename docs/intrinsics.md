@@ -220,6 +220,7 @@ $uid = @as(UserId, 1234);
 - **Signature:** `@as(TargetType, expression)`
 - **Return Type:** `TargetType`.
 - **Safety:** Widening is lossless. Narrowing is checked against target bounds and traps if out of range.
+- **Pointers:** `@as` cannot dereference or take addresses (`*T` ↔ `T`, `**T` ↔ `*T`); use explicit `*` and `&` instead.
 
 ---
 

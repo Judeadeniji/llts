@@ -221,7 +221,7 @@ The LLTS grammar defines 14 binary precedence levels, plus prefix and postfix op
 | Level | Operators | Associativity | Description |
 |:---:|:---|:---:|:---|
 | **16** | `.field`, `.0`, `[i]`, `()`, `.?`, `?` | Left-to-right | Postfix calls, indexing, member access, unwraps |
-| **15** | `-`, `!`, `~`, `&`, `const` | Right-to-left | Prefix unary operators |
+| **15** | `-`, `!`, `~`, `&`, `*`, `const` | Right-to-left | Prefix unary operators |
 | **14** | `^`, `**` | Right-to-left | Exponentiation (power) |
 | **13** | `*`, `/`, `%`, `*%` | Left-to-right | Multiplicative & wrapping multiplication |
 | **12** | `+`, `-`, `+%`, `-%`, `\|>` | Left-to-right | Additive, wrapping addition/subtraction, pipe |
