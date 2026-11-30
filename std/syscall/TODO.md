@@ -196,7 +196,7 @@ which entries below are marked `[!]`.
 - `[x]` `getgroups`, `setgroups`, `initgroups`, `getgrouplist`
 - `[x]` `getsid`, `setsid`, `getpgid`, `setpgid`, `getpgrp`, `setpgrp`
 - `[x]` `getlogin_r` as `login_name_r` (caller-supplied buffer)
-- `[!]` `getlogin` (borrowed static buffer; blocker 6)
+- `[x]` `getlogin` as `login_name` (borrowed static buffer; `?c_str` view)
 - `[x]` `daemon`
 - `[ ]` `_exit` is not planned; `exit` is the public path
 
@@ -307,10 +307,11 @@ nominal struct with constructors rather than a raw `sockaddr`, and
 The `_r` variants are in `std/syscall/user.lls`: they fill caller-supplied
 `Passwd`/`Group` records and a 4096-byte `Storage` buffer, then report found
 versus absent as a boolean. The plain variants return libc-owned static
-structs and stay blocked on blocker 6.
+structs; the pointer indirection they need now exists, they are simply not
+written yet.
 
-- `[!]` `getpwnam`, `getpwuid`, `getpwent`, `fgetpwent` (borrowed static
-  structs)
+- `[ ]` `getpwnam`, `getpwuid`, `getpwent`, `fgetpwent` (`?*CPasswd` return;
+  unblocked, unwritten)
 - `[x]` `getpwnam_r`, `getpwuid_r`
 - `[x]` `getpwent_r` (fills caller record and `Storage`)
 - `[x]` `setpwent`, `endpwent`
@@ -333,7 +334,7 @@ structs and stay blocked on blocker 6.
   `tcsendbreak`
 - `[x]` `ttyname_r` as `terminal_name_r`
 - `[ ]` `ttyslot` (utmp access)
-- `[!]` `ttyname`, `ctermid` (return static buffers; blocker 6)
+- `[x]` `ttyname`, `ctermid` (`terminal_name`, `controlling_terminal`)
 
 ## System information (`system.lls`)
 
