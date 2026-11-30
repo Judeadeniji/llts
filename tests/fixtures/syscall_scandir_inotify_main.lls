@@ -1,0 +1,58 @@
+# scandir over a C pointer list and inotify record walking, both through slices.
+@const $sys = @import("std/syscall");
+
+pub @func main() {
+    $dir = @concat(0, "/tmp/llts_scan_", sys.process.process_id());
+    sys.dir.mkdir(dir, 0o755)?;
+
+    $alpha = @concat(0, dir, "/alpha.txt");
+    $beta = @concat(0, dir, "/beta.txt");
+    $fa = sys.io.open_write(alpha)?;
+    sys.io.write_all(fa, "a")?;
+    sys.io.close(fa)?;
+    $fb = sys.io.open_write(beta)?;
+    sys.io.write_all(fb, "b")?;
+    sys.io.close(fb)?;
+
+    # The listing is a slice of entry pointers in directory order, so count
+    # real entries instead of relying on an order.
+    $listing = sys.dir.scandir(dir)?;
+    print(listing.entries.len);
+    $files: i64 = 0;
+    @for (listing.entries) |entry| {
+        @if (entry != null) {
+            $name = sys.dir.dirent_name(entry.?);
+            @if (name != "." && name != "..") {
+                files = files + 1;
+            }
+        }
+    }
+    print(files);
+    sys.dir.release_listing(listing);
+
+    # inotify: watch the directory, create a file, then read the queued record.
+    $fd = sys.event.inotify_init1(sys.event.IN_CLOEXEC)?;
+    $watch = sys.event.inotify_add_watch(fd, dir, sys.event.IN_CREATE | sys.event.IN_ISDIR)?;
+    print(watch > 0);
+
+    $gamma = @concat(0, dir, "/gamma.txt");
+    $fg = sys.io.open_write(gamma)?;
+    sys.io.close(fg)?;
+
+    $staging = sys.event.EventBuffer { words: @zeroed([512]u64) };
+    $ready = sys.event.buffer_bytes(&staging);
+    $n = sys.io.read(fd, ready)?;
+    $record = sys.event.inotify_record(ready[0..@as(i64, n)])?;
+    print(record.event.wd == watch);
+    $created = (record.event.mask & sys.event.IN_CREATE) != 0;
+    print(created);
+    print(record.name);
+    print(sys.event.record_size(record) > 0);
+    sys.io.close(fd)?;
+
+    sys.dir.unlink(alpha)?;
+    sys.dir.unlink(beta)?;
+    sys.dir.unlink(gamma)?;
+    sys.dir.rmdir(dir)?;
+    print("cleanup-ok");
+}

@@ -21,6 +21,9 @@ Compiler intrinsics are built-in hooks recognized directly by the LLTS compiler 
 | [`@fieldOffset`](#fieldoffset) | 2 | VM & Native | Byte offset of a field, by name |
 | [`@isError`](#iserror) | 1 | VM & Native | Runtime error inspection |
 | [`@addrOf`](#addrof) | 1 | VM & Native | Raw memory address of an aggregate |
+| [`@sliceOf`](#sliceof) | 2 | Native | Borrow a pointer and element count as a slice |
+| [`@bytesOf`](#bytesof) | 1 | Native | Borrow a slice as its raw bytes |
+| [`@fromBytes`](#frombytes) | 2 | Native | View a byte slice as a slice of records |
 | [`@concat`](#concat) | 3 | VM & Native | String and byte span concatenation |
 | [`@extern`](#extern) | — | Native Only | External C symbol binding declaration |
 | [`@new`](#new) | 2–3 | VM Only (Legacy) | Heap/arena allocation hook |
@@ -267,6 +270,56 @@ $address: i64 = @addrOf(pt);
 - **Signature:** `@addrOf(place)`
 - **Return Type:** `i64`.
 - **Constraint:** Requires an aggregate place or pointer (`*T`). Does not accept optionals or primitive scalar values.
+
+---
+
+### `@sliceOf`
+Borrows memory reached through a pointer as a slice of `count` elements. This is
+the bridge from C-style pointer results to bounds-checked slice walking, so no
+pointer arithmetic is needed:
+
+```lls
+$numbers: [4]i32 = [10, 20, 30, 40];
+$mid = @sliceOf(&numbers[1], 2);   # []i32 { 20, 30 }
+print(mid[0]);                     # 20
+```
+
+- **Signature:** `@sliceOf(ptr, count)`
+- **Return Type:** `[]T` borrowed from `ptr`.
+- **Constraint:** `ptr` must be `*T` or `?*T`; `count` is an integer element
+  count. The slice aliases existing storage (nothing is copied), so writes
+  through it are visible at the source. The caller vouches that `count`
+  elements are readable, exactly as when passing the pointer to C.
+
+### `@bytesOf`
+Views the bytes behind a slice without copying. A record buffer can be handed to
+C as bytes this way:
+
+```lls
+$pairs: [2]Pair = [Pair { left: 1, right: 2 }, Pair { left: 3, right: 4 }];
+$raw = @bytesOf(pairs[0..]);   # []u8, length 2 * @sizeOf(Pair)
+```
+
+- **Signature:** `@bytesOf(slice)`
+- **Return Type:** `[]u8` (or `[]const u8` for a read-only slice).
+- **Constraint:** Requires a slice. The element type's alignment is preserved,
+  so the result can be cast back with `@fromBytes`.
+
+### `@fromBytes`
+Views a byte slice as a slice of whole records. This is how variable-length C
+buffer layouts (`inotify_event`, `sockaddr`, NUL-separated name lists) are walked
+with ordinary indexing instead of pointer casts:
+
+```lls
+$view = @fromBytes(Pair, raw);   # []Pair { { 1, 2 }, { 3, 4 } }
+print(view[1].right);            # 4
+```
+
+- **Signature:** `@fromBytes(T, bytes)`
+- **Return Type:** `[]T` borrowed from `bytes`.
+- **Constraint:** `bytes` must be a `[]u8` slice; `T` must have a static size.
+  Alignment is checked at runtime, and a trailing partial record traps instead
+  of being silently dropped.
 
 ---
 

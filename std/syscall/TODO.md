@@ -88,10 +88,15 @@ which entries below are marked `[!]`.
 5. **[RESOLVED] Scalar pointers (`*i32`).** Scalar pointers work in extern
    signatures and expressions; the `IntCell`/`IdCell` wrapper structs remain as
    harmless ABI helpers.
-6. **No pointer arithmetic or pointer casts.** Blocks generic `sockaddr`
-   handling, walking linked results (`addrinfo`) and variable-length event
-   records (`inotify`, `fanotify`), and returning borrowed C memory as slices
-   or structs (`getlogin`, `ttyname`, `ctermid`, non-`_r` passwd/group).
+6. **[RESOLVED] No pointer arithmetic — replaced by a slice bridge.**
+   `@sliceOf(ptr, count)` borrows C memory as a slice, `@bytesOf(slice) -> []u8`
+   and `@fromBytes(T, bytes) -> []T` cross back, and `&slice[i]` gives `*T`
+   again. This unblocked C-pointer arrays (`scandir`), variable-length records
+   (`inotify`, `fanotify`), and borrowed libc static strings (`getlogin`,
+   `ttyname`, `ctermid`). No pointer arithmetic or pointer casts were added.
+   Still unsupported: passing an LLTS function as a C callback (LLTS functions
+   are closures), so `scandir`/`scandirat` take no filter/comparator;
+   `alphasort`/`versionsort` are callable directly instead.
 7. **[RESOLVED] C-to-LLTS string conversion and vice versa.** `@as(string, c_str)`
    / `from_c_str` and `@as(c_str, str)` / `to_c_str` support bidirectional
    conversions between `string` and `c_str` (including `?string` and `?c_str`),
@@ -173,9 +178,9 @@ which entries below are marked `[!]`.
 - `[x]` `opendir`, `fdopendir`, `closedir`, `readdir` (`readdir_r` omitted:
   deprecated by glibc)
 - `[x]` `rewinddir`, `seekdir`, `telldir`, `dirfd`
-- `[!]` `scandir`, `scandirat`, `alphasort`, `versionsort` (callbacks are
-  supported, but the `struct dirent **` result needs pointer arithmetic;
-  blocker 6)
+- `[x]` `scandir`, `scandirat` (returning a `Listing` of `?*Dirent`, no
+  filter/comparator: see blocker 6)
+- `[x]` `alphasort`, `versionsort` (`alphabetical`, `version_order`)
 - `[x]` `getdirentries` (glibc wrapper; raw `getdents64` also available via
   the syscall escape hatch)
 
@@ -292,11 +297,9 @@ nominal struct with constructors rather than a raw `sockaddr`, and
 
 - `[x]` `eventfd`, `eventfd_read`, `eventfd_write`
 - `[x]` `timerfd_create`, `timerfd_gettime`, `timerfd_settime`
-- `[!]` `inotify_init`, `inotify_init1`, `inotify_add_watch`,
-  `inotify_rm_watch` (variable-length event records need pointer arithmetic;
-  blocker 6)
-- `[!]` `fanotify_init`, `fanotify_mark` (same record-walking requirement;
-  blocker 6)
+- `[x]` `inotify_init`, `inotify_init1`, `inotify_add_watch`,
+  `inotify_rm_watch` (`EventBuffer`, `inotify_record`, `record_size`)
+- `[x]` `fanotify_init`, `fanotify_mark` (`FanotifyEventMetadata`)
 
 
 ## Users and groups (`user.lls`)
@@ -439,7 +442,8 @@ layers exist. What remains, in dependency order:
    `sched_{get,set}affinity`, `mkostemp`, `getlogin_r`, `ttyname_r`.
 3. Signal handlers (`signal`, `sigaction`, `siginterrupt`) once callbacks in
    exported signatures are settled.
-4. Pointer arithmetic (blocker 6) for `inotify`/`fanotify`, borrowed lookup
-   results (`ttyname`, `ctermid`, `getlogin`), and `scandir` callbacks.
+4. ~~Pointer arithmetic (blocker 6)~~ Done via the slice bridge: `inotify`,
+   `fanotify`, borrowed lookup results (`ttyname`, `ctermid`, `getlogin`), and
+   `scandir` are in the library.
 5. Completeness passes: `user.lls`, `ipc.lls` (SysV shm/sem/msg), `xattr.lls`,
    privileged mounts.

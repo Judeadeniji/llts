@@ -1,7 +1,6 @@
 # Out-parameters written through `&place`: aligned allocation, passwd/group
 # records, spawn, and POSIX timers. Every line prints 1 on success.
 @const $sys = @import("std/syscall");
-@const $c = @import("std/syscall/c");
 @const $core = @import("std/syscall/core");
 
 pub @func main() {
@@ -15,7 +14,7 @@ pub @func main() {
     print(@addrOf(block) % 64 == 0);
     block.bytes[0] = 42;
     print(block.bytes[0] == 42);
-    c.free(block);
+    core.release_buffer(block);
 
     # The _r lookups fill caller storage and report through a pointer slot.
     $uid = sys.process.getuid();

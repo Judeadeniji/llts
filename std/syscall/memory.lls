@@ -150,7 +150,7 @@ pub @func getpagesize(): usize {
 # Create an anonymous file in RAM, returning a descriptor referring to it.
 pub @func memfd_create(name: string, flags: u32): core.Fd | core.SyscallError {
     $buf = core.path_buffer(name)?;
-    defer c.free(buf);
+    defer core.release_buffer(buf);
     $raw = c.memfd_create(buf, flags);
     @if (raw < 0) {
         return core.last_error();
@@ -161,7 +161,7 @@ pub @func memfd_create(name: string, flags: u32): core.Fd | core.SyscallError {
 # Open a POSIX shared memory object.
 pub @func shm_open(name: string, oflag: i32, mode: i32): core.Fd | core.SyscallError {
     $buf = core.path_buffer(name)?;
-    defer c.free(buf);
+    defer core.release_buffer(buf);
     $raw = c.shm_open(buf, oflag, mode);
     @if (raw < 0) {
         return core.last_error();
@@ -172,7 +172,7 @@ pub @func shm_open(name: string, oflag: i32, mode: i32): core.Fd | core.SyscallE
 # Remove a POSIX shared memory object name.
 pub @func shm_unlink(name: string): void | core.SyscallError {
     $buf = core.path_buffer(name)?;
-    defer c.free(buf);
+    defer core.release_buffer(buf);
     @if (c.shm_unlink(buf) != 0) {
         return core.last_error();
     }

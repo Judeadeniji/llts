@@ -359,6 +359,19 @@ pub @extern "c" @func telldir(dir: *Directory): i64;
 pub @extern "c" @func dirfd(dir: *Directory): i32;
 pub @extern "c" @func getdirentries(fd: i32, buf: *u8, nbytes: usize, basep: ?*OffCell): isize;
 
+# `scandir` hands back a malloc'd array of entry pointers through a
+# `struct dirent ***`. The wrapper receives that slot as a struct so the three
+# indirections stay explicit.
+pub @extern "c" @struct DirentList {
+    # The `struct dirent **` array, seen as its first byte; the wrapper views it
+    # as a slice of entry pointers.
+    entries: ?*u8;
+}
+pub @extern "c" @func scandir(path: *CBuffer, list: *DirentList, filter: ?@func(*Dirent): i32, compar: ?@func(*?*Dirent, *?*Dirent): i32): i32;
+pub @extern "c" @func scandirat(dirfd: i32, path: *CBuffer, list: *DirentList, filter: ?@func(*Dirent): i32, compar: ?@func(*?*Dirent, *?*Dirent): i32): i32;
+pub @extern "c" @func alphasort(a: *?*Dirent, b: *?*Dirent): i32;
+pub @extern "c" @func versionsort(a: *?*Dirent, b: *?*Dirent): i32;
+
 pub @extern "c" @func isatty(fd: i32): i32;
 pub @extern "c" @func getpid(): i32;
 pub @extern "c" @func getppid(): i32;
@@ -740,6 +753,8 @@ pub @extern "c" @func realpath(path: c_str, resolved: ?*u8): ?c_str;
 pub @extern "c" @func readlink(path: c_str, buf: *u8, bufsiz: usize): isize;
 pub @extern "c" @func readlinkat(dirfd: i32, path: c_str, buf: *u8, bufsiz: usize): isize;
 pub @extern "c" @func getlogin_r(buf: *u8, bufsize: usize): i32;
+# Borrowed libc static buffers; the returned view is invalidated by the next call.
+pub @extern "c" @func getlogin(): ?c_str;
 pub @extern "c" @func mkstemp(template: *u8): i32;
 pub @extern "c" @func mkdtemp(template: *u8): ?c_str;
 
@@ -750,7 +765,9 @@ pub @extern "c" @func signal(sig: i32, handler: ?@func(i32): void): ?@func(i32):
 pub @extern "c" @func posix_memalign(memptr: *?*CBuffer, alignment: usize, size: usize): i32;
 
 pub @extern "c" @func malloc(size: usize): ?*CBuffer;
-pub @extern "c" @func free(p: *CBuffer): void;
+# `void *`: any C-owned pointer reaches `free` as a byte pointer, which the
+# wrapper layer derives from typed pointers through the slice bridge.
+pub @extern "c" @func free(p: ?*u8): void;
 
 pub @extern "c" @func __errno_location(): *ErrnoCell;
 
@@ -774,6 +791,14 @@ pub @extern "c" @func epoll_pwait2(epfd: i32, events: *CEpollEvent, maxevents: i
 pub @extern "c" @func timerfd_create(clockid: i32, flags: i32): i32;
 pub @extern "c" @func timerfd_settime(fd: i32, flags: i32, new_value: *Itimerspec, old_value: ?*Itimerspec): i32;
 pub @extern "c" @func timerfd_gettime(fd: i32, current: *Itimerspec): i32;
+
+pub @extern "c" @func inotify_init(): i32;
+pub @extern "c" @func inotify_init1(flags: i32): i32;
+pub @extern "c" @func inotify_add_watch(fd: i32, path: *CBuffer, mask: u32): i32;
+pub @extern "c" @func inotify_rm_watch(fd: i32, wd: i32): i32;
+
+pub @extern "c" @func fanotify_init(flags: u32, event_f_flags: u32): i32;
+pub @extern "c" @func fanotify_mark(fd: i32, flags: u32, mask: u64, dirfd: i32, path: ?*CBuffer): i32;
 
 # Signal notification descriptors (`signalfd`). `mask` is a `SigSet`.
 pub @extern "c" @func signalfd(fd: i32, mask: ?*SigSet, flags: i32): i32;
@@ -801,6 +826,9 @@ pub @extern "c" @func cfsetspeed(termios_p: *Termios, speed: u32): i32;
 
 # Terminal name lookup into caller storage.
 pub @extern "c" @func ttyname_r(fd: i32, buf: *u8, buflen: usize): i32;
+# Borrowed libc static buffer, or a copy of the caller buffer for `ctermid`.
+pub @extern "c" @func ttyname(fd: i32): ?c_str;
+pub @extern "c" @func ctermid(buf: *u8): ?c_str;
 
 # Temporary-file creation with caller-chosen open flags.
 pub @extern "c" @func mkostemp(template: *u8, flags: i32): i32;

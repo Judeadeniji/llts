@@ -35,6 +35,9 @@ pub const Intrinsic = enum {
     new,
     addrOf,
     concat,
+    sliceOf,
+    bytesOf,
+    fromBytes,
 };
 
 const intrinsics = std.StaticStringMap(Intrinsic).initComptime(.{
@@ -56,6 +59,9 @@ const intrinsics = std.StaticStringMap(Intrinsic).initComptime(.{
     .{ "@new", .new },
     .{ "@addrOf", .addrOf },
     .{ "@concat", .concat },
+    .{ "@sliceOf", .sliceOf },
+    .{ "@bytesOf", .bytesOf },
+    .{ "@fromBytes", .fromBytes },
 });
 
 pub fn match(callee: []const u8) ?Intrinsic {
@@ -85,6 +91,9 @@ pub fn arity(intr: Intrinsic) Arity {
         .new => .{ .range = .{ .min = 2, .max = 3 } },
         .addrOf => .{ .exact = 1 },
         .concat => .{ .exact = 3 },
+        .sliceOf => .{ .exact = 2 },
+        .bytesOf => .{ .exact = 1 },
+        .fromBytes => .{ .exact = 2 },
     };
 }
 
@@ -250,6 +259,54 @@ pub fn typecheck(state: *CompilerState, env: *typecheck_root.Env, ta: ir.TypeAll
             }
             return ir.TString;
         },
+        .sliceOf => {
+            const ptr_t = try typecheck_root.inferExpr(state, env, ta, c.args[0]);
+            const count_t = try typecheck_root.inferExpr(state, env, ta, c.args[1]);
+            if (ir.isUntypedNumeric(count_t)) {
+                try typecheck_root.requireAssignFrom(state, count_t, ir.TInt, "@sliceOf count", c.args[1]);
+            } else if (!ir.isInteger(ir.peelDefined(count_t))) {
+                const d = try typecheck_root.ownDisplay(state, count_t);
+                return compile_errors.compileFailFmt(state, "@sliceOf count must be an integer, got '{s}'", .{d});
+            }
+            const pointee = slicePointee(ptr_t) orelse {
+                const d = try typecheck_root.ownDisplay(state, ptr_t);
+                return compile_errors.compileFailFmt(state, "@sliceOf expects a pointer, got '{s}'", .{d});
+            };
+            return try ta.arrayType(pointee, null, false);
+        },
+        .bytesOf => {
+            const src_t = try typecheck_root.inferExpr(state, env, ta, c.args[0]);
+            const p = ir.peelDefined(src_t);
+            if (p != .array or p.array.length != null) {
+                const d = try typecheck_root.ownDisplay(state, src_t);
+                return compile_errors.compileFailFmt(state, "@bytesOf expects a slice, got '{s}'", .{d});
+            }
+            if (p.array.elem.* == .u8) return src_t;
+            return try ta.arrayType(ir.TByte, null, p.array.is_const);
+        },
+        .fromBytes => {
+            const arg = c.args[0];
+            if (!isTypeValueNode(state, env, arg)) {
+                _ = try typecheck_root.inferExpr(state, env, ta, arg);
+                return compile_errors.compileFailFmt(state, "@fromBytes expects a type argument", .{});
+            }
+            const t = try denotedType(state, env, ta, arg);
+            const src_t = try typecheck_root.inferExpr(state, env, ta, c.args[1]);
+            const p = ir.peelDefined(src_t);
+            if (p != .array or p.array.length != null or p.array.elem.* != .u8) {
+                const d = try typecheck_root.ownDisplay(state, src_t);
+                return compile_errors.compileFailFmt(state, "@fromBytes expects a byte slice, got '{s}'", .{d});
+            }
+            const size = (try layout.sizeOfType(state, t)) orelse {
+                const d = try typecheck_root.ownDisplay(state, t);
+                return compile_errors.compileFailFmt(state, "@fromBytes: type '{s}' has no static size", .{d});
+            };
+            if (size == 0) {
+                const d = try typecheck_root.ownDisplay(state, t);
+                return compile_errors.compileFailFmt(state, "@fromBytes: type '{s}' has zero size", .{d});
+            }
+            return try ta.arrayType(t, null, p.array.is_const);
+        },
         .new => {
             _ = try typecheck_root.inferExpr(state, env, ta, c.args[0]);
             const v = c.args[1];
@@ -332,6 +389,9 @@ pub fn compile(state: *CompilerState, intr: Intrinsic, node: *ast.Node, c: *cons
         },
         .@"asm" => {
             return compile_errors.compileFailFmt(state, "@asm is only supported by the native backend", .{});
+        },
+        .sliceOf, .bytesOf, .fromBytes => {
+            return compile_errors.compileFailFmt(state, "{s} is only supported by the native backend", .{name});
         },
         .isError => {
             try expr.compileExpression(state, c.args[0]);
@@ -1153,6 +1213,16 @@ fn isStringyIr(t: ir.Type) bool {
     };
 }
 
+/// Pointee of `*T`, unwrapping an optional pointer (`?*T`).
+fn slicePointee(t: ir.Type) ?ir.Type {
+    const p = ir.peelDefined(t);
+    if (p == .ptr) return p.ptr.*;
+    if (ir.optionalPayload(p)) |payload| {
+        const q = ir.peelDefined(payload);
+        if (q == .ptr) return q.ptr.*;
+    }
+    return null;
+}
 fn isByteArrayOrString(t: ir.Type) bool {
     const p = ir.peelDefined(t);
     if (isStringyIr(p)) return true;

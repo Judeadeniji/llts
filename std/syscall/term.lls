@@ -160,3 +160,26 @@ pub @func terminal_name_r(fd: core.Fd, storage: *c.CBuffer): string | core.Sysca
     }
     return @as(string, storage.bytes[0..n]);
 }
+
+# Terminal path from libc's static buffer. The view is only valid until the next
+# `terminal_name` call; prefer `terminal_name_r` for a stable copy.
+pub @func terminal_name(fd: core.Fd): string | core.SyscallError {
+    $path = c.ttyname(@as(i32, fd));
+    @if (path == null) {
+        return core.last_error();
+    }
+    return @as(string, path.?);
+}
+
+# Controlling terminal path, written into caller storage and returned as a view.
+pub @func controlling_terminal(storage: *c.CBuffer): string | core.SyscallError {
+    $path = c.ctermid(&storage.bytes[0]);
+    @if (path == null) {
+        return core.last_error();
+    }
+    $n: i64 = 0;
+    @for (storage.bytes[n] != 0) {
+        n += 1;
+    }
+    return @as(string, storage.bytes[0..n]);
+}

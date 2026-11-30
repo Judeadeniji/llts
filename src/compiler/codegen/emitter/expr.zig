@@ -516,6 +516,76 @@ pub fn emitCall(self: *Emitter, node: *ast_mod.Node, c: *const ast_mod.Call) any
                 label, try emitExpr(self, c.args[0]), label, a_code, b_code,
             });
         }
+        if (std.mem.eql(u8, intrinsic, "@sliceOf")) {
+            if (c.args.len != 2) return self.failAt(node, "@sliceOf expects 2 arguments", .{});
+            const target = try self.valueType(node);
+            const elem = target.elem orelse return self.failAt(node, "@sliceOf result has no element type", .{});
+            const at = try self.valueType(c.args[0]);
+            var ptr_t = at;
+            var unwrap = false;
+            if (ptr_t.kind == .optional and ptr_t.payload != null and ptr_t.payload.?.kind == .pointer) {
+                ptr_t = ptr_t.payload.?.*;
+                unwrap = true;
+            }
+            if (ptr_t.kind != .pointer) return self.failAt(node, "@sliceOf expects a pointer operand", .{});
+            self.counter += 1;
+            const id = self.counter;
+            const p_name = try std.fmt.allocPrint(a, "lls_sp_{d}", .{id});
+            const n_name = try std.fmt.allocPrint(a, "lls_sn_{d}", .{id});
+            const ptr_code = try emitExpr(self, c.args[0]);
+            const count_code = try emitExpr(self, c.args[1]);
+            const stored = if (unwrap)
+                try std.fmt.allocPrint(a, "{s}.?", .{ptr_code})
+            else
+                ptr_code;
+            const label = try std.fmt.allocPrint(a, "lls_sp_blk_{d}", .{id});
+            return std.fmt.allocPrint(a,
+                \\{s}: {{
+                \\    const {s} = {s};
+                \\    const {s}: usize = @intCast({s});
+                \\    break :{s} @as([*]{s}, @ptrCast({s}))[0..{s}];
+                \\}}
+            , .{ label, p_name, stored, n_name, count_code, label, elem.zig, p_name, n_name });
+        }
+        if (std.mem.eql(u8, intrinsic, "@bytesOf")) {
+            if (c.args.len != 1) return self.failAt(node, "@bytesOf expects 1 argument", .{});
+            const src = try self.valueType(c.args[0]);
+            if (src.kind != .slice and src.kind != .string) {
+                return self.failAt(node, "@bytesOf expects a slice, got '{s}'", .{src.display});
+            }
+            const elem = src.elem orelse return self.failAt(node, "@bytesOf: slice has no element type", .{});
+            self.counter += 1;
+            const id = self.counter;
+            const s_name = try std.fmt.allocPrint(a, "lls_bs_{d}", .{id});
+            const code = try emitExpr(self, c.args[0]);
+            const item_ptr = if (src.is_const) "[*]const u8" else "[*]u8";
+            const label = try std.fmt.allocPrint(a, "lls_bs_blk_{d}", .{id});
+            return std.fmt.allocPrint(a,
+                \\{s}: {{
+                \\    const {s} = {s};
+                \\    break :{s} @as({s}, @ptrCast({s}.ptr))[0 .. {s}.len * @sizeOf({s})];
+                \\}}
+            , .{ label, s_name, code, label, item_ptr, s_name, s_name, elem.zig });
+        }
+        if (std.mem.eql(u8, intrinsic, "@fromBytes")) {
+            if (c.args.len != 2) return self.failAt(node, "@fromBytes expects 2 arguments", .{});
+            const target = try self.valueType(node);
+            const elem = target.elem orelse return self.failAt(node, "@fromBytes result has no element type", .{});
+            self.counter += 1;
+            const id = self.counter;
+            const b_name = try std.fmt.allocPrint(a, "lls_fb_{d}", .{id});
+            const code = try emitExpr(self, c.args[1]);
+            const byte_ptr = if (target.is_const) "[]const u8" else "[]u8";
+            const item_ptr = if (target.is_const) "[*]const" else "[*]";
+            const label = try std.fmt.allocPrint(a, "lls_fb_blk_{d}", .{id});
+            return std.fmt.allocPrint(a,
+                \\{s}: {{
+                \\    const {s}: {s} = {s};
+                \\    if ({s}.len % @sizeOf({s}) != 0) std.debug.panic("@fromBytes: byte slice is not a whole number of records", .{{}});
+                \\    break :{s} @as({s} {s}, @ptrCast(@alignCast({s}.ptr)))[0 .. {s}.len / @sizeOf({s})];
+                \\}}
+            , .{ label, b_name, byte_ptr, code, b_name, elem.zig, label, item_ptr, elem.zig, b_name, b_name, elem.zig });
+        }
         if (std.mem.eql(u8, intrinsic, "len")) {
             if (c.args.len != 1) return self.failAt(node, "len expects 1 argument", .{});
             const at = try self.valueType(c.args[0]);
@@ -1150,7 +1220,8 @@ pub fn emitTryExpr(self: *Emitter, node: *ast_mod.Node, t: *const ast_mod.TryExp
         self.indent = old_indent;
     }
 
-    try buf.appendSlice(a, "blk: {\n");
+    const label = try std.fmt.allocPrint(a, "lls_try_blk_{d}", .{id});
+    try buf.appendSlice(a, try std.fmt.allocPrint(a, "{s}: {{\n", .{label}));
     try self.writeIndent();
     if (vt.kind == .error_value) {
         try self.writer.print("const {s}: rt.err.Error = {s};\n", .{ tmp, try emitExpr(self, t.expression) });
@@ -1159,7 +1230,7 @@ pub fn emitTryExpr(self: *Emitter, node: *ast_mod.Node, t: *const ast_mod.TryExp
     } else if (vt.may_error) {
         try self.writer.print("const {s}: {s} = {s};\n", .{ tmp, vt.zig, try emitExpr(self, t.expression) });
         try self.writeIndent();
-        try self.writer.print("break :blk switch ({s}) {{\n", .{tmp});
+        try self.writer.print("break :{s} switch ({s}) {{\n", .{ label, tmp });
         self.indent += 1;
         try self.writeIndent();
         try self.writer.print(".ok => |{s}| {s},\n", .{ value, value });
@@ -1768,10 +1839,13 @@ fn emitValueCoercedFrom(self: *Emitter, node: *ast_mod.Node, src_override: ?ValT
         return code;
     }
 
-    if (src.kind == .slice and target.kind == .slice and
-        (node.* == .primary or node.* == .member))
-    {
-        return emitCloneSlice(self, node, src, code);
+    // Slices are borrowed views, not owners: assigning or passing one never
+    // copies its elements (see docs/sequences.md).
+    if (src.kind == .slice and target.kind == .slice) {
+        if (std.mem.eql(u8, src.zig, target.zig)) return code;
+        if (target.elem != null and src.elem != null and std.mem.eql(u8, target.elem.?.zig, src.elem.?.zig)) {
+            return std.fmt.allocPrint(a, "@as({s}, {s})", .{ target.zig, code });
+        }
     }
 
     if (target.kind == .optional) {
@@ -2317,21 +2391,23 @@ pub fn emitCloneSlice(self: *Emitter, node: *ast_mod.Node, src: ValType, src_cod
     const dst_name = try std.fmt.allocPrint(a, "lls_slice_clone_dst_{d}", .{id});
     const item_name = try std.fmt.allocPrint(a, "lls_slice_item_{d}", .{id});
     const i_name = try std.fmt.allocPrint(a, "lls_slice_i_{d}", .{id});
+    const label = try std.fmt.allocPrint(a, "lls_clone_blk_{d}", .{id});
     return std.fmt.allocPrint(a,
-        \\blk: {{
+        \\{s}: {{
         \\    const {s}: {s} = {s};
         \\    const {s} = try rt.mem.allocArray(ctx, {s}.len, @sizeOf({s}), @alignOf({s}));
         \\    const {s}: [*]{s} = @ptrCast(@alignCast({s}.ptr));
         \\    for ({s}, 0..) |{s}, {s}| {s}[{s}] = {s};
-        \\    break :blk {s}[0..{s}.len];
+        \\    break :{s} {s}[0..{s}.len];
         \\}}
     , .{
+        label,
         src_name,  src.zig,  src_code,
         buf_name,  src_name, elem.zig,
         elem.zig,  dst_name, elem.zig,
         buf_name,  src_name, item_name,
         i_name,    dst_name, i_name,
-        item_name, dst_name, src_name,
+        item_name, label,    dst_name, src_name,
     });
 }
 
@@ -2348,20 +2424,22 @@ pub fn emitArrayToSlice(self: *Emitter, node: *ast_mod.Node, src: ValType, targe
     const src_name = try std.fmt.allocPrint(a, "lls_arrcopy_src_{d}", .{id});
     const buf_name = try std.fmt.allocPrint(a, "lls_arrcopy_buf_{d}", .{id});
     const dst_name = try std.fmt.allocPrint(a, "lls_arrcopy_dst_{d}", .{id});
+    const label = try std.fmt.allocPrint(a, "lls_arrcopy_blk_{d}", .{id});
     return std.fmt.allocPrint(a,
-        \\blk: {{
+        \\{s}: {{
         \\    const {s}: {s} = {s};
         \\    const {s} = try rt.mem.allocArray(ctx, {d}, @sizeOf({s}), @alignOf({s}));
         \\    const {s}: *[{d}]{s} = @ptrCast(@alignCast({s}.ptr));
         \\    {s}.* = {s};
-        \\    break :blk {s}[0..{d}];
+        \\    break :{s} {s}[0..{d}];
         \\}}
     , .{
+        label,
         src_name, src.zig,  src_code,
         buf_name, len,      elem.zig,
         elem.zig, dst_name, len,
         elem.zig, buf_name, dst_name,
-        src_name, dst_name, len,
+        src_name, label,   dst_name, len,
     });
 }
 
@@ -2379,18 +2457,20 @@ pub fn emitSliceLiteral(self: *Emitter, node: *ast_mod.Node, al: *const ast_mod.
     const id = self.counter;
     const buf_name = try std.fmt.allocPrint(a, "lls_slice_buf_{d}", .{id});
     const arr_name = try std.fmt.allocPrint(a, "lls_slice_arr_{d}", .{id});
+    const label = try std.fmt.allocPrint(a, "lls_slicelit_blk_{d}", .{id});
     return std.fmt.allocPrint(a,
-        \\blk: {{
+        \\{s}: {{
         \\    const {s} = try rt.mem.allocArray(ctx, {d}, @sizeOf({s}), @alignOf({s}));
         \\    const {s}: *[{d}]{s} = @ptrCast(@alignCast({s}.ptr));
         \\    {s}.* = [{d}]{s}{{ {s} }};
-        \\    break :blk {s}[0..{d}];
+        \\    break :{s} {s}[0..{d}];
         \\}}
     , .{
+        label,
         buf_name, al.elements.len, elem.zig, elem.zig,
         arr_name, al.elements.len, elem.zig, buf_name,
         arr_name, al.elements.len, elem.zig, joined,
-        arr_name, al.elements.len,
+        label, arr_name, al.elements.len,
     });
 }
 

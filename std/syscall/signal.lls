@@ -247,7 +247,7 @@ pub @func sigqueue(pid: core.Pid, sig: i32, value: i64): void | core.SyscallErro
 # Print a description of signal `sig` to standard error, prefixed with `name`.
 pub @func psignal(sig: i32, name: string): void | core.SyscallError {
     $buf = core.path_buffer(name)?;
-    defer c.free(buf);
+    defer core.release_buffer(buf);
     c.psignal(sig, buf);
 }
 
@@ -255,7 +255,7 @@ pub @func psignal(sig: i32, name: string): void | core.SyscallError {
 pub @func psiginfo(info: Siginfo, name: string): void | core.SyscallError {
     $value: Siginfo = info;
     $buf = core.path_buffer(name)?;
-    defer c.free(buf);
+    defer core.release_buffer(buf);
     c.psiginfo(&value, buf);
 }
 

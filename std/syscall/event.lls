@@ -34,3 +34,198 @@ pub @func eventfd_write(fd: core.Fd, value: u64): void | core.SyscallError {
         return core.last_error();
     }
 }
+
+# ── Inotify ────────────────────────────────────────────────────────────────
+
+# Inotify (`struct inotify_event`): a fixed header followed by `len` name bytes.
+# Linux pads every record to a multiple of the header size, so records sit on
+# header-aligned boundaries inside the read buffer.
+pub @extern "c" @struct InotifyEvent {
+    wd: i32;
+    mask: u32;
+    cookie: u32;
+    # `len` is the C field name; `.len` is reserved for slice length.
+    name_len: u32;
+}
+
+
+# Watch masks. OR the ones you need for `inotify_add_watch`.
+pub @const $IN_ACCESS: u32 = 0x00000001;
+pub @const $IN_MODIFY: u32 = 0x00000002;
+pub @const $IN_ATTRIB: u32 = 0x00000004;
+pub @const $IN_CLOSE_WRITE: u32 = 0x00000008;
+pub @const $IN_CLOSE_NOWRITE: u32 = 0x00000010;
+pub @const $IN_OPEN: u32 = 0x00000020;
+pub @const $IN_MOVED_FROM: u32 = 0x00000040;
+pub @const $IN_MOVED_TO: u32 = 0x00000080;
+pub @const $IN_CREATE: u32 = 0x00000100;
+pub @const $IN_DELETE: u32 = 0x00000200;
+pub @const $IN_DELETE_SELF: u32 = 0x00000400;
+pub @const $IN_MOVE_SELF: u32 = 0x00000800;
+pub @const $IN_ALL_EVENTS: u32 = 0x00000fff;
+pub @const $IN_Q_OVERFLOW: u32 = 0x00004000;
+pub @const $IN_IGNORED: u32 = 0x00008000;
+pub @const $IN_ONLYDIR: u32 = 0x01000000;
+pub @const $IN_DONT_FOLLOW: u32 = 0x02000000;
+pub @const $IN_EXCL_UNLINK: u32 = 0x04000000;
+pub @const $IN_MASK_ADD: u32 = 0x20000000;
+pub @const $IN_ISDIR: u32 = 0x40000000;
+pub @const $IN_ONESHOT: u32 = 0x80000000;
+
+# `inotify_init1` flags.
+pub @const $IN_NONBLOCK: i32 = 2048;
+pub @const $IN_CLOEXEC: i32 = 524288;
+
+# An aligned staging buffer for reading event records. Its bytes are 8-byte
+# aligned, which is what the record views require; hand `buffer_bytes` to
+# `read` and walk the result with `inotify_record`.
+pub @struct EventBuffer {
+    pub words: [512]u64;
+}
+
+# The writable byte view of `buffer` (4096 bytes).
+pub @func buffer_bytes(buffer: *EventBuffer): []u8 {
+    return @bytesOf(buffer.words[0..]);
+}
+
+# One decoded inotify record: the fixed header plus the name that follows it
+# (empty when the event has no name). The kernel pads the name field with
+# NULs, which are trimmed here.
+pub @struct InotifyRecord {
+    pub event: InotifyEvent;
+    pub name: string;
+}
+
+# Create an inotify descriptor.
+pub @func inotify_init(): core.Fd | core.SyscallError {
+    $raw = c.inotify_init();
+    @if (raw < 0) {
+        return core.last_error();
+    }
+    return @as(core.Fd, raw);
+}
+
+# Create an inotify descriptor with `flags` (`IN_NONBLOCK`, `IN_CLOEXEC`).
+pub @func inotify_init1(flags: i32): core.Fd | core.SyscallError {
+    $raw = c.inotify_init1(flags);
+    @if (raw < 0) {
+        return core.last_error();
+    }
+    return @as(core.Fd, raw);
+}
+
+# Watch `path` for the events in `mask`; returns the watch descriptor.
+pub @func inotify_add_watch(fd: core.Fd, path: string, mask: u32): i32 | core.SyscallError {
+    $buf = core.path_buffer(path)?;
+    defer core.release_buffer(buf);
+    $raw = c.inotify_add_watch(@as(i32, fd), buf, mask);
+    @if (raw < 0) {
+        return core.last_error();
+    }
+    return raw;
+}
+
+# Stop watching `watch`.
+pub @func inotify_rm_watch(fd: core.Fd, watch: i32): void | core.SyscallError {
+    @if (c.inotify_rm_watch(@as(i32, fd), watch) < 0) {
+        return core.last_error();
+    }
+}
+
+# Decode the record at the front of `bytes`. `bytes` must start on a record
+# boundary and hold at least one whole record; `record_size` gives the stride to
+# the next one.
+pub @func inotify_record(bytes: []u8): InotifyRecord | core.SyscallError {
+    $header_size: i64 = @sizeOf(InotifyEvent);
+    @if (bytes.len < header_size) {
+        return core.SyscallError.InvalidArgument;
+    }
+    $records: []InotifyEvent = @fromBytes(InotifyEvent, bytes[0..header_size]);
+    $first: InotifyEvent = records[0];
+    $end: i64 = header_size + @as(i64, first.name_len);
+    @if (bytes.len < end) {
+        return core.SyscallError.InvalidArgument;
+    }
+    $raw = bytes[header_size..end];
+    $n: i64 = 0;
+    @for (0..raw.len) |i| {
+        @if (raw[i] == 0) {
+            break;
+        }
+        n = n + 1;
+    }
+    return InotifyRecord {
+        event: first,
+        name: @as(string, raw[0..n]),
+    };
+}
+
+# Bytes occupied by `record`, i.e. the offset of the next record.
+pub @func record_size(record: InotifyRecord): i64 {
+    return @sizeOf(InotifyEvent) + @as(i64, record.event.name_len);
+}
+
+# ── Fanotify ───────────────────────────────────────────────────────────────
+
+# Fanotify (`struct fanotify_event_metadata`). `event_len` covers only this
+# metadata record; the payload follows and is read by other interfaces.
+pub @extern "c" @struct FanotifyEventMetadata {
+    event_len: u32;
+    vers: u8;
+    reserved: u8;
+    metadata_len: u16;
+    mask: u64;
+    fd: i32;
+    pid: i32;
+}
+
+
+pub @const $FAN_CLOEXEC: u32 = 0x00000001;
+pub @const $FAN_NONBLOCK: u32 = 0x00000002;
+pub @const $FAN_CLASS_NOTIF: u32 = 0x00000000;
+pub @const $FAN_CLASS_CONTENT: u32 = 0x00000004;
+pub @const $FAN_CLASS_PRE_CONTENT: u32 = 0x00000008;
+pub @const $FAN_ACCESS: u64 = 0x00000001;
+pub @const $FAN_MODIFY: u64 = 0x00000002;
+pub @const $FAN_CLOSE_WRITE: u64 = 0x00000008;
+pub @const $FAN_CLOSE_NOWRITE: u64 = 0x00000010;
+pub @const $FAN_OPEN: u64 = 0x00000020;
+pub @const $FAN_ONDIR: u64 = 0x40000000;
+pub @const $FAN_EVENT_ON_CHILD: u64 = 0x08000000;
+
+# Mark flags for `fanotify_mark`.
+pub @const $FAN_MARK_ADD: u32 = 0x00000001;
+pub @const $FAN_MARK_REMOVE: u32 = 0x00000002;
+pub @const $FAN_MARK_DONT_FOLLOW: u32 = 0x00000004;
+pub @const $FAN_MARK_ONLYDIR: u32 = 0x00000008;
+pub @const $FAN_MARK_MOUNT: u32 = 0x00000010;
+pub @const $FAN_MARK_IGNORED_MASK: u32 = 0x00000020;
+
+# Create a fanotify group descriptor.
+pub @func fanotify_init(flags: u32, event_f_flags: u32): core.Fd | core.SyscallError {
+    $raw = c.fanotify_init(flags, event_f_flags);
+    @if (raw < 0) {
+        return core.last_error();
+    }
+    return @as(core.Fd, raw);
+}
+
+# Add or remove a mark on `path` (`dirfd` must be `AT_FDCWD` for a path).
+pub @func fanotify_mark(fd: core.Fd, flags: u32, mask: u64, dirfd: core.Fd, path: string): void | core.SyscallError {
+    $buf = core.path_buffer(path)?;
+    defer core.release_buffer(buf);
+    @if (c.fanotify_mark(@as(i32, fd), flags, mask, @as(i32, dirfd), buf) < 0) {
+        return core.last_error();
+    }
+}
+
+# Decode the metadata record at the front of `bytes`. Close `fd` once the event
+# is handled.
+pub @func fanotify_metadata(bytes: []u8): FanotifyEventMetadata | core.SyscallError {
+    $size: i64 = @sizeOf(FanotifyEventMetadata);
+    @if (bytes.len < size) {
+        return core.SyscallError.InvalidArgument;
+    }
+    $view = @fromBytes(FanotifyEventMetadata, bytes[0..size]);
+    return view[0];
+}

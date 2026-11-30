@@ -261,7 +261,8 @@ fn takesTypeArgs(callee: *const Node) bool {
     if (callee.* != .primary) return false;
     return std.mem.eql(u8, callee.primary.name, "@zeroed") or
         std.mem.eql(u8, callee.primary.name, "@sizeOf") or
-        std.mem.eql(u8, callee.primary.name, "@alignOf");
+        std.mem.eql(u8, callee.primary.name, "@alignOf") or
+        std.mem.eql(u8, callee.primary.name, "@fromBytes");
 }
 
 pub fn finishCall(self: *Parser, callee: *Node) ParseError!*Node {
@@ -275,7 +276,9 @@ pub fn finishCall(self: *Parser, callee: *Node) ParseError!*Node {
     var args: std.ArrayList(*Node) = .empty;
     if (!self.checkDelim(")")) {
         while (true) {
-            const arg = if (type_args) try types.parseType(self) else try parseExpression(self);
+            // Only the leading argument of a type-taking intrinsic is a type:
+            // `@fromBytes(T, bytes)` mixes a type with a runtime byte slice.
+            const arg = if (type_args and args.items.len == 0) try types.parseType(self) else try parseExpression(self);
             try args.append(self.arena, arg);
             if (self.checkDelim(",")) {
                 _ = self.advance();

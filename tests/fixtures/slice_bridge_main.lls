@@ -1,0 +1,40 @@
+# Borrowed C memory as slices: pointer -> slice, slice -> bytes, bytes -> slice.
+@struct Pair {
+    left: i32;
+    right: i32;
+}
+
+@func bump(pair: *Pair) {
+    pair.left = pair.left + 1;
+}
+
+pub @func main() {
+    $numbers: [4]i32 = [10, 20, 30, 40];
+
+    # Pointer into an array becomes a borrowed slice of two elements.
+    $mid = @sliceOf(&numbers[1], 2);
+    print(mid[0]);
+    print(mid[1]);
+
+    # The slice writes through to the original storage.
+    mid[0] = 21;
+    print(numbers[1]);
+
+    # A typed slice can be viewed as raw bytes without copying.
+    $raw = @bytesOf(mid);
+    print(raw.len);
+
+    # Bytes can be viewed as records again, with an exact length check.
+    $again = @fromBytes(i32, raw);
+    print(again[0]);
+    print(again[1]);
+
+    # Record-typed slices work the same way.
+    $pairs: [2]Pair = [Pair { left: 1, right: 2 }, Pair { left: 3, right: 4 }];
+    $pair_bytes = @bytesOf(pairs[0..]);
+    print(pair_bytes.len);
+    $pair_view = @fromBytes(Pair, pair_bytes);
+    print(pair_view[1].right);
+    bump(&pair_view[0]);
+    print(pairs[0].left);
+}

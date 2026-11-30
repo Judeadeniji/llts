@@ -21,6 +21,14 @@ address-taken pointer bindings, optional-pointer rules, and escape analysis.
 Non-goals: pointer arithmetic, pointer casts, a general dereference-assignment
 operator, and `void *` erasure. Those stay in blocker 6.
 
+Since blocker 6 was closed without pointer arithmetic, the pointer-shaped
+results that used to be out of reach go through the slice bridge instead:
+`@sliceOf(ptr, count)` borrows C memory as a slice, `@bytesOf` / `@fromBytes`
+turn bytes into typed slices, and `&slice[i]` recovers a `*T`. That is how
+`scandir` returns its `struct dirent **` array, `inotify` / `fanotify` walk
+variable-length records, and `getlogin` / `ttyname` / `ctermid` hand back
+borrowed libc strings. See `docs/intrinsics.md`.
+
 ---
 
 ## 1. Why

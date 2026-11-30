@@ -314,11 +314,16 @@ fn walkNode(ctx: *Context, node: *ast.Node, worklist: ?*std.ArrayList(usize)) vo
         },
         .call => |c| {
             walkNode(ctx, c.callee, worklist);
-            for (c.args) |arg| {
+            for (c.args, 0..) |arg, ai| {
                 // For `@as(Type, val)`, `@sizeOf(Type)`, `@new(a, Type, ...)`
                 // the type argument may be an AST node representing a type.
                 if (c.callee.* == .primary and std.mem.startsWith(u8, c.callee.primary.name, "@")) {
                     const intr = c.callee.primary.name;
+                    // `@fromBytes(T, bytes)`: only the leading argument is a type.
+                    if (std.mem.eql(u8, intr, "@fromBytes")) {
+                        if (ai == 0) walkTypeNode(ctx, arg, worklist) else walkNode(ctx, arg, worklist);
+                        continue;
+                    }
                     if (std.mem.eql(u8, intr, "@as") or std.mem.eql(u8, intr, "@sizeOf") or std.mem.eql(u8, intr, "@alignOf") or std.mem.eql(u8, intr, "@zeroed") or std.mem.eql(u8, intr, "@new") or
                         std.mem.eql(u8, intr, "@fieldCount") or std.mem.eql(u8, intr, "@fieldName") or std.mem.eql(u8, intr, "@fieldType") or std.mem.eql(u8, intr, "@fieldOffset")) {
                         walkTypeNode(ctx, arg, worklist);

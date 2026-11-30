@@ -206,7 +206,7 @@ pub @func setgroups(groups: []core.Gid): void | core.SyscallError {
 # (privileged).
 pub @func initgroups(user: string, group: core.Gid): void | core.SyscallError {
     $buf = core.path_buffer(user)?;
-    defer c.free(buf);
+    defer core.release_buffer(buf);
     @if (c.initgroups(buf, group) != 0) {
         return core.last_error();
     }
@@ -221,7 +221,7 @@ pub @func getgrouplist(user: string, group: core.Gid, groups: []core.Gid): usize
         return core.SyscallError.InvalidArgument;
     }
     $buf = core.path_buffer(user)?;
-    defer c.free(buf);
+    defer core.release_buffer(buf);
     $ngroups = c.IntCell{ value: count };
     $raw = c.getgrouplist(buf, group, &groups[0], &ngroups);
     @if (raw < 0) {
@@ -367,7 +367,7 @@ pub @func fork(): core.Pid | core.SyscallError {
 # deferred cleanup does not run, matching C `execv`.
 pub @func execv(path: string, argv: *?c_str): void | core.SyscallError {
     $buf = core.path_buffer(path)?;
-    defer c.free(buf);
+    defer core.release_buffer(buf);
     @if (c.execv(buf, argv) < 0) {
         return core.last_error();
     }
@@ -376,7 +376,7 @@ pub @func execv(path: string, argv: *?c_str): void | core.SyscallError {
 # Like `execv`, searching `PATH` for `file`.
 pub @func execvp(file: string, argv: *?c_str): void | core.SyscallError {
     $buf = core.path_buffer(file)?;
-    defer c.free(buf);
+    defer core.release_buffer(buf);
     @if (c.execvp(buf, argv) < 0) {
         return core.last_error();
     }
@@ -385,7 +385,7 @@ pub @func execvp(file: string, argv: *?c_str): void | core.SyscallError {
 # Replace the process image with `path`, using the caller's environment vector.
 pub @func execve(path: string, argv: *?c_str, envp: *?c_str): void | core.SyscallError {
     $buf = core.path_buffer(path)?;
-    defer c.free(buf);
+    defer core.release_buffer(buf);
     @if (c.execve(buf, argv, envp) < 0) {
         return core.last_error();
     }
@@ -394,7 +394,7 @@ pub @func execve(path: string, argv: *?c_str, envp: *?c_str): void | core.Syscal
 # Like `execve`, searching `PATH` for `file`.
 pub @func execvpe(file: string, argv: *?c_str, envp: *?c_str): void | core.SyscallError {
     $buf = core.path_buffer(file)?;
-    defer c.free(buf);
+    defer core.release_buffer(buf);
     @if (c.execvpe(buf, argv, envp) < 0) {
         return core.last_error();
     }
@@ -410,7 +410,7 @@ pub @func fexecve(fd: core.Fd, argv: *?c_str, envp: *?c_str): void | core.Syscal
 # Like `execve`, resolving `path` relative to `dirfd` (`AT_FDCWD` for the cwd).
 pub @func execveat(dirfd: core.Fd, path: string, argv: *?c_str, envp: *?c_str, flags: i32): void | core.SyscallError {
     $buf = core.path_buffer(path)?;
-    defer c.free(buf);
+    defer core.release_buffer(buf);
     @if (c.execveat(@as(i32, dirfd), buf, argv, envp, flags) < 0) {
         return core.last_error();
     }
@@ -421,7 +421,7 @@ pub @func execveat(dirfd: core.Fd, path: string, argv: *?c_str, envp: *?c_str, f
 # may be `null` to inherit the parent environment.
 pub @func posix_spawn(path: string, argv: *?c_str, envp: ?*?c_str): core.Pid | core.SyscallError {
     $buf = core.path_buffer(path)?;
-    defer c.free(buf);
+    defer core.release_buffer(buf);
     $pid = c.IntCell{ value: 0 };
     @if (c.posix_spawn(&pid, buf, null, null, argv, envp) != 0) {
         return core.last_error();
@@ -432,7 +432,7 @@ pub @func posix_spawn(path: string, argv: *?c_str, envp: ?*?c_str): core.Pid | c
 # Like `posix_spawn`, searching `PATH` for `file`.
 pub @func posix_spawnp(file: string, argv: *?c_str, envp: ?*?c_str): core.Pid | core.SyscallError {
     $buf = core.path_buffer(file)?;
-    defer c.free(buf);
+    defer core.release_buffer(buf);
     $pid = c.IntCell{ value: 0 };
     @if (c.posix_spawnp(&pid, buf, null, null, argv, envp) != 0) {
         return core.last_error();
@@ -514,6 +514,16 @@ pub @func login_name_r(storage: *c.CBuffer): string | core.SyscallError {
     return @as(string, storage.bytes[0..n]);
 }
 
+# Login name from libc's static buffer. The view is only valid until the next
+# `getlogin` call; prefer `login_name_r` when the name has to outlive it.
+pub @func login_name(): string | core.SyscallError {
+    $name = c.getlogin();
+    @if (name == null) {
+        return core.last_error();
+    }
+    return @as(string, name.?);
+}
+
 # Child-side descriptor actions and attributes for posix_spawn.
 pub @alias SpawnFileActions = c.SpawnFileActions;
 pub @alias SpawnAttr = c.SpawnAttr;
@@ -549,7 +559,7 @@ pub @func spawn_file_actions_destroy(actions: *SpawnFileActions): void | core.Sy
 # In the child, open `path` on descriptor `fd` (closing it first if needed).
 pub @func spawn_file_actions_addopen(actions: *SpawnFileActions, fd: core.Fd, path: string, flags: i32, mode: u32): void | core.SyscallError {
     $path_buf = core.path_buffer(path)?;
-    defer c.free(path_buf);
+    defer core.release_buffer(path_buf);
     $rc = c.posix_spawn_file_actions_addopen(actions, @as(i32, fd), path_buf, flags, mode);
     @if (rc != 0) {
         return core.error_from_errno(rc);
@@ -575,7 +585,7 @@ pub @func spawn_file_actions_adddup2(actions: *SpawnFileActions, fd: core.Fd, ne
 # In the child, change directory to `path`.
 pub @func spawn_file_actions_addchdir(actions: *SpawnFileActions, path: string): void | core.SyscallError {
     $path_buf = core.path_buffer(path)?;
-    defer c.free(path_buf);
+    defer core.release_buffer(path_buf);
     $rc = c.posix_spawn_file_actions_addchdir_np(actions, path_buf);
     @if (rc != 0) {
         return core.error_from_errno(rc);
@@ -714,7 +724,7 @@ pub @func set_spawn_attr_schedpolicy(attr: *SpawnAttr, policy: i32): void | core
 # pointer for `actions`/`attr` to both this call and the `..._destroy` helpers.
 pub @func posix_spawn_with(path: string, actions: *SpawnFileActions, attr: *SpawnAttr, argv: *?c_str, envp: ?*?c_str): core.Pid | core.SyscallError {
     $path_buf = core.path_buffer(path)?;
-    defer c.free(path_buf);
+    defer core.release_buffer(path_buf);
     $pid: c.IntCell = @zeroed(c.IntCell);
     @if (c.posix_spawn(&pid, path_buf, actions, attr, argv, envp) != 0) {
         return core.last_error();
@@ -725,7 +735,7 @@ pub @func posix_spawn_with(path: string, actions: *SpawnFileActions, attr: *Spaw
 # Like `posix_spawn_with`, searching `PATH` for `file`.
 pub @func posix_spawnp_with(file: string, actions: *SpawnFileActions, attr: *SpawnAttr, argv: *?c_str, envp: ?*?c_str): core.Pid | core.SyscallError {
     $file_buf = core.path_buffer(file)?;
-    defer c.free(file_buf);
+    defer core.release_buffer(file_buf);
     $pid: c.IntCell = @zeroed(c.IntCell);
     @if (c.posix_spawnp(&pid, file_buf, actions, attr, argv, envp) != 0) {
         return core.last_error();

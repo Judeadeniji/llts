@@ -9,7 +9,7 @@
 #   mknod, mknodat, mkfifo, mkfifoat
 #
 # All path-accepting functions allocate a temporary NUL-terminated CBuffer and
-# ensure it is freed with `defer c.free(buf)`.
+# ensure it is freed with `defer core.release_buffer(buf)`.
 
 @const $c = @import("std/syscall/c");
 @const $core = @import("std/syscall/core");
@@ -86,7 +86,7 @@ pub @func init_statvfs(): Statvfs {
 # Return metadata for the file specified by `path`.
 pub @func stat(path: string): Stat | core.SyscallError {
     $buf = core.path_buffer(path)?;
-    defer c.free(buf);
+    defer core.release_buffer(buf);
     $st = @zeroed(Stat);
     @if (c.stat(buf, &st) != 0) {
         return core.last_error();
@@ -106,7 +106,7 @@ pub @func fstat(fd: core.Fd): Stat | core.SyscallError {
 # Return metadata for `path`. If `path` is a symbolic link, return metadata for the link itself.
 pub @func lstat(path: string): Stat | core.SyscallError {
     $buf = core.path_buffer(path)?;
-    defer c.free(buf);
+    defer core.release_buffer(buf);
     $st = @zeroed(Stat);
     @if (c.lstat(buf, &st) != 0) {
         return core.last_error();
@@ -117,7 +117,7 @@ pub @func lstat(path: string): Stat | core.SyscallError {
 # Return metadata relative to directory descriptor `dirfd`.
 pub @func fstatat(dirfd: core.Fd, path: string, flags: i32): Stat | core.SyscallError {
     $buf = core.path_buffer(path)?;
-    defer c.free(buf);
+    defer core.release_buffer(buf);
     $st = @zeroed(Stat);
     @if (c.fstatat(@as(i32, dirfd), buf, &st, flags) != 0) {
         return core.last_error();
@@ -128,7 +128,7 @@ pub @func fstatat(dirfd: core.Fd, path: string, flags: i32): Stat | core.Syscall
 # Return filesystem statistics for the filesystem containing `path`.
 pub @func statfs(path: string): Statfs | core.SyscallError {
     $buf = core.path_buffer(path)?;
-    defer c.free(buf);
+    defer core.release_buffer(buf);
     $st = @zeroed(Statfs);
     @if (c.statfs(buf, &st) != 0) {
         return core.last_error();
@@ -148,7 +148,7 @@ pub @func fstatfs(fd: core.Fd): Statfs | core.SyscallError {
 # Return VFS filesystem statistics for the filesystem containing `path`.
 pub @func statvfs(path: string): Statvfs | core.SyscallError {
     $buf = core.path_buffer(path)?;
-    defer c.free(buf);
+    defer core.release_buffer(buf);
     $st = @zeroed(Statvfs);
     @if (c.statvfs(buf, &st) != 0) {
         return core.last_error();
@@ -168,7 +168,7 @@ pub @func fstatvfs(fd: core.Fd): Statvfs | core.SyscallError {
 # Change file permissions of `path` to `mode`.
 pub @func chmod(path: string, mode: u32): void | core.SyscallError {
     $buf = core.path_buffer(path)?;
-    defer c.free(buf);
+    defer core.release_buffer(buf);
     @if (c.chmod(buf, mode) != 0) {
         return core.last_error();
     }
@@ -184,7 +184,7 @@ pub @func fchmod(fd: core.Fd, mode: u32): void | core.SyscallError {
 # Change permissions relative to directory descriptor `dirfd`.
 pub @func fchmodat(dirfd: core.Fd, path: string, mode: u32, flags: i32): void | core.SyscallError {
     $buf = core.path_buffer(path)?;
-    defer c.free(buf);
+    defer core.release_buffer(buf);
     @if (c.fchmodat(@as(i32, dirfd), buf, mode, flags) != 0) {
         return core.last_error();
     }
@@ -193,7 +193,7 @@ pub @func fchmodat(dirfd: core.Fd, path: string, mode: u32, flags: i32): void | 
 # Change owner and group ownership of `path`.
 pub @func chown(path: string, owner: core.Uid, group: core.Gid): void | core.SyscallError {
     $buf = core.path_buffer(path)?;
-    defer c.free(buf);
+    defer core.release_buffer(buf);
     @if (c.chown(buf, @as(u32, owner), group) != 0) {
         return core.last_error();
     }
@@ -209,7 +209,7 @@ pub @func fchown(fd: core.Fd, owner: core.Uid, group: core.Gid): void | core.Sys
 # Change ownership of `path` without dereferencing symbolic links.
 pub @func lchown(path: string, owner: core.Uid, group: core.Gid): void | core.SyscallError {
     $buf = core.path_buffer(path)?;
-    defer c.free(buf);
+    defer core.release_buffer(buf);
     @if (c.lchown(buf, @as(u32, owner), group) != 0) {
         return core.last_error();
     }
@@ -218,7 +218,7 @@ pub @func lchown(path: string, owner: core.Uid, group: core.Gid): void | core.Sy
 # Change ownership relative to directory descriptor `dirfd`.
 pub @func fchownat(dirfd: core.Fd, path: string, owner: core.Uid, group: core.Gid, flags: i32): void | core.SyscallError {
     $buf = core.path_buffer(path)?;
-    defer c.free(buf);
+    defer core.release_buffer(buf);
     @if (c.fchownat(@as(i32, dirfd), buf, @as(u32, owner), group, flags) != 0) {
         return core.last_error();
     }
@@ -228,7 +228,7 @@ pub @func fchownat(dirfd: core.Fd, path: string, owner: core.Uid, group: core.Gi
 # If `atime` or `mtime` is null, that timestamp is omitted (kept unchanged).
 pub @func utimensat(dirfd: core.Fd, path: string, atime: ?Timespec, mtime: ?Timespec, flags: i32): void | core.SyscallError {
     $buf = core.path_buffer(path)?;
-    defer c.free(buf);
+    defer core.release_buffer(buf);
     $a_ts = Timespec{ tv_sec: 0, tv_nsec: UTIME_OMIT };
     @if (atime != null) {
         a_ts = atime;
@@ -263,7 +263,7 @@ pub @func futimens(fd: core.Fd, atime: ?Timespec, mtime: ?Timespec): void | core
 # Create a filesystem node (special file, FIFO, or regular file) at `path`.
 pub @func mknod(path: string, mode: u32, dev: u64): void | core.SyscallError {
     $buf = core.path_buffer(path)?;
-    defer c.free(buf);
+    defer core.release_buffer(buf);
     @if (c.mknod(buf, mode, dev) != 0) {
         return core.last_error();
     }
@@ -272,7 +272,7 @@ pub @func mknod(path: string, mode: u32, dev: u64): void | core.SyscallError {
 # Create a filesystem node relative to directory descriptor `dirfd`.
 pub @func mknodat(dirfd: core.Fd, path: string, mode: u32, dev: u64): void | core.SyscallError {
     $buf = core.path_buffer(path)?;
-    defer c.free(buf);
+    defer core.release_buffer(buf);
     @if (c.mknodat(@as(i32, dirfd), buf, mode, dev) != 0) {
         return core.last_error();
     }
@@ -281,7 +281,7 @@ pub @func mknodat(dirfd: core.Fd, path: string, mode: u32, dev: u64): void | cor
 # Create a FIFO special file (named pipe) at `path`.
 pub @func mkfifo(path: string, mode: u32): void | core.SyscallError {
     $buf = core.path_buffer(path)?;
-    defer c.free(buf);
+    defer core.release_buffer(buf);
     @if (c.mkfifo(buf, mode) != 0) {
         return core.last_error();
     }
@@ -290,7 +290,7 @@ pub @func mkfifo(path: string, mode: u32): void | core.SyscallError {
 # Create a FIFO special file relative to directory descriptor `dirfd`.
 pub @func mkfifoat(dirfd: core.Fd, path: string, mode: u32): void | core.SyscallError {
     $buf = core.path_buffer(path)?;
-    defer c.free(buf);
+    defer core.release_buffer(buf);
     @if (c.mkfifoat(@as(i32, dirfd), buf, mode) != 0) {
         return core.last_error();
     }

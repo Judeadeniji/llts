@@ -127,6 +127,18 @@ pub @func path_buffer(path: string): *c.CBuffer | SyscallError {
     return buf;
 }
 
+# Release a C-owned pointer of any type. The pointer is borrowed as a byte view
+# first, so the type it happens to carry never has to be cast away.
+pub @func release(T: type, ptr: *T): void {
+    $bytes = @bytesOf(@sliceOf(ptr, 1));
+    c.free(&bytes[0]);
+}
+
+# Release a path buffer returned by `path_buffer`.
+pub @func release_buffer(buf: *c.CBuffer): void {
+    release(c.CBuffer, buf);
+}
+
 # Convert a NUL-terminated C string to an LLTS string view.
 pub @func from_c_str(s: c_str): string {
     return @as(string, s);

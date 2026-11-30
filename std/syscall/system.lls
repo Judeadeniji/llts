@@ -54,7 +54,7 @@ pub @func sysconf(name: i32): i64 | core.SyscallError {
 # Return the value of a configurable limit associated with path `path`.
 pub @func pathconf(path: string, name: i32): i64 | core.SyscallError {
     $buf = core.path_buffer(path)?;
-    defer c.free(buf);
+    defer core.release_buffer(buf);
     $raw = c.pathconf(buf, name);
     @if (raw == -1) {
         return core.last_error();
@@ -206,7 +206,7 @@ pub @func reboot(cmd: i32): void | core.SyscallError {
 # Start swapping to file or block device `path` (privileged: CAP_SYS_ADMIN).
 pub @func swapon(path: string, swapflags: i32): void | core.SyscallError {
     $buf = core.path_buffer(path)?;
-    defer c.free(buf);
+    defer core.release_buffer(buf);
     @if (c.swapon(buf, swapflags) != 0) {
         return core.last_error();
     }
@@ -215,7 +215,7 @@ pub @func swapon(path: string, swapflags: i32): void | core.SyscallError {
 # Stop swapping to file or block device `path` (privileged: CAP_SYS_ADMIN).
 pub @func swapoff(path: string): void | core.SyscallError {
     $buf = core.path_buffer(path)?;
-    defer c.free(buf);
+    defer core.release_buffer(buf);
     @if (c.swapoff(buf) != 0) {
         return core.last_error();
     }
@@ -239,7 +239,7 @@ pub @func acct(path: ?string): void | core.SyscallError {
         return;
     }
     $buf = core.path_buffer(path)?;
-    defer c.free(buf);
+    defer core.release_buffer(buf);
     @if (c.acct(buf) != 0) {
         return core.last_error();
     }

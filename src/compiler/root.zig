@@ -337,6 +337,13 @@ fn registerStructNames(state: *state_mod.CompilerState, doc: *ast.Document) !voi
                 continue;
             }
             try state.struct_nodes.put(s.struct_decl.name, s);
+            // A module can be parsed again after its declarations were already
+            // laid out (import order interleaves parsing and compilation). Keep
+            // the laid-out definition instead of replacing it with an empty
+            // forward entry that would lose every field.
+            if (state.structs.get(s.struct_decl.name)) |existing| {
+                if (existing.field_names.len > 0 or existing.size > 0) continue;
+            }
             try state.structs.put(s.struct_decl.name, .{
                 .name = s.struct_decl.name,
                 .size = 0,

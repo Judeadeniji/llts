@@ -293,7 +293,7 @@ pub @func truncate_file(fd: core.Fd, length: i64): void | core.SyscallError {
 # Set the size of the named file. A larger `length` extends the file with zero bytes.
 pub @func truncate(path: string, length: i64): void | core.SyscallError {
     $buf = core.path_buffer(path)?;
-    defer c.free(buf);
+    defer core.release_buffer(buf);
     @if (c.truncate(buf, length) != 0) {
         return core.last_error();
     }
@@ -481,7 +481,7 @@ pub @func vhangup(): void | core.SyscallError {
 # Revoke access to the terminal device at `path`.
 pub @func revoke(path: string): void | core.SyscallError {
     $buf = core.path_buffer(path)?;
-    defer c.free(buf);
+    defer core.release_buffer(buf);
     @if (c.revoke(buf) != 0) {
         return core.last_error();
     }
@@ -529,7 +529,7 @@ pub @func copy_file_range(in_fd: core.Fd, out_fd: core.Fd, count: usize): usize 
 # Open a file at `path` with raw `flags` and `mode`.
 pub @func open(path: string, flags: i32, mode: i32): core.Fd | core.SyscallError {
     $buf = core.path_buffer(path)?;
-    defer c.free(buf);
+    defer core.release_buffer(buf);
     $raw = c.open(buf, flags, mode);
     @if (raw < 0) {
         return core.last_error();
@@ -540,7 +540,7 @@ pub @func open(path: string, flags: i32, mode: i32): core.Fd | core.SyscallError
 # Open a file relative to directory file descriptor `dirfd` (or `AT_FDCWD`).
 pub @func openat(dirfd: core.Fd, path: string, flags: i32, mode: i32): core.Fd | core.SyscallError {
     $buf = core.path_buffer(path)?;
-    defer c.free(buf);
+    defer core.release_buffer(buf);
     $raw = c.openat(@as(i32, dirfd), buf, flags, mode);
     @if (raw < 0) {
         return core.last_error();
@@ -587,7 +587,7 @@ pub @func close(fd: core.Fd): void | core.SyscallError {
 # Remove a file.
 pub @func unlink(path: string): void | core.SyscallError {
     $buf = core.path_buffer(path)?;
-    defer c.free(buf);
+    defer core.release_buffer(buf);
     @if (c.unlink(buf) != 0) {
         return core.last_error();
     }

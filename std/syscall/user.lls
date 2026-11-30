@@ -28,7 +28,7 @@ pub @alias Storage = c.CBuffer;
 # Look up the password record for user name `name`.
 pub @func getpwnam_r(name: string, pwd: *Passwd, storage: *Storage): bool | core.SyscallError {
     $name_buf = core.path_buffer(name)?;
-    defer c.free(name_buf);
+    defer core.release_buffer(name_buf);
     $result: ?*Passwd = null;
     $rc = c.getpwnam_r(name_buf, pwd, storage, c.PATH_CAPACITY, &result);
     @if (rc != 0) {
@@ -50,7 +50,7 @@ pub @func getpwuid_r(uid: core.Uid, pwd: *Passwd, storage: *Storage): bool | cor
 # Look up the group record for group name `name`.
 pub @func getgrnam_r(name: string, grp: *Group, storage: *Storage): bool | core.SyscallError {
     $name_buf = core.path_buffer(name)?;
-    defer c.free(name_buf);
+    defer core.release_buffer(name_buf);
     $result: ?*Group = null;
     $rc = c.getgrnam_r(name_buf, grp, storage, c.PATH_CAPACITY, &result);
     @if (rc != 0) {

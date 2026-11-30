@@ -782,6 +782,25 @@ test "native execution: inline [N]T{...} array literals" {
     try expectNativeFileStdout(std.testing.allocator, "tests/fixtures/typed_array_literal_main.lls", "7\n0\n3\n9\n2\n2\n");
 }
 
+test "native execution: pointer/slice bridge intrinsics" {
+    try expectNativeFileStdout(std.testing.allocator, "tests/fixtures/slice_bridge_main.lls", "20\n30\n21\n8\n21\n30\n16\n4\n2\n");
+}
+
+test "native execution: scandir listings and inotify records through slices" {
+    const expected =
+        \\4
+        \\2
+        \\1
+        \\1
+        \\1
+        \\gamma.txt
+        \\1
+        \\cleanup-ok
+        \\
+    ;
+    try expectNativeFileStdout(std.testing.allocator, "tests/fixtures/syscall_scandir_inotify_main.lls", expected);
+}
+
 test "native execution: module-qualified constants in comparisons" {
     try expectNativeFileStdout(std.testing.allocator, "tests/fixtures/const_compare_main.lls", "1\n1\n1\n");
 }

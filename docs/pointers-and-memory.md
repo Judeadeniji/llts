@@ -371,3 +371,31 @@ When should you use a raw pointer `*T` versus an unsized slice `[]T`?
 | **Recursive Data** | Linked lists, graph nodes, tree edges | Buffer chunks, text views |
 | **Bounds Safety** | Single object handle | Bounds-checked index range `0..len` |
 | **In-place Mutation** | Yes (`ptr.field = val`) | Yes (`slice[i] = val`) |
+
+### 10.1 Crossing Between Them (C Interop)
+
+There is no pointer arithmetic, so C APIs that hand back a pointer plus a length
+(or a length-prefixed record stream) are read through slices. Three intrinsics
+form the bridge:
+
+| Bridge | Call | Result |
+|---|---|---|
+| pointer → slice | `@sliceOf(ptr, count)` | `[]T` borrowing the pointer's storage |
+| slice → bytes | `@bytesOf(slice)` | `[]u8` view of the same memory |
+| bytes → records | `@fromBytes(T, bytes)` | `[]T` view of whole records |
+
+Walking a C result list becomes field access on a borrowed slice, not address
+arithmetic:
+
+```lls
+$entries = @sliceOf(list_ptr, count);
+@for (entries) |entry| {
+    print(entry.name);
+}
+```
+
+Variable-length records (`inotify_event`, `fanotify_event_metadata`) are walked
+by slicing the byte buffer and re-viewing only the bytes of the next record.
+The reverse direction uses `&slice[i]`, which is how slice-backed buffers are
+passed to `*T` parameters. All three intrinsics borrow — nothing is copied —
+and every later access stays bounds-checked.
