@@ -267,3 +267,14 @@ pub @func signal(sig: i32, handler: ?SignalHandler): ?SignalHandler | core.Sysca
     $prev = c.signal(sig, handler);
     return prev;
 }
+
+# Read signals from a descriptor instead of a handler. `fd` may be `-1` to create
+# a new descriptor; the returned descriptor yields `SignalfdSiginfo` records.
+pub @func signalfd(fd: core.Fd, set: SigSet, flags: i32): core.Fd | core.SyscallError {
+    $mask: SigSet = set;
+    $raw = c.signalfd(@as(i32, fd), &mask, flags);
+    @if (raw < 0) {
+        return core.last_error();
+    }
+    return @as(core.Fd, raw);
+}

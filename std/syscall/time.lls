@@ -224,3 +224,59 @@ pub @func timer_getoverrun(timer: Timer): i32 | core.SyscallError {
     }
     return raw;
 }
+
+# Timer notification descriptors: readable when a POSIX timer expires.
+# `timerfd_create` returns a descriptor; read a `u64` expiration count from it.
+pub @func timerfd_create(clock_id: i32, flags: i32): core.Fd | core.SyscallError {
+    $fd = c.timerfd_create(clock_id, flags);
+    @if (fd < 0) {
+        return core.last_error();
+    }
+    return @as(core.Fd, fd);
+}
+
+# Arm a timer descriptor, returning its previous settings.
+pub @func timerfd_settime(fd: core.Fd, flags: i32, value: Itimerspec): Itimerspec | core.SyscallError {
+    $new_value: Itimerspec = value;
+    $old_value: Itimerspec = @zeroed(Itimerspec);
+    @if (c.timerfd_settime(@as(i32, fd), flags, &new_value, &old_value) != 0) {
+        return core.last_error();
+    }
+    return old_value;
+}
+
+# Return the current settings of a timer descriptor.
+pub @func timerfd_gettime(fd: core.Fd): Itimerspec | core.SyscallError {
+    $value: Itimerspec = @zeroed(Itimerspec);
+    @if (c.timerfd_gettime(@as(i32, fd), &value) != 0) {
+        return core.last_error();
+    }
+    return value;
+}
+
+# `getitimer`/`setitimer` timer selections.
+pub @const $ITIMER_REAL: i32 = 0;
+pub @const $ITIMER_VIRTUAL: i32 = 1;
+pub @const $ITIMER_PROF: i32 = 2;
+
+# Interval-timer settings (`struct itimerval`).
+pub @alias Itimerval = c.Itimerval;
+
+# Read the interval timer selected by `which` (`ITIMER_*`).
+pub @func getitimer(which: i32): Itimerval | core.SyscallError {
+    $current = @zeroed(Itimerval);
+    @if (c.getitimer(which, &current) != 0) {
+        return core.last_error();
+    }
+    return current;
+}
+
+# Arm the interval timer selected by `which`, returning its previous settings.
+pub @func setitimer(which: i32, value: Itimerval): Itimerval | core.SyscallError {
+    $new_value: Itimerval = value;
+    $old_value = @zeroed(Itimerval);
+    @if (c.setitimer(which, &new_value, &old_value) != 0) {
+        return core.last_error();
+    }
+    return old_value;
+}

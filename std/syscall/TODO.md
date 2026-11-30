@@ -97,9 +97,10 @@ which entries below are marked `[!]`.
    conversions between `string` and `c_str` (including `?string` and `?c_str`),
    with zero-copy slice construction from `c_str` and frame-allocated
    NUL-termination for runtime strings.
-8. **Struct arrays in literals.** Array fields can only be initialized from a
-   named temporary today; inline `[N]u8{...}` is rejected. This is an
-   ergonomics gap that outlived the layout work in blocker 1.
+8. **[RESOLVED] Struct arrays in literals.** Inline `[N]T{...}` literals are
+   accepted in field position, call arguments, and array elements. The literal
+   carries its declared type, so the elements narrow to the element width and
+   the length is checked against the type.
 9. **[RESOLVED] Variadic externs.** True varargs are supported and used by
    `ioctl` and `syscall`; fixed-arity entry points (`open`, `fcntl`, `prctl`)
    are still declared with their concrete trailing parameters.
@@ -139,7 +140,7 @@ which entries below are marked `[!]`.
 - `[x]` `creat`
 - `[x]` `open64`, `openat64` (alias; no separate wrapper)
 - `[x]` `mkstemp` (as `TempFile`), `mkdtemp`
-- `[ ]` `mkostemp` (same template rewrite, with extra `open` flags)
+- `[x]` `mkostemp` (same template rewrite, with extra `open` flags)
 - `[x]` `shm_open`, `shm_unlink`
 
 ## File metadata (`stat.lls`)
@@ -189,7 +190,7 @@ which entries below are marked `[!]`.
 - `[x]` `getresuid`, `getresgid`
 - `[x]` `getgroups`, `setgroups`, `initgroups`, `getgrouplist`
 - `[x]` `getsid`, `setsid`, `getpgid`, `setpgid`, `getpgrp`, `setpgrp`
-- `[ ]` `getlogin_r` (caller-supplied buffer)
+- `[x]` `getlogin_r` as `login_name_r` (caller-supplied buffer)
 - `[!]` `getlogin` (borrowed static buffer; blocker 6)
 - `[x]` `daemon`
 - `[ ]` `_exit` is not planned; `exit` is the public path
@@ -199,9 +200,12 @@ which entries below are marked `[!]`.
 - `[x]` `fork` (`vfork` omitted: unsafe with runtime allocator/stdio)
 - `[x]` `execv`, `execvp`, `execvpe`, `execve`, `execveat`, `fexecve`
   (`argv`/`envp` are caller `[N]?c_str` vectors, passed as `&args[0]`)
-- `[ ]` `execl`, `execle`, `execlp` (sentinel varargs, C-only interface)
-- `[x]` `posix_spawn`, `posix_spawnp` (`file_actions`/`attrp` reserved for
-  null: the opaque types are out of scope)
+- `[ ]` `execl`, `execle`, `execlp` (NULL-sentinel call sites; use `execv`
+  with a `[N]?c_str` vector instead — the sentinel form has no safe wrapper)
+- `[x]` `posix_spawn`, `posix_spawnp`
+- `[x]` `posix_spawn_file_actions_*` and `posix_spawnattr_*`, exposed through
+  `spawn_file_actions_*`, `spawn_attr_*`, and `posix_spawn_with` /
+  `posix_spawnp_with` (opaque `SpawnFileActions`/`SpawnAttr` storage)
 - `[x]` `wait`, `waitpid` (status inspectable via `wait_status`, `wifexited`, `wexitstatus`, etc.)
 - `[x]` `pause`
 - `[x]` `sleep`, `usleep`, `alarm`
@@ -224,15 +228,14 @@ which entries below are marked `[!]`.
 - `[x]` `sigaltstack`
 - `[x]` `psignal`, `psiginfo`
 - `[ ]` `sigreturn` (raw only; not useful from a libc wrapper)
-- `[ ]` `signalfd` (struct layout plus a readable fd type)
+- `[x]` `signalfd` (creates or updates a descriptor from a `SigSet`)
 
 ## Time and timers (`time.lls`)
 
 - `[x]` `time`
 - `[x]` `clock_gettime`, `clock_settime`, `clock_getres`, `clock_nanosleep`, `nanosleep`
 - `[x]` `clock_getcpuclockid`
-- `[ ]` `getitimer`, `setitimer` (`itimerval` is a plain nested extern
-  struct)
+- `[x]` `getitimer`, `setitimer`
 - `[x]` `timer_create`, `timer_delete`, `timer_settime`, `timer_gettime`,
   `timer_getoverrun` (`SigEvent` keeps the union tail as raw 48-byte storage;
   wrappers only touch `value`, `signo`, and `notify`)
@@ -279,24 +282,22 @@ nominal struct with constructors rather than a raw `sockaddr`, and
 
 ## Readiness and polling (`poll.lls`)
 
-- `[ ]` `select`, `pselect` (`fd_set` is a fixed bitset, now expressible)
+- `[x]` `select`, `pselect` (`FdSet` with `fd_set_empty`/`fd_set_add`/`fd_set_has`)
 - `[x]` `poll` (with `poll_one` and slice `poll`; `pollfd` layout)
-- `[ ]` `ppoll` (`pollfd` layout and `SigSet` are now available)
+- `[x]` `ppoll`
 - `[x]` `epoll_create1`, `epoll_ctl`, `epoll_wait` (with `EpollEvent`)
-- `[ ]` `epoll_create`, `epoll_pwait`, `epoll_pwait2` (`CEpollEvent` layout
-  and `SigSet` are available)
+- `[x]` `epoll_create`, `epoll_pwait`, `epoll_pwait2`
 
 ## Event, timer and notification descriptors (`event.lls`)
 
 - `[x]` `eventfd`, `eventfd_read`, `eventfd_write`
-- `[ ]` `timerfd_create`, `timerfd_gettime`, `timerfd_settime`
-  (`itimerspec` is a plain nested extern struct)
+- `[x]` `timerfd_create`, `timerfd_gettime`, `timerfd_settime`
 - `[!]` `inotify_init`, `inotify_init1`, `inotify_add_watch`,
   `inotify_rm_watch` (variable-length event records need pointer arithmetic;
   blocker 6)
 - `[!]` `fanotify_init`, `fanotify_mark` (same record-walking requirement;
   blocker 6)
-- `[ ]` `signalfd` (`SigSet` and the fixed `signalfd_siginfo` layout suffice)
+
 
 ## Users and groups (`user.lls`)
 
@@ -308,22 +309,27 @@ structs and stay blocked on blocker 6.
 - `[!]` `getpwnam`, `getpwuid`, `getpwent`, `fgetpwent` (borrowed static
   structs)
 - `[x]` `getpwnam_r`, `getpwuid_r`
-- `[ ]` `getpwent_r`, `fgetpwent_r` (enumeration state)
-- `[ ]` `setpwent`, `endpwent`, `putpwent`
+- `[x]` `getpwent_r` (fills caller record and `Storage`)
+- `[x]` `setpwent`, `endpwent`
+- `[ ]` `fgetpwent_r` (per-`FILE` enumeration state)
+- `[ ]` `putpwent` (writes to a C `FILE`)
 - `[!]` `getgrnam`, `getgrgid`, `getgrent`, `fgetgrent` (borrowed static
   structs)
 - `[x]` `getgrnam_r`, `getgrgid_r`
-- `[ ]` `getgrent_r`, `fgetgrent_r` (enumeration state)
-- `[ ]` `setgrent`, `endgrent`, `putgrent`
+- `[x]` `getgrent_r` (fills caller record and `Storage`)
+- `[x]` `setgrent`, `endgrent`
+- `[ ]` `fgetgrent_r` (per-`FILE` enumeration state)
+- `[ ]` `putgrent` (writes to a C `FILE`)
 
 ## Terminals (`term.lls`)
 
 - `[x]` `isatty` as `is_terminal`
 - `[x]` `tcgetattr`, `tcsetattr` (`termios` layout)
-- `[ ]` `cfmakeraw`, `cfgetispeed`, `cfsetispeed`, `cfgetospeed`, `cfsetospeed`, `cfsetspeed`
+- `[x]` `cfmakeraw` as `make_raw`, speed get/set as `input_speed`, `output_speed`, `set_input_speed`, `set_output_speed`, `set_speed`
 - `[x]` `tcgetpgrp`, `tcsetpgrp`, `tcgetsid`, `tcdrain`, `tcflow`, `tcflush`,
   `tcsendbreak`
-- `[ ]` `ttyname_r`, `ttyslot`
+- `[x]` `ttyname_r` as `terminal_name_r`
+- `[ ]` `ttyslot` (utmp access)
 - `[!]` `ttyname`, `ctermid` (return static buffers; blocker 6)
 
 ## System information (`system.lls`)
@@ -347,11 +353,12 @@ structs and stay blocked on blocker 6.
 - `[x]` `getrusage` (struct layout)
 - `[x]` `getpriority`, `setpriority`, `nice`
 - `[x]` `sched_get_priority_max`, `sched_get_priority_min`, `sched_yield`
-- `[ ]` `sched_getparam`, `sched_setparam`, `sched_getscheduler`,
-  `sched_setscheduler`, `sched_rr_get_interval` (`sched_param` is a plain
-  `i32` struct)
-- `[ ]` `sched_getaffinity`, `sched_setaffinity` (`cpu_set_t` is a fixed
-  128-byte bitset, expressible as `[16]u64`)
+- `[x]` `sched_getparam`, `sched_setparam`, `sched_getscheduler`,
+  `sched_setscheduler`, `sched_rr_get_interval` (as `scheduler_param`,
+  `set_scheduler_param`, `scheduler`, `set_scheduler`, `rr_interval`)
+- `[x]` `sched_getaffinity`, `sched_setaffinity` (as `cpu_affinity` and
+  `set_cpu_affinity` over a `[N]u64` mask; `cpu_affinity` returns the set-bit
+  count)
 
 ## Advisory locking (`io.lls`)
 

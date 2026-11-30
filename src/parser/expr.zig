@@ -699,7 +699,7 @@ fn parseBracketPrimary(self: *Parser, token: ctx.Token) ParseError!*Node {
 
     // `[]T` vs `[]`
     if (t1.type == .delimiter and std.mem.eql(u8, t1.value, "]")) {
-        if (looksLikeTypeContinuation(self.peek(2))) return types.parseType(self);
+        if (looksLikeTypeContinuation(self.peek(2))) return parseTypedLiteralOrType(self);
         return parseArrayLiteral(self, token);
     }
 
@@ -707,11 +707,33 @@ fn parseBracketPrimary(self: *Parser, token: ctx.Token) ParseError!*Node {
     if (isArrayLengthToken(t1)) {
         const t2 = self.peek(2) orelse return parseArrayLiteral(self, token);
         if (t2.type == .delimiter and std.mem.eql(u8, t2.value, "]")) {
-            if (looksLikeTypeContinuation(self.peek(3))) return types.parseType(self);
+            if (looksLikeTypeContinuation(self.peek(3))) return parseTypedLiteralOrType(self);
         }
     }
 
     return parseArrayLiteral(self, token);
+}
+
+/// `[4]u8 { 1, 2, 3, 4 }` — an explicitly typed array literal. Without a
+/// following `{` this is just the array type node.
+fn parseTypedLiteralOrType(self: *Parser) ParseError!*Node {
+    const type_node = try types.parseType(self);
+    const tok = self.peek(0) orelse return type_node;
+    if (tok.type != .delimiter or !std.mem.eql(u8, tok.value, "{")) return type_node;
+    _ = self.advance();
+    var elements: std.ArrayList(*Node) = .empty;
+    while (!self.isAtEnd() and !self.checkDelim("}")) {
+        try elements.append(self.arena, try parseExpression(self));
+        if (self.checkDelim(",")) {
+            _ = self.advance();
+        } else break;
+    }
+    _ = try self.consume(.delimiter, "Expected '}' after typed array literal", "}");
+    return self.create(.{ .array_literal = .{
+        .elements = try elements.toOwnedSlice(self.arena),
+        .type_annotation = type_node,
+        .loc = type_node.loc(),
+    } });
 }
 
 fn isArrayLengthToken(tok: ctx.Token) bool {

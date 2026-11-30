@@ -58,7 +58,7 @@ pub @func geteuid(): core.Uid {
 
 # Return the real group ID of the calling process.
 pub @func group_id(): core.Gid {
-    return @as(core.Gid, c.getgid());
+    return c.getgid();
 }
 
 # Alias for `group_id`.
@@ -68,7 +68,7 @@ pub @func getgid(): core.Gid {
 
 # Return the effective group ID of the calling process.
 pub @func effective_group_id(): core.Gid {
-    return @as(core.Gid, c.getegid());
+    return c.getegid();
 }
 
 # Alias for `effective_group_id`.
@@ -92,14 +92,14 @@ pub @func seteuid(euid: core.Uid): void | core.SyscallError {
 
 # Set the real, effective, and saved group IDs of the calling process.
 pub @func setgid(gid: core.Gid): void | core.SyscallError {
-    @if (c.setgid(@as(u32, gid)) != 0) {
+    @if (c.setgid(gid) != 0) {
         return core.last_error();
     }
 }
 
 # Set the effective group ID of the calling process.
 pub @func setegid(egid: core.Gid): void | core.SyscallError {
-    @if (c.setegid(@as(u32, egid)) != 0) {
+    @if (c.setegid(egid) != 0) {
         return core.last_error();
     }
 }
@@ -113,7 +113,7 @@ pub @func setreuid(ruid: core.Uid, euid: core.Uid): void | core.SyscallError {
 
 # Set real and effective group IDs. Passing -1 (as u32) leaves that ID unchanged.
 pub @func setregid(rgid: core.Gid, egid: core.Gid): void | core.SyscallError {
-    @if (c.setregid(@as(u32, rgid), @as(u32, egid)) != 0) {
+    @if (c.setregid(rgid, egid) != 0) {
         return core.last_error();
     }
 }
@@ -127,7 +127,7 @@ pub @func setresuid(ruid: core.Uid, euid: core.Uid, suid: core.Uid): void | core
 
 # Set real, effective, and saved group IDs. Passing -1 leaves that ID unchanged.
 pub @func setresgid(rgid: core.Gid, egid: core.Gid, sgid: core.Gid): void | core.SyscallError {
-    @if (c.setresgid(@as(u32, rgid), @as(u32, egid), @as(u32, sgid)) != 0) {
+    @if (c.setresgid(rgid, egid, sgid) != 0) {
         return core.last_error();
     }
 }
@@ -168,9 +168,9 @@ pub @func getresgid(): ResGid | core.SyscallError {
         return core.last_error();
     }
     return ResGid{
-        real: @as(core.Gid, r.value),
-        effective: @as(core.Gid, e.value),
-        saved: @as(core.Gid, s.value),
+        real: r.value,
+        effective: e.value,
+        saved: s.value,
     };
 }
 
@@ -192,7 +192,7 @@ pub @func getgroups(groups: []core.Gid): usize | core.SyscallError {
 
 # Set the supplementary group IDs of the calling process (privileged).
 pub @func setgroups(groups: []core.Gid): void | core.SyscallError {
-    $count: usize = @as(usize, std.len(groups));
+    $count: usize = std.len(groups);
     $list: ?*u32 = null;
     @if (count > 0) {
         list = &groups[0];
@@ -207,7 +207,7 @@ pub @func setgroups(groups: []core.Gid): void | core.SyscallError {
 pub @func initgroups(user: string, group: core.Gid): void | core.SyscallError {
     $buf = core.path_buffer(user)?;
     defer c.free(buf);
-    @if (c.initgroups(buf, @as(u32, group)) != 0) {
+    @if (c.initgroups(buf, group) != 0) {
         return core.last_error();
     }
 }
@@ -223,7 +223,7 @@ pub @func getgrouplist(user: string, group: core.Gid, groups: []core.Gid): usize
     $buf = core.path_buffer(user)?;
     defer c.free(buf);
     $ngroups = c.IntCell{ value: count };
-    $raw = c.getgrouplist(buf, @as(u32, group), &groups[0], &ngroups);
+    $raw = c.getgrouplist(buf, group, &groups[0], &ngroups);
     @if (raw < 0) {
         return core.last_error();
     }
@@ -499,4 +499,236 @@ pub @func wifstopped(status: i32): bool {
 # Return the signal number that caused the child to stop (valid only if `wifstopped` is true).
 pub @func wstopsig(status: i32): i32 {
     return (status >> 8) & 255;
+}
+
+# Write the login name of the calling process into caller storage and return it
+# as a view. The view borrows `storage`.
+pub @func login_name_r(storage: *c.CBuffer): string | core.SyscallError {
+    @if (c.getlogin_r(&storage.bytes[0], c.PATH_CAPACITY) != 0) {
+        return core.last_error();
+    }
+    $n: i64 = 0;
+    @for (storage.bytes[n] != 0) {
+        n += 1;
+    }
+    return @as(string, storage.bytes[0..n]);
+}
+
+# Child-side descriptor actions and attributes for posix_spawn.
+pub @alias SpawnFileActions = c.SpawnFileActions;
+pub @alias SpawnAttr = c.SpawnAttr;
+pub @alias SigSet = c.SigSet;
+pub @alias SchedParam = c.SchedParam;
+
+# `posix_spawnattr_setflags` bits.
+pub @const $POSIX_SPAWN_RESETIDS: i16 = 0x01;
+pub @const $POSIX_SPAWN_SETPGROUP: i16 = 0x02;
+pub @const $POSIX_SPAWN_SETSIGDEF: i16 = 0x04;
+pub @const $POSIX_SPAWN_SETSIGMASK: i16 = 0x08;
+pub @const $POSIX_SPAWN_SETSCHEDPARAM: i16 = 0x10;
+pub @const $POSIX_SPAWN_SETSCHEDULER: i16 = 0x20;
+
+# Create an empty descriptor-action list for `posix_spawn_with`.
+pub @func spawn_file_actions_init(): SpawnFileActions | core.SyscallError {
+    $actions = @zeroed(SpawnFileActions);
+    $rc = c.posix_spawn_file_actions_init(&actions);
+    @if (rc != 0) {
+        return core.error_from_errno(rc);
+    }
+    return actions;
+}
+
+# Release a descriptor-action list.
+pub @func spawn_file_actions_destroy(actions: *SpawnFileActions): void | core.SyscallError {
+    $rc = c.posix_spawn_file_actions_destroy(actions);
+    @if (rc != 0) {
+        return core.error_from_errno(rc);
+    }
+}
+
+# In the child, open `path` on descriptor `fd` (closing it first if needed).
+pub @func spawn_file_actions_addopen(actions: *SpawnFileActions, fd: core.Fd, path: string, flags: i32, mode: u32): void | core.SyscallError {
+    $path_buf = core.path_buffer(path)?;
+    defer c.free(path_buf);
+    $rc = c.posix_spawn_file_actions_addopen(actions, @as(i32, fd), path_buf, flags, mode);
+    @if (rc != 0) {
+        return core.error_from_errno(rc);
+    }
+}
+
+# In the child, close descriptor `fd`.
+pub @func spawn_file_actions_addclose(actions: *SpawnFileActions, fd: core.Fd): void | core.SyscallError {
+    $rc = c.posix_spawn_file_actions_addclose(actions, @as(i32, fd));
+    @if (rc != 0) {
+        return core.error_from_errno(rc);
+    }
+}
+
+# In the child, duplicate `fd` onto `new_fd`.
+pub @func spawn_file_actions_adddup2(actions: *SpawnFileActions, fd: core.Fd, new_fd: core.Fd): void | core.SyscallError {
+    $rc = c.posix_spawn_file_actions_adddup2(actions, @as(i32, fd), @as(i32, new_fd));
+    @if (rc != 0) {
+        return core.error_from_errno(rc);
+    }
+}
+
+# In the child, change directory to `path`.
+pub @func spawn_file_actions_addchdir(actions: *SpawnFileActions, path: string): void | core.SyscallError {
+    $path_buf = core.path_buffer(path)?;
+    defer c.free(path_buf);
+    $rc = c.posix_spawn_file_actions_addchdir_np(actions, path_buf);
+    @if (rc != 0) {
+        return core.error_from_errno(rc);
+    }
+}
+
+# In the child, change directory to the one open on `fd`.
+pub @func spawn_file_actions_addfchdir(actions: *SpawnFileActions, fd: core.Fd): void | core.SyscallError {
+    $rc = c.posix_spawn_file_actions_addfchdir_np(actions, @as(i32, fd));
+    @if (rc != 0) {
+        return core.error_from_errno(rc);
+    }
+}
+
+# Create empty spawn attributes.
+pub @func spawn_attr_init(): SpawnAttr | core.SyscallError {
+    $attr = @zeroed(SpawnAttr);
+    $rc = c.posix_spawnattr_init(&attr);
+    @if (rc != 0) {
+        return core.error_from_errno(rc);
+    }
+    return attr;
+}
+
+# Release spawn attributes.
+pub @func spawn_attr_destroy(attr: *SpawnAttr): void | core.SyscallError {
+    $rc = c.posix_spawnattr_destroy(attr);
+    @if (rc != 0) {
+        return core.error_from_errno(rc);
+    }
+}
+
+# The `POSIX_SPAWN_*` flag bits currently set.
+pub @func spawn_attr_flags(attr: *SpawnAttr): i16 | core.SyscallError {
+    $flags: i16 = 0;
+    $rc = c.posix_spawnattr_getflags(attr, &flags);
+    @if (rc != 0) {
+        return core.error_from_errno(rc);
+    }
+    return flags;
+}
+
+# Replace the `POSIX_SPAWN_*` flag bits.
+pub @func set_spawn_attr_flags(attr: *SpawnAttr, flags: i16): void | core.SyscallError {
+    $rc = c.posix_spawnattr_setflags(attr, flags);
+    @if (rc != 0) {
+        return core.error_from_errno(rc);
+    }
+}
+
+# The process group the child joins when `POSIX_SPAWN_SETPGROUP` is set.
+pub @func spawn_attr_pgroup(attr: *SpawnAttr): i32 | core.SyscallError {
+    $pgroup: i32 = 0;
+    $rc = c.posix_spawnattr_getpgroup(attr, &pgroup);
+    @if (rc != 0) {
+        return core.error_from_errno(rc);
+    }
+    return pgroup;
+}
+
+# Set the process group the child joins.
+pub @func set_spawn_attr_pgroup(attr: *SpawnAttr, pgroup: i32): void | core.SyscallError {
+    $rc = c.posix_spawnattr_setpgroup(attr, pgroup);
+    @if (rc != 0) {
+        return core.error_from_errno(rc);
+    }
+}
+
+# The child's signal mask when `POSIX_SPAWN_SETSIGMASK` is set.
+pub @func spawn_attr_sigmask(attr: *SpawnAttr): SigSet | core.SyscallError {
+    $mask = @zeroed(SigSet);
+    $rc = c.posix_spawnattr_getsigmask(attr, &mask);
+    @if (rc != 0) {
+        return core.error_from_errno(rc);
+    }
+    return mask;
+}
+
+# Set the child's signal mask (or the default dispositions with
+# `POSIX_SPAWN_SETSIGDEF` for `set_spawn_attr_sigdefault`).
+pub @func set_spawn_attr_sigmask(attr: *SpawnAttr, mask: SigSet): void | core.SyscallError {
+    $copy: SigSet = mask;
+    $rc = c.posix_spawnattr_setsigmask(attr, &copy);
+    @if (rc != 0) {
+        return core.error_from_errno(rc);
+    }
+}
+
+# Reset these signals to their default dispositions in the child.
+pub @func set_spawn_attr_sigdefault(attr: *SpawnAttr, mask: SigSet): void | core.SyscallError {
+    $copy: SigSet = mask;
+    $rc = c.posix_spawnattr_setsigdefault(attr, &copy);
+    @if (rc != 0) {
+        return core.error_from_errno(rc);
+    }
+}
+
+# The child's scheduling parameters.
+pub @func spawn_attr_schedparam(attr: *SpawnAttr): SchedParam | core.SyscallError {
+    $param = @zeroed(SchedParam);
+    $rc = c.posix_spawnattr_getschedparam(attr, &param);
+    @if (rc != 0) {
+        return core.error_from_errno(rc);
+    }
+    return param;
+}
+
+# Set the child's scheduling parameters.
+pub @func set_spawn_attr_schedparam(attr: *SpawnAttr, param: SchedParam): void | core.SyscallError {
+    $copy: SchedParam = param;
+    $rc = c.posix_spawnattr_setschedparam(attr, &copy);
+    @if (rc != 0) {
+        return core.error_from_errno(rc);
+    }
+}
+
+# The child's scheduling policy.
+pub @func spawn_attr_schedpolicy(attr: *SpawnAttr): i32 | core.SyscallError {
+    $policy: i32 = 0;
+    $rc = c.posix_spawnattr_getschedpolicy(attr, &policy);
+    @if (rc != 0) {
+        return core.error_from_errno(rc);
+    }
+    return policy;
+}
+
+# Set the child's scheduling policy (`SCHED_*`).
+pub @func set_spawn_attr_schedpolicy(attr: *SpawnAttr, policy: i32): void | core.SyscallError {
+    $rc = c.posix_spawnattr_setschedpolicy(attr, policy);
+    @if (rc != 0) {
+        return core.error_from_errno(rc);
+    }
+}
+
+# posix_spawn with child-side descriptor actions and attributes. Pass the same
+# pointer for `actions`/`attr` to both this call and the `..._destroy` helpers.
+pub @func posix_spawn_with(path: string, actions: *SpawnFileActions, attr: *SpawnAttr, argv: *?c_str, envp: ?*?c_str): core.Pid | core.SyscallError {
+    $path_buf = core.path_buffer(path)?;
+    defer c.free(path_buf);
+    $pid: c.IntCell = @zeroed(c.IntCell);
+    @if (c.posix_spawn(&pid, path_buf, actions, attr, argv, envp) != 0) {
+        return core.last_error();
+    }
+    return @as(core.Pid, pid.value);
+}
+
+# Like `posix_spawn_with`, searching `PATH` for `file`.
+pub @func posix_spawnp_with(file: string, actions: *SpawnFileActions, attr: *SpawnAttr, argv: *?c_str, envp: ?*?c_str): core.Pid | core.SyscallError {
+    $file_buf = core.path_buffer(file)?;
+    defer c.free(file_buf);
+    $pid: c.IntCell = @zeroed(c.IntCell);
+    @if (c.posix_spawnp(&pid, file_buf, actions, attr, argv, envp) != 0) {
+        return core.last_error();
+    }
+    return @as(core.Pid, pid.value);
 }

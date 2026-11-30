@@ -64,7 +64,7 @@ pub @func mmap(addr: Address, length: usize, prot: i32, flags: i32, fd: core.Fd,
     @if (raw == -1) {
         return core.last_error();
     }
-    return @as(Address, raw);
+    return raw;
 }
 
 # Unmap pages in the range [addr, addr + length).
@@ -189,12 +189,12 @@ pub @func mremap(old_address: Address, old_size: usize, new_size: usize, flags: 
     @if (raw == -1) {
         return core.last_error();
     }
-    return @as(Address, raw);
+    return raw;
 }
 
 # Return the current program break (end of the data segment).
 pub @func program_break(): Address {
-    return @as(Address, c.sbrk(0));
+    return c.sbrk(0);
 }
 
 # Change the program break by `increment` bytes, returning the previous break.
@@ -203,7 +203,7 @@ pub @func sbrk(increment: isize): Address | core.SyscallError {
     @if (raw == -1) {
         return core.last_error();
     }
-    return @as(Address, raw);
+    return raw;
 }
 
 # Set the program break to `addr`, returning the previous break.
@@ -212,5 +212,5 @@ pub @func brk(addr: Address): Address | core.SyscallError {
     @if (c.brk(@as(usize, addr)) != 0) {
         return core.last_error();
     }
-    return @as(Address, old);
+    return old;
 }

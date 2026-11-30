@@ -771,14 +771,6 @@ fn requireAssignAt(state: *state_mod.CompilerState, got: ir.Type, expected: ir.T
                 if (constIntFitsExpr(node, exp_w.?)) return;
             }
             if (widths.isWidening(got_w.?, exp_w.?)) {
-                compiler_errors.compileWarnAt(
-                    state,
-                    file_path,
-                    line,
-                    col,
-                    "{s}: implicit widening from '{s}' to '{s}' (use @as to silence)",
-                    .{ ctx, g, e },
-                );
                 if (from) |node| try recordExprType(state, node, expected);
                 return;
             }
@@ -1475,6 +1467,7 @@ fn isNumericType(t: ir.Type) bool {
 /// Same-width numeric ops only (no implicit int↔float or f32↔f64).
 /// Singleton int/bool literals widen to i64/u1 for operators.
 fn requireNumericPair(state: *state_mod.CompilerState, l: ir.Type, r: ir.Type, ctx: []const u8, loc: ast.Location) TypecheckError!ir.Type {
+    _ = loc;
     const lw = numericOpType(l);
     const rw = numericOpType(r);
     if (!isNumericType(lw) or !isNumericType(rw)) {
@@ -1493,20 +1486,6 @@ fn requireNumericPair(state: *state_mod.CompilerState, l: ir.Type, r: ir.Type, c
             else
                 null;
             if (wider) |result_type| {
-                const dl = try ownDisplay(state, l);
-                const dr = try ownDisplay(state, r);
-                const dres = try ownDisplay(state, result_type);
-                const file_path = if (loc.path.len > 0) loc.path else state.chunk.file;
-                const line = if (loc.line > 0) loc.line else 1;
-                const col = if (loc.column > 0) loc.column else 1;
-                compiler_errors.compileWarnAt(
-                    state,
-                    file_path,
-                    line,
-                    col,
-                    "{s}: mixed '{s}' and '{s}' — widening to '{s}' (use @as to silence)",
-                    .{ ctx, dl, dr, dres },
-                );
                 return result_type;
             }
         }
@@ -2323,14 +2302,7 @@ fn coerceNumericPair(
             else
                 null;
             if (wider) |result_type| {
-                const dl = try ownDisplay(state, l);
-                const dr = try ownDisplay(state, r);
-                const dres = try ownDisplay(state, result_type);
-                return compiler_errors.compileFailFmt(
-                    state,
-                    "{s}: mixed '{s}' and '{s}' — widening to '{s}' (use @as)",
-                    .{ ctx, dl, dr, dres },
-                );
+                return result_type;
             }
         }
     }
@@ -2846,6 +2818,7 @@ fn inferAssignmentExpr(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAl
     const val_rec = try inferExprRec(state, env, ta, a.right);
     if (!val_rec.ok) return ir.TUnknown;
     const val = val_rec.ty;
+    var assigned_ty = val;
     try rejectTypeValue(state, val, "an assigned value");
     if (a.left.* == .primary) {
         if (env.isConstBinding(a.left.primary.name)) {
@@ -2855,11 +2828,13 @@ fn inferAssignmentExpr(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAl
         // the variable (`x = null` inside `if (x != null)`).
         if (env.lookupDeclared(a.left.primary.name)) |existing| {
             try requireAssignFrom(state, val, existing, "assignment", a.right);
+            assigned_ty = existing;
         } else if (state.externs.get(a.left.primary.name)) |ext| {
             if (ext.kind == .data) {
                 const target = try externCTypeToIr(ta, ext.data_type.?);
                 try requireAssignFrom(state, val, target, "assignment to extern data symbol", a.right);
                 try recordExprType(state, a.left, target);
+                assigned_ty = target;
             }
         }
     } else if (a.left.* == .member) {
@@ -2881,6 +2856,7 @@ fn inferAssignmentExpr(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAl
                         return compiler_errors.compileFailFmt(state, "Tuple field .{s} out of range (len {d})", .{ mem.property.primary.name, field_obj.tuple.len });
                     }
                     try requireAssignFrom(state, val, field_obj.tuple[@intCast(ci)], "assignment to tuple field", a.right);
+                    assigned_ty = field_obj.tuple[@intCast(ci)];
                 } else |_| {
                     return compiler_errors.compileFailFmt(state, "Tuple fields are numeric (.0, .1, …), got '.{s}'", .{mem.property.primary.name});
                 }
@@ -2892,6 +2868,7 @@ fn inferAssignmentExpr(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAl
                         }
                     }
                     try requireAssignFrom(state, val, field_obj.array.elem.*, "assignment to array element", a.right);
+                    assigned_ty = field_obj.array.elem.*;
                 } else {
                     return compiler_errors.compileFailFmt(state, "Array fields are numeric (.0, .1, …), got '.{s}'", .{mem.property.primary.name});
                 }
@@ -2911,8 +2888,9 @@ fn inferAssignmentExpr(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAl
                         if (try resolveModuleMemberType(state, ta, mod_path, mem.property.primary.name)) |mt| {
                             try recordExprType(state, a.left, mt);
                             try requireAssignFrom(state, val, mt, "assignment to field", a.right);
+                            assigned_ty = mt;
                         }
-                        return val;
+                        return assigned_ty;
                     }
                     return compiler_errors.compileFailFmt(
                         state,
@@ -2949,6 +2927,7 @@ fn inferAssignmentExpr(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAl
                     noteFieldTypeDecl(state, sname, mem.property.primary.name, ft);
                     return err;
                 };
+                assigned_ty = ft;
             } else if (ir.shapeFieldsOf(obj)) |shape_fields| {
                 var ft: ?ir.Type = null;
                 for (shape_fields) |sf| {
@@ -2967,6 +2946,7 @@ fn inferAssignmentExpr(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAl
                 };
                 try recordExprType(state, a.left, field_type);
                 try requireAssignFrom(state, val, field_type, "assignment to field", a.right);
+                assigned_ty = field_type;
             } else {
                 if (field_obj != .unknown) {
                     const d = try ownDisplay(state, obj);
@@ -2995,6 +2975,7 @@ fn inferAssignmentExpr(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAl
             // (hover) and codegen can resolve the assignment target.
             try recordExprType(state, a.left, obj_t.array.elem.*);
             try requireAssignFrom(state, val, obj_t.array.elem.*, "assignment to index", a.right);
+            assigned_ty = obj_t.array.elem.*;
         } else if (obj_t == .tuple) {
             if (try constIntIndex(start_node)) |ci| {
                 if (ci < 0 or ci >= obj_t.tuple.len) {
@@ -3003,6 +2984,7 @@ fn inferAssignmentExpr(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAl
                 const elem_t = obj_t.tuple[@intCast(ci)];
                 try recordExprType(state, a.left, elem_t);
                 try requireAssignFrom(state, val, elem_t, "assignment to tuple index", a.right);
+                assigned_ty = elem_t;
             }
         }
     } else if (a.left.* == .unary and std.mem.eql(u8, a.left.unary.operator, "*")) {
@@ -3016,9 +2998,10 @@ fn inferAssignmentExpr(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAl
             const pointee = peeled.ptr.*;
             try recordExprType(state, a.left, pointee);
             try requireAssignFrom(state, val, pointee, "assignment through pointer", a.right);
+            assigned_ty = pointee;
         }
     }
-    return val;
+    return assigned_ty;
 }
 
 fn inferBlockExprType(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAlloc, node: *ast.Node, b: ast.Block) TypecheckError!ir.Type {
@@ -3558,6 +3541,24 @@ fn joinComptimeTypes(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAllo
 /// an irreconcilable conflict and to a union when one side is `null`.
 fn mergeResultType(ta: ir.TypeAlloc, acc: *?ir.Type, t: ir.Type) !void {
     if (acc.*) |cur| {
+        if (ir.isUntypedNumeric(cur) or ir.isUntypedNumeric(t)) {
+            if (ir.isUntypedNumeric(cur) and ir.isUntypedNumeric(t)) {
+                acc.* = if (cur == .untyped_float or t == .untyped_float) ir.TUntypedFloat else ir.TUntypedInt;
+                return;
+            }
+            if (ir.isUntypedNumeric(cur) and ir.widthOf(ir.peelDefined(t)) != null) {
+                if (cur == .untyped_int or ir.isFloat(t)) {
+                    acc.* = t;
+                    return;
+                }
+            }
+            if (ir.isUntypedNumeric(t) and ir.widthOf(ir.peelDefined(cur)) != null) {
+                if (t == .untyped_int or ir.isFloat(cur)) {
+                    acc.* = cur;
+                    return;
+                }
+            }
+        }
         if (!ir.isSubtype(t, cur) and !ir.isSubtype(cur, t)) {
             if (!ir.involvesUnknown(t) and !ir.involvesUnknown(cur) and !ir.typeEquals(t, cur)) {
                 if ((t == .null or cur == .null) and t != .union_ and cur != .union_) {
@@ -3677,6 +3678,12 @@ fn coerceBitwisePair(
         return lw;
     }
     if (ir.typeEquals(lw, rw)) return lw;
+    if (ir.widthOf(lw)) |lw_w| {
+        if (ir.widthOf(rw)) |rw_w| {
+            if (widths.isWidening(lw_w, rw_w)) return rw;
+            if (widths.isWidening(rw_w, lw_w)) return lw;
+        }
+    }
     const dl = try ownDisplay(state, l);
     const dr = try ownDisplay(state, r);
     return compiler_errors.compileFailFmt(state, "bitwise: mixed '{s}' and '{s}' (use @as)", .{ dl, dr });
@@ -3799,6 +3806,11 @@ fn checkExternVararg(
     arg: *ast.Node,
 ) TypecheckError!void {
     const got = try inferExpr(state, env, ta, arg);
+    if (ir.isUntypedNumeric(got)) {
+        const def_t: ir.Type = if (got == .untyped_float) ir.TF64 else ir.TInt;
+        try materializeUntypedExpr(state, arg, got, def_t, arg.loc(), "extern variadic argument");
+        return;
+    }
     if (isSupportedExternVararg(got, arg)) return;
     const shown = try ownDisplay(state, got);
     if (ir.isByteSlice(got)) {
@@ -4676,6 +4688,28 @@ fn constIntIndex(node: *ast.Node) !?i64 {
 }
 
 fn inferArrayLiteral(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAlloc, a: ast.ArrayLiteral) TypecheckError!ir.Type {
+    if (a.type_annotation) |ann| {
+        const declared = try from_ast.typeFromAst(ann, state, ta);
+        var elem_failed = false;
+        for (a.elements) |el| {
+            const rec = try inferExprRec(state, env, ta, el);
+            if (!rec.ok) elem_failed = true;
+        }
+        if (elem_failed) return ir.TUnknown;
+        const peeled = ir.peelDefined(declared);
+        if (peeled == .array) {
+            if (peeled.array.length) |len| {
+                if (len != a.elements.len) {
+                    return compiler_errors.compileFailFmt(
+                        state,
+                        "Typed array literal has {d} elements but its type declares {d}",
+                        .{ a.elements.len, len },
+                    );
+                }
+            }
+        }
+        return declared;
+    }
     if (a.elements.len == 0) return try ta.arrayType(ir.TUnknown, 0, false);
     var types: std.ArrayList(ir.Type) = .empty;
     defer types.deinit(ta.allocator);
@@ -4750,6 +4784,13 @@ fn inferArrayLiteral(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAllo
         if (!ir.isSubtype(ti, elem)) elem = ti;
     }
     if (homogeneous) return try ta.arrayType(elem, a.elements.len, false);
+    for (types.items, 0..) |*ti, idx| {
+        if (ir.isUntypedNumeric(ti.*)) {
+            const def_t: ir.Type = if (ti.* == .untyped_float) ir.TF64 else ir.TInt;
+            try materializeUntypedExpr(state, a.elements[idx], ti.*, def_t, a.elements[idx].loc(), "tuple element");
+            ti.* = def_t;
+        }
+    }
     return try ta.tupleType(types.items);
 }
 
@@ -5153,6 +5194,21 @@ fn checkStmt(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAlloc, node:
                         const disp = try ownDisplayQualified(state, bound_type);
                         try state.global_types.put(d.name, disp);
                         try state.global_type_irs.put(d.name, bound_type);
+                    }
+                } else if (!d.is_const and value_type == .array and ir.isUntypedNumeric(value_type.array.elem.*)) {
+                    const elem_def: ir.Type = if (value_type.array.elem.* == .untyped_float) ir.TF64 else ir.TInt;
+                    const arr_def = try ta.arrayType(elem_def, value_type.array.length, value_type.array.is_const);
+                    if (d.value.* == .array_literal) {
+                        for (d.value.array_literal.elements) |el| {
+                            try materializeUntypedExpr(state, el, value_type.array.elem.*, elem_def, el.loc(), "array element");
+                        }
+                    }
+                    try recordExprTypeForced(state, d.value, arr_def);
+                    try env.define(d.name, arr_def);
+                    if (persist_global) {
+                        const disp = try ownDisplayQualified(state, arr_def);
+                        try state.global_types.put(d.name, disp);
+                        try state.global_type_irs.put(d.name, arr_def);
                     }
                 } else if (value_type == .struct_) {
                     try env.define(d.name, value_type);

@@ -1,0 +1,21 @@
+# Inline `[N]T{...}` literals in field position and as call arguments.
+@struct Tag {
+    name: [4]u8;
+    weight: i32;
+}
+
+@func first(tag: Tag): u8 {
+    return tag.name[0];
+}
+
+pub @func main() {
+    $tag = Tag { name: [4]u8{7, 8, 0, 0}, weight: 3 };
+    print(tag.name[0]);
+    print(tag.name[3]);
+    print(tag.weight);
+    print(first(Tag { name: [4]u8{9, 1, 2, 3}, weight: 0 }));
+
+    $pair: [2]Tag = [Tag { name: [4]u8{1, 0, 0, 0}, weight: 1 }, Tag { name: [4]u8{2, 0, 0, 0}, weight: 2 }];
+    print(pair[1].name[0]);
+    print(pair[1].weight);
+}

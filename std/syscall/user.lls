@@ -62,7 +62,49 @@ pub @func getgrnam_r(name: string, grp: *Group, storage: *Storage): bool | core.
 # Look up the group record for group ID `gid`.
 pub @func getgrgid_r(gid: core.Gid, grp: *Group, storage: *Storage): bool | core.SyscallError {
     $result: ?*Group = null;
-    $rc = c.getgrgid_r(@as(u32, gid), grp, storage, c.PATH_CAPACITY, &result);
+    $rc = c.getgrgid_r(gid, grp, storage, c.PATH_CAPACITY, &result);
+    @if (rc != 0) {
+        return core.error_from_errno(rc);
+    }
+    return result != null;
+}
+
+# Rewind the password database for `getpwent_r`.
+pub @func setpwent(): void {
+    c.setpwent();
+}
+
+# Release the password database handle opened by `setpwent`.
+pub @func endpwent(): void {
+    c.endpwent();
+}
+
+# Read the next password record into `pwd`/`storage`. Returns false at the end of
+# the database. The record's strings borrow `storage`.
+pub @func getpwent_r(pwd: *Passwd, storage: *Storage): bool | core.SyscallError {
+    $result: ?*Passwd = null;
+    $rc = c.getpwent_r(pwd, storage, c.PATH_CAPACITY, &result);
+    @if (rc != 0) {
+        return core.error_from_errno(rc);
+    }
+    return result != null;
+}
+
+# Rewind the group database for `getgrent_r`.
+pub @func setgrent(): void {
+    c.setgrent();
+}
+
+# Release the group database handle opened by `setgrent`.
+pub @func endgrent(): void {
+    c.endgrent();
+}
+
+# Read the next group record into `grp`/`storage`. Returns false at the end of the
+# database. The record's strings borrow `storage`.
+pub @func getgrent_r(grp: *Group, storage: *Storage): bool | core.SyscallError {
+    $result: ?*Group = null;
+    $rc = c.getgrent_r(grp, storage, c.PATH_CAPACITY, &result);
     @if (rc != 0) {
         return core.error_from_errno(rc);
     }

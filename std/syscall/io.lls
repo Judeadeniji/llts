@@ -127,7 +127,7 @@ pub @func open_flags(access: Access, flags: []OpenFlag): i32 {
 # Read up to `len(buf)` bytes. Returns the number of bytes read, which is `0`
 # only at end of file.
 pub @func read(fd: core.Fd, buf: []u8): usize | core.SyscallError {
-    $count: usize = @as(usize, std.len(buf));
+    $count: usize = std.len(buf);
     @if (count == 0) {
         return count;
     }
@@ -140,7 +140,7 @@ pub @func read(fd: core.Fd, buf: []u8): usize | core.SyscallError {
 
 # Read up to `len(buf)` bytes starting at `offset` without changing the file offset.
 pub @func pread(fd: core.Fd, buf: []u8, offset: i64): usize | core.SyscallError {
-    $count: usize = @as(usize, std.len(buf));
+    $count: usize = std.len(buf);
     @if (count == 0) {
         return count;
     }
@@ -154,7 +154,7 @@ pub @func pread(fd: core.Fd, buf: []u8, offset: i64): usize | core.SyscallError 
 # Write up to `len(data)` bytes. Returns the number actually written; callers
 # that need everything written should use `write_all`.
 pub @func write(fd: core.Fd, data: []const u8): usize | core.SyscallError {
-    $count: usize = @as(usize, std.len(data));
+    $count: usize = std.len(data);
     @if (count == 0) {
         return count;
     }
@@ -167,7 +167,7 @@ pub @func write(fd: core.Fd, data: []const u8): usize | core.SyscallError {
 
 # Write up to `len(data)` bytes starting at `offset` without changing the file offset.
 pub @func pwrite(fd: core.Fd, data: []const u8, offset: i64): usize | core.SyscallError {
-    $count: usize = @as(usize, std.len(data));
+    $count: usize = std.len(data);
     @if (count == 0) {
         return count;
     }
@@ -492,7 +492,7 @@ pub @func revoke(path: string): void | core.SyscallError {
 pub @func profil(buffer: []u8, offset: usize, scale: u32): void | core.SyscallError {
     $base: ?*u8 = null;
     $size: usize = 0;
-    $len: usize = @as(usize, std.len(buffer));
+    $len: usize = std.len(buffer);
     @if (len > 0) {
         base = &buffer[0];
         size = len;
@@ -615,11 +615,11 @@ pub @struct TempFile {
 # Returns the open file descriptor and the resolved path.
 pub @func mkstemp(template: string): TempFile | core.SyscallError {
     $buf: [4096]u8 = @zeroed([4096]u8);
-    $len: usize = @as(usize, template.len);
+    $len: i64 = template.len;
     @if (len >= 4096) {
         return core.SyscallError.InvalidArgument;
     }
-    $i: usize = 0;
+    $i: i64 = 0;
     @for (i < len) {
         buf[i] = template[i];
         i += 1;
@@ -638,11 +638,11 @@ pub @func mkstemp(template: string): TempFile | core.SyscallError {
 # Returns the resolved directory path.
 pub @func mkdtemp(template: string): string | core.SyscallError {
     $buf: [4096]u8 = @zeroed([4096]u8);
-    $len: usize = @as(usize, template.len);
+    $len: i64 = template.len;
     @if (len >= 4096) {
         return core.SyscallError.InvalidArgument;
     }
-    $i: usize = 0;
+    $i: i64 = 0;
     @for (i < len) {
         buf[i] = template[i];
         i += 1;
@@ -652,4 +652,27 @@ pub @func mkdtemp(template: string): string | core.SyscallError {
         return core.last_error();
     }
     return @as(string, res.?);
+}
+
+# Create a unique temporary file from `template` with caller-chosen open flags
+# (`O_CLOEXEC`, `O_APPEND`, ...). The template must end with 'XXXXXX'.
+pub @func mkostemp(template: string, flags: i32): TempFile | core.SyscallError {
+    $buf: [4096]u8 = @zeroed([4096]u8);
+    $len: i64 = template.len;
+    @if (len >= 4096) {
+        return core.SyscallError.InvalidArgument;
+    }
+    $i: i64 = 0;
+    @for (i < len) {
+        buf[i] = template[i];
+        i += 1;
+    }
+    $fd = c.mkostemp(&buf[0], flags);
+    @if (fd < 0) {
+        return core.last_error();
+    }
+    return TempFile{
+        fd: @as(core.Fd, fd),
+        path: @as(string, buf[0..len]),
+    };
 }

@@ -119,8 +119,8 @@ pub @func epoll_wait(epfd: core.Fd, events: []EpollEvent, timeout_ms: i32): i32 
     @if (ready < 0) {
         return core.last_error();
     }
-    $i: usize = 0;
-    @for (i < @as(usize, ready)) {
+    $i: i64 = 0;
+    @for (i < @as(i64, ready)) {
         $raw = raw_events[i];
         events[i] = EpollEvent{
             events: raw.events,
@@ -129,4 +129,122 @@ pub @func epoll_wait(epfd: core.Fd, events: []EpollEvent, timeout_ms: i32): i32 
         i += 1;
     }
     return ready;
+}
+
+# `fd_set` readiness sets for select()/pselect().
+pub @alias FdSet = c.FdSet;
+pub @alias Timeval = c.Timeval;
+pub @alias SigSet = c.SigSet;
+
+# The empty descriptor set.
+pub @func fd_set_empty(): FdSet {
+    return @zeroed(FdSet);
+}
+
+# A copy of `set` with descriptor `fd` marked.
+pub @func fd_set_add(set: FdSet, fd: core.Fd): FdSet | core.SyscallError {
+    @if (fd < 0) {
+        return core.SyscallError.InvalidArgument;
+    }
+    $copy: FdSet = set;
+    $i: i64 = @as(i64, fd) / 64;
+    $shift: u64 = @as(u64, @as(usize, fd) % 64);
+    copy.bits[i] = copy.bits[i] | (@as(u64, 1) << shift);
+    return copy;
+}
+
+# True when descriptor `fd` is marked in `set`.
+pub @func fd_set_has(set: FdSet, fd: core.Fd): bool {
+    @if (fd < 0) {
+        return false;
+    }
+    $i: i64 = @as(i64, fd) / 64;
+    $shift: u64 = @as(u64, @as(usize, fd) % 64);
+    $mask: u64 = @as(u64, 1) << shift;
+    return (set.bits[i] & mask) != 0;
+}
+
+# Wait for readability/writability/errors across descriptor sets. `nfds` must be
+# one past the highest descriptor in any set. The sets are updated in place, so
+# pass `&set`; `timeout` is copied before the call. Returns the ready count.
+pub @func select(nfds: i32, readfds: ?*FdSet, writefds: ?*FdSet, exceptfds: ?*FdSet, timeout: ?*Timeval): i32 | core.SyscallError {
+    $raw = c.select(nfds, readfds, writefds, exceptfds, timeout);
+    @if (raw < 0) {
+        return core.last_error();
+    }
+    return raw;
+}
+
+pub @func pselect(nfds: i32, readfds: ?*FdSet, writefds: ?*FdSet, exceptfds: ?*FdSet, timeout: ?*Timespec, mask: ?*SigSet): i32 | core.SyscallError {
+    $raw = c.pselect(nfds, readfds, writefds, exceptfds, timeout, mask);
+    @if (raw < 0) {
+        return core.last_error();
+    }
+    return raw;
+}
+
+# epoll_pwait(): wait for events while temporarily replacing the signal mask.
+pub @func epoll_pwait(epfd: core.Fd, events: []EpollEvent, timeout_ms: i32, mask: ?*SigSet): i32 | core.SyscallError {
+    return epoll_wait_common(epfd, events, timeout_ms, null, mask);
+}
+
+# epoll_pwait2(): as `epoll_pwait`, with a nanosecond timeout.
+pub @func epoll_pwait2(epfd: core.Fd, events: []EpollEvent, timeout: ?*Timespec, mask: ?*SigSet): i32 | core.SyscallError {
+    return epoll_wait_common(epfd, events, -1, timeout, mask);
+}
+
+# Shared epoll wait lowering: `timeout_ms >= 0` uses epoll_pwait, otherwise the
+# nanosecond form through epoll_pwait2.
+@func epoll_wait_common(epfd: core.Fd, events: []EpollEvent, timeout_ms: i32, tmo: ?*Timespec, mask_ptr: ?*SigSet): i32 | core.SyscallError {
+    $n = events.len;
+    @if (n == 0) {
+        return 0;
+    }
+    $raw_events: [64]CEpollEvent = @zeroed([64]CEpollEvent);
+    $cap = n;
+    @if (cap > 64) {
+        cap = 64;
+    }
+    $sigsetsize: usize = @as(usize, @sizeOf(SigSet));
+    $ready: i32 = -1;
+    @if (tmo == null) {
+        ready = c.epoll_pwait(@as(i32, epfd), &raw_events[0], @as(i32, cap), timeout_ms, mask_ptr, sigsetsize);
+    } @else {
+        ready = c.epoll_pwait2(@as(i32, epfd), &raw_events[0], @as(i32, cap), tmo, mask_ptr, sigsetsize);
+    }
+    @if (ready < 0) {
+        return core.last_error();
+    }
+    $i: i64 = 0;
+    @for (i < @as(i64, ready)) {
+        $raw = raw_events[i];
+        events[i] = EpollEvent{
+            events: raw.events,
+            data: @as(u64, raw.data_low) | (@as(u64, raw.data_high) << 32),
+        };
+        i += 1;
+    }
+    return ready;
+}
+
+# ppoll(): like `poll`, with a nanosecond timeout and an optional signal mask.
+pub @func ppoll(fds: []Pollfd, timeout: ?*Timespec, mask: ?*SigSet): i32 | core.SyscallError {
+    @if (fds.len == 0) {
+        return 0;
+    }
+    $nfds: u64 = @as(u64, fds.len);
+    $raw = c.ppoll(&fds[0], nfds, timeout, mask);
+    @if (raw < 0) {
+        return core.last_error();
+    }
+    return raw;
+}
+
+# The legacy `epoll_create` entry point (size is ignored since 2.6.8).
+pub @func epoll_create(size: i32): core.Fd | core.SyscallError {
+    $raw = c.epoll_create(size);
+    @if (raw < 0) {
+        return core.last_error();
+    }
+    return @as(core.Fd, raw);
 }

@@ -194,14 +194,14 @@ pub @func fchmodat(dirfd: core.Fd, path: string, mode: u32, flags: i32): void | 
 pub @func chown(path: string, owner: core.Uid, group: core.Gid): void | core.SyscallError {
     $buf = core.path_buffer(path)?;
     defer c.free(buf);
-    @if (c.chown(buf, @as(u32, owner), @as(u32, group)) != 0) {
+    @if (c.chown(buf, @as(u32, owner), group) != 0) {
         return core.last_error();
     }
 }
 
 # Change owner and group ownership of open descriptor `fd`.
 pub @func fchown(fd: core.Fd, owner: core.Uid, group: core.Gid): void | core.SyscallError {
-    @if (c.fchown(@as(i32, fd), @as(u32, owner), @as(u32, group)) != 0) {
+    @if (c.fchown(@as(i32, fd), @as(u32, owner), group) != 0) {
         return core.last_error();
     }
 }
@@ -210,7 +210,7 @@ pub @func fchown(fd: core.Fd, owner: core.Uid, group: core.Gid): void | core.Sys
 pub @func lchown(path: string, owner: core.Uid, group: core.Gid): void | core.SyscallError {
     $buf = core.path_buffer(path)?;
     defer c.free(buf);
-    @if (c.lchown(buf, @as(u32, owner), @as(u32, group)) != 0) {
+    @if (c.lchown(buf, @as(u32, owner), group) != 0) {
         return core.last_error();
     }
 }
@@ -219,7 +219,7 @@ pub @func lchown(path: string, owner: core.Uid, group: core.Gid): void | core.Sy
 pub @func fchownat(dirfd: core.Fd, path: string, owner: core.Uid, group: core.Gid, flags: i32): void | core.SyscallError {
     $buf = core.path_buffer(path)?;
     defer c.free(buf);
-    @if (c.fchownat(@as(i32, dirfd), buf, @as(u32, owner), @as(u32, group), flags) != 0) {
+    @if (c.fchownat(@as(i32, dirfd), buf, @as(u32, owner), group, flags) != 0) {
         return core.last_error();
     }
 }
@@ -305,7 +305,7 @@ pub @func readlink(path: string): string | core.SyscallError {
     @if (n < 0) {
         return core.last_error();
     }
-    return @as(string, buf[0..@as(usize, n)]);
+    return @as(string, buf[0..@as(i64, n)]);
 }
 
 # Read the target of a symbolic link relative to directory descriptor `dirfd`.
@@ -316,5 +316,5 @@ pub @func readlinkat(dirfd: core.Fd, path: string): string | core.SyscallError {
     @if (n < 0) {
         return core.last_error();
     }
-    return @as(string, buf[0..@as(usize, n)]);
+    return @as(string, buf[0..@as(i64, n)]);
 }

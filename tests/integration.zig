@@ -467,3 +467,32 @@ test "untyped numeric overflow and float-to-int errors" {
     try std.testing.expect(std.mem.indexOf(u8, res.stderr, "overflows target type 'u8'") != null);
     try std.testing.expect(std.mem.indexOf(u8, res.stderr, "cannot implicitly convert untyped float to integer type 'i32'") != null);
 }
+
+test "lossless widening is silent and redundant @as warns" {
+    const allocator = std.testing.allocator;
+    const clean_src =
+        \\pub @func main() {
+        \\    $a: i32 = 10;
+        \\    $b: i64 = a;
+        \\    print(a < b);
+        \\}
+    ;
+    const clean_res = try runLlts(allocator, clean_src);
+    defer allocator.free(clean_res.stdout);
+    defer allocator.free(clean_res.stderr);
+    try std.testing.expectEqual(@as(u8, 0), clean_res.code);
+    try std.testing.expectEqual(@as(usize, 0), clean_res.stderr.len);
+
+    const redundant_src =
+        \\pub @func main() {
+        \\    $x: i64 = 10;
+        \\    $y: i64 = @as(i64, x);
+        \\    print(y);
+        \\}
+    ;
+    const redundant_res = try runLlts(allocator, redundant_src);
+    defer allocator.free(redundant_res.stdout);
+    defer allocator.free(redundant_res.stderr);
+    try std.testing.expectEqual(@as(u8, 0), redundant_res.code);
+    try std.testing.expect(std.mem.indexOf(u8, redundant_res.stderr, "redundant @as") != null);
+}

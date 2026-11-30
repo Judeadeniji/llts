@@ -1,0 +1,9 @@
+# A nominal `@type` alias of a scalar is accepted in an extern signature.
+@type MyGid = u32;
+
+pub @extern "c" @func getgroups(size: i32, list: ?*MyGid): i32;
+
+pub @func main() {
+    $n = getgroups(0, null);
+    print(n >= 0);
+}

@@ -101,3 +101,62 @@ pub @func tcsendbreak(fd: core.Fd, duration: i32): void | core.SyscallError {
         return core.last_error();
     }
 }
+
+# Return `settings` switched to raw mode (no echo, no canonical processing).
+pub @func make_raw(settings: Termios): Termios {
+    $copy: Termios = settings;
+    c.cfmakeraw(&copy);
+    return copy;
+}
+
+# Input baud rate encoded in `settings`.
+pub @func input_speed(settings: Termios): u32 {
+    $copy: Termios = settings;
+    return c.cfgetispeed(&copy);
+}
+
+# Output baud rate encoded in `settings`.
+pub @func output_speed(settings: Termios): u32 {
+    $copy: Termios = settings;
+    return c.cfgetospeed(&copy);
+}
+
+# A copy of `settings` with the input baud rate set to `speed`.
+pub @func set_input_speed(settings: Termios, speed: u32): Termios | core.SyscallError {
+    $copy: Termios = settings;
+    @if (c.cfsetispeed(&copy, speed) != 0) {
+        return core.last_error();
+    }
+    return copy;
+}
+
+# A copy of `settings` with the output baud rate set to `speed`.
+pub @func set_output_speed(settings: Termios, speed: u32): Termios | core.SyscallError {
+    $copy: Termios = settings;
+    @if (c.cfsetospeed(&copy, speed) != 0) {
+        return core.last_error();
+    }
+    return copy;
+}
+
+# A copy of `settings` with both baud rates set to `speed`.
+pub @func set_speed(settings: Termios, speed: u32): Termios | core.SyscallError {
+    $copy: Termios = settings;
+    @if (c.cfsetspeed(&copy, speed) != 0) {
+        return core.last_error();
+    }
+    return copy;
+}
+
+# Write the terminal path for `fd` into caller storage and return it as a view.
+# The view borrows `storage`; keep it alive while the path is used.
+pub @func terminal_name_r(fd: core.Fd, storage: *c.CBuffer): string | core.SyscallError {
+    @if (c.ttyname_r(@as(i32, fd), &storage.bytes[0], c.PATH_CAPACITY) != 0) {
+        return core.last_error();
+    }
+    $n: i64 = 0;
+    @for (storage.bytes[n] != 0) {
+        n += 1;
+    }
+    return @as(string, storage.bytes[0..n]);
+}

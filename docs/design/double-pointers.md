@@ -419,13 +419,13 @@ mechanical once the address-of rule and the two backends agree.
 ## 11. Open questions
 
 - **Extern retention attribute.** Without one, every out-param call creates an
-  immortal cell. Is a `@noretain` marker on extern declarations acceptable, or
-  should the library accept the cost?
-- **Deref assignment.** If `getaddrinfo`'s callers want to write through a
-  `*?*T` (rather than just read the local they passed), an explicit
-  `@store(ptr, value)` is the smallest addition. Defer until a caller needs it.
+  immortal cell. Wrappers currently pass a caller-owned `&place`, so no cell
+  outlives the call in `std/syscall`; the question only matters once a library
+  allocates a cell internally. No `@noretain` marker yet.
+- **Deref assignment.** Implemented: `*p = v` and `**pp = v` are assignment
+  targets in the native emitter, so callers can write through `*?*T` without an
+  explicit `@store`. `@store` is not needed.
 - **`*?*T` vs `**T` coercion.** Should a `**T` be assignable where `*?*T` is
   expected (covariance in the pointee's optionality)? Currently no; wrappers
   choose one spelling. Keeping it strict avoids a coercion rule with no
   near-term user.
-                                                                                                

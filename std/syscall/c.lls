@@ -408,7 +408,7 @@ pub @extern "c" @func sched_yield(): i32;
 
 # glibc sigset_t: 1024 signal bits stored as 16 unsigned longs (128 bytes).
 pub @extern "c" @struct SigSet {
-    bits: [16]u64;
+    pub bits: [16]u64;
 }
 
 # Linux x86-64 siginfo_t is 128 bytes. The leading fields are stable; the rest
@@ -504,8 +504,8 @@ pub @extern "c" @func execve(path: *CBuffer, argv: *?c_str, envp: *?c_str): i32;
 pub @extern "c" @func execvpe(file: *CBuffer, argv: *?c_str, envp: *?c_str): i32;
 pub @extern "c" @func fexecve(fd: i32, argv: *?c_str, envp: *?c_str): i32;
 pub @extern "c" @func execveat(dirfd: i32, path: *CBuffer, argv: *?c_str, envp: *?c_str, flags: i32): i32;
-pub @extern "c" @func posix_spawn(pid: *IntCell, path: *CBuffer, file_actions: ?*u8, attrp: ?*u8, argv: *?c_str, envp: ?*?c_str): i32;
-pub @extern "c" @func posix_spawnp(pid: *IntCell, file: *CBuffer, file_actions: ?*u8, attrp: ?*u8, argv: *?c_str, envp: ?*?c_str): i32;
+pub @extern "c" @func posix_spawn(pid: *IntCell, path: *CBuffer, file_actions: ?*SpawnFileActions, attrp: ?*SpawnAttr, argv: *?c_str, envp: ?*?c_str): i32;
+pub @extern "c" @func posix_spawnp(pid: *IntCell, file: *CBuffer, file_actions: ?*SpawnFileActions, attrp: ?*SpawnAttr, argv: *?c_str, envp: ?*?c_str): i32;
 
 # Process fork & wait
 pub @extern "c" @func fork(): i32;
@@ -622,7 +622,7 @@ pub @extern "c" @func mkfifoat(dirfd: i32, path: *CBuffer, mode: u32): i32;
 
 # Polling and I/O event multiplexing
 pub @extern "c" @func poll(fds: *Pollfd, nfds: u64, timeout: i32): i32;
-pub @extern "c" @func ppoll(fds: *Pollfd, nfds: u64, tmo_p: ?*Timespec, sigmask: ?*u64): i32;
+pub @extern "c" @func ppoll(fds: *Pollfd, nfds: u64, tmo_p: ?*Timespec, sigmask: ?*SigSet): i32;
 
 # Terminal attributes configuration
 pub @extern "c" @func tcgetattr(fd: i32, termios_p: *Termios): i32;
@@ -757,3 +757,99 @@ pub @extern "c" @func __errno_location(): *ErrnoCell;
 # Raw Linux entry-point escape hatch. libc forwards the requested number and
 # arguments directly to the kernel.
 pub @extern "c" @func syscall(number: i64, ...): i64;
+
+# `fd_set` bitmask for select()/pselect(): 1024 descriptor bits in 128 bytes.
+pub @struct FdSet {
+    pub bits: [16]u64;
+}
+
+pub @extern "c" @func select(nfds: i32, readfds: ?*FdSet, writefds: ?*FdSet, exceptfds: ?*FdSet, timeout: ?*Timeval): i32;
+pub @extern "c" @func pselect(nfds: i32, readfds: ?*FdSet, writefds: ?*FdSet, exceptfds: ?*FdSet, timeout: ?*Timespec, sigmask: ?*SigSet): i32;
+
+# epoll_pwait()/epoll_pwait2(): wait while temporarily replacing the signal mask.
+pub @extern "c" @func epoll_pwait(epfd: i32, events: *CEpollEvent, maxevents: i32, timeout: i32, sigmask: ?*SigSet, sigsetsize: usize): i32;
+pub @extern "c" @func epoll_pwait2(epfd: i32, events: *CEpollEvent, maxevents: i32, timeout: ?*Timespec, sigmask: ?*SigSet, sigsetsize: usize): i32;
+
+# Timer notification descriptors (`timerfd_*`).
+pub @extern "c" @func timerfd_create(clockid: i32, flags: i32): i32;
+pub @extern "c" @func timerfd_settime(fd: i32, flags: i32, new_value: *Itimerspec, old_value: ?*Itimerspec): i32;
+pub @extern "c" @func timerfd_gettime(fd: i32, current: *Itimerspec): i32;
+
+# Signal notification descriptors (`signalfd`). `mask` is a `SigSet`.
+pub @extern "c" @func signalfd(fd: i32, mask: ?*SigSet, flags: i32): i32;
+
+# Scheduler policy parameters and affinity masks.
+pub @extern "c" @struct SchedParam {
+    priority: i32;
+}
+
+pub @extern "c" @func sched_getparam(pid: i32, param: *SchedParam): i32;
+pub @extern "c" @func sched_setparam(pid: i32, param: *SchedParam): i32;
+pub @extern "c" @func sched_getscheduler(pid: i32): i32;
+pub @extern "c" @func sched_setscheduler(pid: i32, policy: i32, param: *SchedParam): i32;
+pub @extern "c" @func sched_getaffinity(pid: i32, cpusetsize: usize, mask: *u64): i32;
+pub @extern "c" @func sched_setaffinity(pid: i32, cpusetsize: usize, mask: *u64): i32;
+pub @extern "c" @func sched_rr_get_interval(pid: i32, interval: *Timespec): i32;
+
+# Terminal line discipline helpers.
+pub @extern "c" @func cfmakeraw(termios_p: *Termios): void;
+pub @extern "c" @func cfgetispeed(termios_p: *Termios): u32;
+pub @extern "c" @func cfsetispeed(termios_p: *Termios, speed: u32): i32;
+pub @extern "c" @func cfgetospeed(termios_p: *Termios): u32;
+pub @extern "c" @func cfsetospeed(termios_p: *Termios, speed: u32): i32;
+pub @extern "c" @func cfsetspeed(termios_p: *Termios, speed: u32): i32;
+
+# Terminal name lookup into caller storage.
+pub @extern "c" @func ttyname_r(fd: i32, buf: *u8, buflen: usize): i32;
+
+# Temporary-file creation with caller-chosen open flags.
+pub @extern "c" @func mkostemp(template: *u8, flags: i32): i32;
+
+# Child-side setup for posix_spawn: descriptor actions and spawn attributes.
+# These are opaque to callers; only the library functions touch them.
+pub @struct SpawnFileActions {
+    bytes: [80]u8;
+}
+pub @struct SpawnAttr {
+    bytes: [336]u8;
+}
+
+pub @extern "c" @func posix_spawn_file_actions_init(actions: *SpawnFileActions): i32;
+pub @extern "c" @func posix_spawn_file_actions_destroy(actions: *SpawnFileActions): i32;
+pub @extern "c" @func posix_spawn_file_actions_addopen(actions: *SpawnFileActions, fd: i32, path: *CBuffer, flags: i32, mode: u32): i32;
+pub @extern "c" @func posix_spawn_file_actions_addclose(actions: *SpawnFileActions, fd: i32): i32;
+pub @extern "c" @func posix_spawn_file_actions_adddup2(actions: *SpawnFileActions, fd: i32, new_fd: i32): i32;
+pub @extern "c" @func posix_spawn_file_actions_addchdir_np(actions: *SpawnFileActions, path: *CBuffer): i32;
+pub @extern "c" @func posix_spawn_file_actions_addfchdir_np(actions: *SpawnFileActions, fd: i32): i32;
+
+pub @extern "c" @func posix_spawnattr_init(attr: *SpawnAttr): i32;
+pub @extern "c" @func posix_spawnattr_destroy(attr: *SpawnAttr): i32;
+pub @extern "c" @func posix_spawnattr_getflags(attr: *SpawnAttr, flags: *i16): i32;
+pub @extern "c" @func posix_spawnattr_setflags(attr: *SpawnAttr, flags: i16): i32;
+pub @extern "c" @func posix_spawnattr_getpgroup(attr: *SpawnAttr, pgroup: *i32): i32;
+pub @extern "c" @func posix_spawnattr_setpgroup(attr: *SpawnAttr, pgroup: i32): i32;
+pub @extern "c" @func posix_spawnattr_getsigmask(attr: *SpawnAttr, mask: *SigSet): i32;
+pub @extern "c" @func posix_spawnattr_setsigmask(attr: *SpawnAttr, mask: *SigSet): i32;
+pub @extern "c" @func posix_spawnattr_getsigdefault(attr: *SpawnAttr, mask: *SigSet): i32;
+pub @extern "c" @func posix_spawnattr_setsigdefault(attr: *SpawnAttr, mask: *SigSet): i32;
+pub @extern "c" @func posix_spawnattr_getschedparam(attr: *SpawnAttr, param: *SchedParam): i32;
+pub @extern "c" @func posix_spawnattr_setschedparam(attr: *SpawnAttr, param: *SchedParam): i32;
+pub @extern "c" @func posix_spawnattr_getschedpolicy(attr: *SpawnAttr, policy: *i32): i32;
+pub @extern "c" @func posix_spawnattr_setschedpolicy(attr: *SpawnAttr, policy: i32): i32;
+
+# Passwd/group database iteration, filling caller storage.
+pub @extern "c" @func setpwent(): void;
+pub @extern "c" @func endpwent(): void;
+pub @extern "c" @func getpwent_r(pwd: *CPasswd, buf: *CBuffer, buflen: usize, result: *?*CPasswd): i32;
+pub @extern "c" @func setgrent(): void;
+pub @extern "c" @func endgrent(): void;
+pub @extern "c" @func getgrent_r(grp: *CGroup, buf: *CBuffer, buflen: usize, result: *?*CGroup): i32;
+
+# Interval timers (`getitimer`/`setitimer`).
+pub @extern "c" @struct Itimerval {
+    interval: Timeval;
+    value: Timeval;
+}
+pub @extern "c" @func getitimer(which: i32, current: *Itimerval): i32;
+pub @extern "c" @func setitimer(which: i32, new_value: *Itimerval, old_value: ?*Itimerval): i32;
+pub @extern "c" @func epoll_create(size: i32): i32;

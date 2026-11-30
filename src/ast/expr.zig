@@ -106,6 +106,8 @@ pub const Index = struct {
 
 pub const ArrayLiteral = struct {
     elements: []*Node,
+    /// Explicit element type for a typed literal (`[4]u8{1, 2, 3, 4}`).
+    type_annotation: ?*Node = null,
     loc: Location,
 };
 

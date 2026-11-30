@@ -14,6 +14,12 @@ const ValType = root_mod.ValType;
 const MemberTarget = root_mod.MemberTarget;
 
 pub fn emitBinary(self: *Emitter, node: *ast_mod.Node, b: *const ast_mod.Binary) ![]const u8 {
+    return emitBinaryTyped(self, node, b, null);
+}
+
+/// Emit a binary expression whose result type is already known (compound
+/// assignments synthesize a binary node that the typechecker never saw).
+fn emitBinaryTyped(self: *Emitter, node: *ast_mod.Node, b: *const ast_mod.Binary, result_type: ?ValType) ![]const u8 {
     const a = self.arena.allocator();
     const op = b.operator;
     if (std.mem.eql(u8, op, "|>")) return emitPipe(self, b);
@@ -51,13 +57,13 @@ pub fn emitBinary(self: *Emitter, node: *ast_mod.Node, b: *const ast_mod.Binary)
                 op, lt.display, rt.display,
             });
         }
-        const vt = try self.valueType(node);
+        const vt = result_type orelse try self.valueType(node);
         if (vt.kind != .int and vt.kind != .bool) {
             return self.failAt(node, "native backend: '{s}' requires an integer result, got '{s}'", .{ op, vt.display });
         }
         return emitIntBinary(self, node, b, vt);
     }
-    if (lt.kind == .int and rt.kind == .int) return emitIntBinary(self, node, b, lt);
+    if (lt.kind == .int and rt.kind == .int) return emitIntBinary(self, node, b, result_type orelse try self.valueType(node));
     if (lt.kind == .float or rt.kind == .float) return emitFloatBinary(self, node, b, lt, rt);
     return self.failAt(node, "native backend does not support '{s}' on '{s}' and '{s}'", .{
         op, lt.display, rt.display,
@@ -1253,6 +1259,9 @@ pub fn emitI64Operand(self: *Emitter, node: *ast_mod.Node) ![]const u8 {
     }
     if (t.kind != .int) return self.failAt(node, "expected an integer operand, got '{s}'", .{t.display});
     const code = try emitExpr(self, node);
+    // A literal is emitted as a Zig comptime_int, which cannot be bitCast; its
+    // recorded width only reflects the untyped numeric's default.
+    if (isIntLiteralExpr(node)) return code;
     if (t.isU64()) return std.fmt.allocPrint(a, "@as(i64, @bitCast({s}))", .{code});
     return code;
 }
@@ -1317,7 +1326,7 @@ pub fn emitCompoundValue(
         .right = right,
         .loc = node.loc(),
     } };
-    return emitBinary(self, synthetic, &synthetic.binary);
+    return emitBinaryTyped(self, synthetic, &synthetic.binary, vt);
 }
 
 pub fn compoundBitwiseOp(op: []const u8) ?[]const u8 {
@@ -2167,19 +2176,23 @@ pub fn emitIndex(self: *Emitter, node: *ast_mod.Node, ix: *const ast_mod.Index) 
     const id = self.counter;
     const obj_name = try std.fmt.allocPrint(a, "lls_idx_obj_{d}", .{id});
     const idx_name = try std.fmt.allocPrint(a, "lls_idx_{d}", .{id});
+    // Index reads nest (`a[0][1]`), and Zig rejects a reused label in the
+    // enclosing block, so each one gets its own.
+    const label = try std.fmt.allocPrint(a, "lls_idx_blk_{d}", .{id});
     const fmt = try std.fmt.allocPrint(a, "{s} index out of bounds: {{d}} (len {{d}}); use len({s})", .{ word, use });
     return std.fmt.allocPrint(a,
-        \\blk: {{
+        \\{s}: {{
         \\    const {s}: {s} = {s};
         \\    const {s}: i64 = {s};
         \\    if ({s} < 0 or {s} >= @as(i64, @intCast({s}.len))) return rt.io.fail({s}, .{{ {s}, @as(i64, @intCast({s}.len)) }});
-        \\    break :blk {s}[@intCast({s})];
+        \\    break :{s} {s}[@intCast({s})];
         \\}}
     , .{
+        label,
         obj_name, obj_t.zig,  object_expr,
         idx_name, index_code, idx_name,
         idx_name, obj_name,   try self.zigString(fmt),
-        idx_name, obj_name,   obj_name,
+        idx_name, obj_name,   label, obj_name,
         idx_name,
     });
 }

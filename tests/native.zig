@@ -608,9 +608,9 @@ test "emitter: extern declarations and direct C calls" {
         \\@extern "c" @func printf(fmt: c_str, ...): i32;
         \\@extern "c" @func getenv(name: c_str): ?c_str;
         \\pub @func main() {
-        \\    $r: i32 = puts("hello");
-        \\    $v: i32 = printf("%d\n", 42);
-        \\    $e: ?c_str = getenv("PATH");
+        \\    _ = puts("hello");
+        \\    _ = printf("%d\n", 42);
+        \\    _ = getenv("PATH");
         \\}
     ;
     try expectNativeEmitContains(allocator, src, "extern fn puts(s: [*:0]const u8) i32;");
@@ -776,6 +776,18 @@ test "native execution: never-returning exit sets the process status" {
 
 test "native execution: syscall out-parameters through &place (**T)" {
     try expectNativeFileStdout(std.testing.allocator, "tests/fixtures/syscall_out_params_main.lls", "1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n");
+}
+
+test "native execution: inline [N]T{...} array literals" {
+    try expectNativeFileStdout(std.testing.allocator, "tests/fixtures/typed_array_literal_main.lls", "7\n0\n3\n9\n2\n2\n");
+}
+
+test "native execution: module-qualified constants in comparisons" {
+    try expectNativeFileStdout(std.testing.allocator, "tests/fixtures/const_compare_main.lls", "1\n1\n1\n");
+}
+
+test "native execution: nominal scalar aliases in extern signatures" {
+    try expectNativeFileStdout(std.testing.allocator, "tests/fixtures/extern_nominal_scalar_main.lls", "1\n");
 }
 
 test "native execution: imported extern signatures naming module-local types" {
@@ -1250,6 +1262,24 @@ test "native execution: explicit * deref and & address-of" {
         \\}
     ;
     try expectNativeStdout(allocator, src, "10 10\n15 15\n20 20\n99\n");
+}
+
+test "native execution: lossless widening without @as" {
+    const allocator = std.testing.allocator;
+    const src =
+        \\@type Pid = i32;
+        \\pub @func main() {
+        \\    $a: i32 = 10;
+        \\    $b: i64 = 25;
+        \\    $sum: i64 = a + b;
+        \\    $d: u8 = 3;
+        \\    $e: u32 = 4;
+        \\    $mask: u32 = d | e;
+        \\    $pid: Pid = 42;
+        \\    print(sum, mask, a < b, pid > 0);
+        \\}
+    ;
+    try expectNativeStdout(allocator, src, "35 7 1 1\n");
 }
 
 test "native emit: struct field default used when omitted" {

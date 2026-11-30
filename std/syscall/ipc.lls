@@ -13,5 +13,5 @@ pub @func ftok(path: string, proj_id: i32): IpcKey | core.SyscallError {
     @if (raw == -1) {
         return core.last_error();
     }
-    return @as(IpcKey, raw);
+    return raw;
 }

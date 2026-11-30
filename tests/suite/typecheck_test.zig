@@ -1,4 +1,5 @@
 const std = @import("std");
+const llts = @import("llts");
 const helpers = @import("helpers.zig");
 
 test "typecheck: basic type annotations and inference" {
@@ -900,4 +901,23 @@ test "typecheck: @as and cast sugar reject pointer deref and address casts" {
         \\}
     ;
     try helpers.expectCompileFail(allocator, addr_as);
+}
+
+test "typecheck: lossless widening emits no warnings and needs no @as" {
+    const allocator = std.testing.allocator;
+    const src =
+        \\@type Pid = i32;
+        \\pub @func main() {
+        \\    $a: i32 = 10;
+        \\    $b: i64 = a;
+        \\    $c: i64 = a + b;
+        \\    $d: u8 = 3;
+        \\    $e: u32 = 4;
+        \\    $f: u32 = d | e;
+        \\    $pid: Pid = 42;
+        \\    print(a < b, c, f, pid > 0);
+        \\}
+    ;
+    var analyzed = try helpers.analyzeSource(allocator, src, null, true);
+    defer analyzed.deinit();
 }

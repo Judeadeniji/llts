@@ -145,12 +145,12 @@ pub @func prctl(option: i32, arg2: u64, arg3: u64, arg4: u64, arg5: u64): i32 | 
 
 # Fill `buf` with cryptographic or high-quality random bytes from the kernel.
 pub @func getrandom(buf: []u8, flags: u32): isize | core.SyscallError {
-    $count: usize = @as(usize, std.len(buf));
+    $count: usize = std.len(buf);
     $raw = c.getrandom(buf, count, flags);
     @if (raw < 0) {
         return core.last_error();
     }
-    return @as(isize, raw);
+    return raw;
 }
 
 # Return the maximum priority value for scheduling algorithm `policy`.
@@ -288,7 +288,7 @@ pub @func prlimit(pid: core.Pid, resource: i32, new_limit: ?*Rlimit): Rlimit | c
 }
 
 @func c_slice_to_string(buf: []u8): string {
-    $len: usize = 0;
+    $len: i64 = 0;
     @for (buf) |b| {
         @if (b == 0) { break; }
         len += 1;
@@ -378,4 +378,90 @@ pub @func getrusage(who: i32): RUsage | core.SyscallError {
         return core.last_error();
     }
     return usage;
+}
+
+# Deadline policy for `set_scheduler` (idle/FIFO/RR/BATCH are declared above).
+pub @const $SCHED_DEADLINE: i32 = 6;
+
+# Scheduling parameters of a thread (`struct sched_param`).
+pub @alias SchedParam = c.SchedParam;
+pub @alias Timespec = c.Timespec;
+
+# The scheduling policy of `pid` (`0` means the calling process).
+pub @func scheduler(pid: core.Pid): i32 | core.SyscallError {
+    $raw = c.sched_getscheduler(@as(i32, pid));
+    @if (raw < 0) {
+        return core.last_error();
+    }
+    return raw;
+}
+
+# The scheduling parameters of `pid`.
+pub @func scheduler_param(pid: core.Pid): SchedParam | core.SyscallError {
+    $param = @zeroed(SchedParam);
+    @if (c.sched_getparam(@as(i32, pid), &param) != 0) {
+        return core.last_error();
+    }
+    return param;
+}
+
+# Set the scheduling parameters of `pid`.
+pub @func set_scheduler_param(pid: core.Pid, param: SchedParam): void | core.SyscallError {
+    $copy: SchedParam = param;
+    @if (c.sched_setparam(@as(i32, pid), &copy) != 0) {
+        return core.last_error();
+    }
+}
+
+# Set the scheduling policy and parameters of `pid`.
+pub @func set_scheduler(pid: core.Pid, policy: i32, param: SchedParam): void | core.SyscallError {
+    $copy: SchedParam = param;
+    @if (c.sched_setscheduler(@as(i32, pid), policy, &copy) != 0) {
+        return core.last_error();
+    }
+}
+
+# The round-robin time quantum of `pid`.
+pub @func rr_interval(pid: core.Pid): Timespec | core.SyscallError {
+    $interval = @zeroed(Timespec);
+    @if (c.sched_rr_get_interval(@as(i32, pid), &interval) != 0) {
+        return core.last_error();
+    }
+    return interval;
+}
+
+# Fill `mask` with the CPU affinity bits of `pid` and return how many CPUs are
+# set. Bits are little-endian machine words.
+pub @func cpu_affinity(pid: core.Pid, mask: []u64): i32 | core.SyscallError {
+    @if (mask.len == 0) {
+        return core.SyscallError.InvalidArgument;
+    }
+    $size: usize = @as(usize, mask.len * 8);
+    $raw = c.sched_getaffinity(@as(i32, pid), size, &mask[0]);
+    @if (raw < 0) {
+        return core.last_error();
+    }
+    $total: i32 = 0;
+    $i: usize = 0;
+    $i: i64 = 0;
+    @for (i < mask.len) {
+        $w: u64 = mask[i];
+        @for (w != 0) {
+            total += @as(i32, w & 1);
+            w = w >> 1;
+        }
+        i += 1;
+    }
+    return total;
+}
+
+# Set the CPU affinity of `pid` from `mask`.
+pub @func set_cpu_affinity(pid: core.Pid, mask: []u64): void | core.SyscallError {
+    @if (mask.len == 0) {
+        return core.SyscallError.InvalidArgument;
+    }
+    $size: usize = @as(usize, mask.len * 8);
+    @if (c.sched_setaffinity(@as(i32, pid), size, &mask[0]) != 0) {
+        return core.last_error();
+    }
 }

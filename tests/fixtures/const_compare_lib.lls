@@ -1,0 +1,2 @@
+# Module constant used from another module in a comparison.
+pub @const $ANSWER: i32 = 42;

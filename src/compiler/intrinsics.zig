@@ -870,6 +870,18 @@ fn isBareTypeNode(state: *CompilerState, env: *typecheck_root.Env, node: *ast.No
                 }
             }
             if (isEnumOrErrorMember(state, node)) return false;
+            // A module member that names a value (`mod.CONST`, `mod.value`) is
+            // never a type; probing it as one would report an error that the
+            // caller then swallows.
+            if (path.tryResolveStaticPath(state, node) catch null) |qualified| {
+                if (state.global_consts.contains(qualified) or
+                    state.global_vars.contains(qualified) or
+                    state.functions.contains(qualified) or
+                    state.native_globals.contains(qualified))
+                {
+                    return false;
+                }
+            }
             var arena = std.heap.ArenaAllocator.init(state.allocator);
             defer arena.deinit();
             const ta = ir.TypeAlloc{ .allocator = arena.allocator() };
@@ -1061,12 +1073,26 @@ fn isTypeName(state: *CompilerState, name: []const u8) bool {
     return false;
 }
 
+fn isSameExactType(a: ir.Type, b: ir.Type) bool {
+    if (a == .defined or b == .defined) {
+        if (a != .defined or b != .defined) return false;
+        return std.mem.eql(u8, a.defined.name, b.defined.name);
+    }
+    return ir.typeEquals(a, b);
+}
+
 /// Typecheck `T(x)` / `@as(T, x)` — returns the target type.
 pub fn typecheckCast(state: *CompilerState, env: *typecheck_root.Env, ta: ir.TypeAlloc, type_node: *ast.Node, value: *ast.Node) !ir.Type {
     try resolveTypeExprs(state, env, ta, type_node);
     const target = try from_ast.typeFromAst(type_node, state, ta);
     const src = try typecheck_root.inferExpr(state, env, ta, value);
     try checkAsCast(state, src, target, value);
+    // An untyped numeric is display-equal to its default (`@as(i64, 1)` reports
+    // i64) but the cast still pins the value's type, so it is not redundant.
+    if (!ir.involvesUnknown(src) and !ir.involvesUnknown(target) and !ir.isUntypedNumeric(src) and isSameExactType(src, target)) {
+        const dt = try typecheck_root.ownDisplay(state, target);
+        compile_errors.compileWarnFmt(state, "redundant @as: expression already has type '{s}'", .{dt});
+    }
     return target;
 }
 

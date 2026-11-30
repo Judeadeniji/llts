@@ -1,0 +1,9 @@
+# Module-qualified constants are values, not types, in comparisons.
+@const $lib = @import("./const_compare_lib.lls");
+
+pub @func main() {
+    $answer = lib.ANSWER;
+    print(answer == 42);
+    print(lib.ANSWER == 42);
+    print(lib.ANSWER != 0);
+}

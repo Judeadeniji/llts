@@ -298,7 +298,7 @@ pub @func dirent_name(entry: *Dirent): string {
 # Read raw directory entries through `getdirentries` (the glibc wrapper over
 # `getdents64`) into `buffer`. Returns the number of bytes written.
 pub @func getdirentries(fd: core.Fd, buffer: []u8): usize | core.SyscallError {
-    $len: usize = @as(usize, std.len(buffer));
+    $len: usize = std.len(buffer);
     @if (len == 0) {
         return core.SyscallError.InvalidArgument;
     }

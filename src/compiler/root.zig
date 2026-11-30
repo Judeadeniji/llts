@@ -85,12 +85,14 @@ pub fn analyze(
     try registerStructNames(&state, doc);
     try registerFunctions(&state, doc);
     try registerModuleDecls(&state, doc);
-    try registerExterns(&state, doc);
 
     for (doc.statements) |s| {
         if (s.* == .struct_decl and s.struct_decl.params.len > 0) continue; // instantiated on use
         if (s.* == .struct_decl or s.* == .enum_decl or s.* == .error_decl or s.* == .type_decl) try stmt.compileStatement(&state, s);
     }
+    // Extern signatures can name `@type` aliases (`*Gid`), so their RHS must be
+    // resolved before the signatures are validated.
+    try registerExterns(&state, doc);
     try local_types.hoist(&state, doc.statements);
 
     try typecheck.typecheck(&state, doc);
@@ -129,11 +131,11 @@ pub fn prepareForTypecheck(state: *state_mod.CompilerState, doc: *ast.Document) 
     try registerStructNames(state, doc);
     try registerFunctions(state, doc);
     try registerModuleDecls(state, doc);
-    try registerExterns(state, doc);
 
     for (doc.statements) |s| {
         if (s.* == .struct_decl or s.* == .enum_decl or s.* == .error_decl or s.* == .type_decl) try stmt.compileStatement(state, s);
     }
+    try registerExterns(state, doc);
     try local_types.hoist(state, doc.statements);
 }
 

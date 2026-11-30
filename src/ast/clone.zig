@@ -64,6 +64,7 @@ pub fn cloneNode(a: std.mem.Allocator, n: *const Node) Error!*Node {
         .array_literal => |al| blk: {
             var c = al;
             c.elements = try cloneSlice(a, al.elements);
+            c.type_annotation = try cloneOpt(a, al.type_annotation);
             break :blk .{ .array_literal = c };
         },
         .function_decl => |f| blk: {
