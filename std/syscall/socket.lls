@@ -402,3 +402,128 @@ pub @func is_fd_type(fd: core.Fd, fdtype: i32): bool | core.SyscallError {
     }
     return raw == 1;
 }
+
+# ── Name resolution ───────────────────────────────────────────────────────
+
+# One resolver result entry (`struct addrinfo`).
+pub @alias Addrinfo = c.Addrinfo;
+
+# Resolver flags for `resolve` and `address_hints`.
+pub @const $AI_PASSIVE: i32 = 1;
+pub @const $AI_CANONNAME: i32 = 2;
+pub @const $AI_NUMERICHOST: i32 = 4;
+pub @const $AI_ADDRCONFIG: i32 = 32;
+pub @const $AI_NUMERICSERV: i32 = 1024;
+
+# Hints for `resolve`; every field except the four given stays zero.
+pub @func address_hints(family: i32, socket_type: i32, protocol: i32, flags: i32): Addrinfo {
+    $hints = @zeroed(Addrinfo);
+    hints.ai_flags = flags;
+    hints.ai_family = family;
+    hints.ai_socktype = socket_type;
+    hints.ai_protocol = protocol;
+    return hints;
+}
+
+# Resolve `host` and/or `service` into a linked list of addresses. Pass `null`
+# in `hints` for the defaults, and `null` in either name to leave it out.
+# Release the result with `free_addresses`.
+pub @func resolve(host: ?string, service: ?string, hints: ?*Addrinfo): *Addrinfo | core.SyscallError {
+    # `to_c_str` copies into the helper's own frame, so nested conversions
+    # alias; one scratch buffer here keeps both names valid for the call.
+    $raw = c.malloc(c.PATH_CAPACITY * 2);
+    @if (raw == null) {
+        return core.SyscallError.OutOfMemory;
+    }
+    $buf = raw.?;
+    $cap: i64 = 4096;
+    $both: []u8 = @sliceOf(&buf.bytes[0], 2 * cap);
+    $node_ptr: ?*u8 = null;
+    @if (host != null) {
+        $n: i64 = @as(i64, std.len(host));
+        @for (0..n) |i| {
+            both[i] = host[i];
+        }
+        both[n] = 0;
+        node_ptr = &both[0];
+    }
+    $serv_ptr: ?*u8 = null;
+    @if (service != null) {
+        $m: i64 = @as(i64, std.len(service));
+        @for (0..m) |i| {
+            both[cap + i] = service[i];
+        }
+        both[cap + m] = 0;
+        serv_ptr = &both[cap];
+    }
+    $list = c.AddrinfoList { head: null };
+    $rc = c.getaddrinfo(node_ptr, serv_ptr, hints, &list);
+    core.release_buffer(buf);
+    @if (rc != 0) {
+        return resolve_error(rc);
+    }
+    @if (list.head == null) {
+        return core.SyscallError.Unknown;
+    }
+    return list.head.?;
+}
+
+# Release a list returned by `resolve`.
+pub @func free_addresses(list: *Addrinfo): void {
+    c.freeaddrinfo(list);
+}
+
+# The entry after `entry`, or `null` at the end of the list.
+pub @func next_address(entry: *Addrinfo): ?*Addrinfo {
+    return entry.ai_next;
+}
+
+# True when `entry` carries a socket address.
+pub @func has_address(entry: *Addrinfo): bool {
+    return entry.ai_addr != null;
+}
+
+# The `sockaddr` bytes of `entry`, for `bind`/`connect`. Check `has_address`
+# first; every entry the resolver returns has one.
+pub @func address_bytes(entry: *Addrinfo): []u8 {
+    return @sliceOf(entry.ai_addr.?, @as(i64, entry.ai_addrlen));
+}
+
+# The full text for a resolver error code (`gai_strerror`).
+pub @func resolve_message(code: i32): string {
+    return @as(string, c.gai_strerror(code));
+}
+
+# Map a resolver error code (`EAI_*`) onto the closed error set. Code 11 is
+# `EAI_SYSTEM`, whose real cause is `errno`.
+pub @func resolve_error(code: i32): core.SyscallError {
+    return @switch (code) {
+        -1 => { break core.SyscallError.InvalidArgument; },
+        -2 => { break core.SyscallError.FileNotFound; },
+        -3 => { break core.SyscallError.Interrupted; },
+        -4 => { break core.SyscallError.InputOutput; },
+        -6 => { break core.SyscallError.InvalidArgument; },
+        -7 => { break core.SyscallError.InvalidArgument; },
+        -8 => { break core.SyscallError.InvalidArgument; },
+        -10 => { break core.SyscallError.OutOfMemory; },
+        -11 => { break core.last_error(); },
+        -12 => { break core.SyscallError.Overflow; },
+        @else => { break core.SyscallError.Unknown; },
+    };
+}
+
+# Resolve the name of the address in `address` into `host` and the service into
+# `service` (`NI_*` flags; 0 asks for names). Both buffers must be writable and
+# receive NUL-terminated text; read them back with `core.text_in`.
+pub @func name_info(address: []u8, host: []u8, service: []u8, flags: i32): void | core.SyscallError {
+    $rc = c.getnameinfo(&address[0], @as(u32, address.len), &host[0], @as(u32, host.len), &service[0], @as(u32, service.len), flags);
+    @if (rc != 0) {
+        return resolve_error(rc);
+    }
+}
+
+# `NI_*` flags for `name_info`.
+pub @const $NI_NUMERICHOST: i32 = 1;
+pub @const $NI_NUMERICSERV: i32 = 2;
+pub @const $NI_NAMEREQD: i32 = 8;
+pub @const $NI_DGRAM: i32 = 16;

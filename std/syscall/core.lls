@@ -149,6 +149,16 @@ pub @func to_c_str(s: string): c_str {
     return @as(c_str, s);
 }
 
+# Read the NUL-terminated text at the front of `buffer` as a string view that
+# borrows `buffer`.
+pub @func text_in(buffer: []u8): string {
+    $n: i64 = 0;
+    @for (n < buffer.len && buffer[n] != 0) {
+        n += 1;
+    }
+    return @as(string, buffer[0..n]);
+}
+
 # Convert an optional C string to an optional LLTS string view.
 pub @func opt_from_c_str(s: ?c_str): ?string {
     return @as(?string, s);

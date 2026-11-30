@@ -1,0 +1,34 @@
+# getaddrinfo result walking and getnameinfo, both through the slice bridge.
+@const $sys = @import("std/syscall");
+
+pub @func main() {
+    print(@sizeOf(sys.socket.Addrinfo) == 48);
+    $hints = sys.socket.address_hints(sys.socket.AF_INET, sys.socket.SOCK_STREAM, sys.socket.IPPROTO_TCP, 0);
+    $list = sys.socket.resolve("127.0.0.1", "80", &hints)?;
+    print(list.ai_family == sys.socket.AF_INET);
+    print(list.ai_socktype == sys.socket.SOCK_STREAM);
+    print(list.ai_protocol == sys.socket.IPPROTO_TCP);
+
+    $address = sys.socket.address_bytes(list);
+    print(address.len > 0);
+    print(address[0] == 2 && address[4] == 127 && address[7] == 1);
+
+    $host = @zeroed([64]u8);
+    $service = @zeroed([64]u8);
+    sys.socket.name_info(address, host[0..], service[0..], sys.socket.NI_NUMERICHOST | sys.socket.NI_NUMERICSERV)?;
+    print(sys.core.text_in(host[0..]) == "127.0.0.1");
+    print(sys.core.text_in(service[0..]) == "80");
+
+    # Walk the result list through `ai_next`; no pointer arithmetic involved.
+    $count: i64 = 1;
+    $cursor = sys.socket.next_address(list);
+    @for (cursor != null) {
+        count = count + 1;
+        $entry = cursor.?;
+        cursor = sys.socket.next_address(entry);
+    }
+    print(count >= 1);
+
+    sys.socket.free_addresses(list);
+    print("resolver-ok");
+}

@@ -227,6 +227,25 @@ pub @extern "c" @struct Sockaddr {
     sa_data: [14]u8;
 }
 
+# One resolver result (`struct addrinfo`). Results form a linked list through
+# `ai_next`.
+pub @extern "c" @struct Addrinfo {
+    ai_flags: i32;
+    ai_family: i32;
+    ai_socktype: i32;
+    ai_protocol: i32;
+    ai_addrlen: u32;
+    ai_addr: ?*u8;
+    ai_canonname: ?c_str;
+    ai_next: ?*Addrinfo;
+}
+
+# The head slot `getaddrinfo` writes its result list into, wrapped because
+# `?*?*T` has no LLTS spelling.
+pub @extern "c" @struct AddrinfoList {
+    head: ?*Addrinfo;
+}
+
 # A pair of descriptors returned by socketpair().
 pub @extern "c" @struct IntPair {
     first: i32;
@@ -668,6 +687,10 @@ pub @extern "c" @func recvmmsg(sockfd: i32, vec: *Mmghdr, vlen: u32, flags: i32,
 pub @extern "c" @func getsockopt(sockfd: i32, level: i32, name: i32, value: *i32, len: *u32): i32;
 pub @extern "c" @func setsockopt(sockfd: i32, level: i32, name: i32, value: *i32, len: u32): i32;
 pub @extern "c" @func sockatmark(sockfd: i32): i32;
+pub @extern "c" @func getaddrinfo(node: ?*u8, service: ?*u8, hints: ?*Addrinfo, result: *AddrinfoList): i32;
+pub @extern "c" @func freeaddrinfo(result: *Addrinfo): void;
+pub @extern "c" @func gai_strerror(code: i32): c_str;
+pub @extern "c" @func getnameinfo(addr: *u8, addrlen: u32, host: *u8, hostlen: u32, service: *u8, servlen: u32, flags: i32): i32;
 pub @extern "c" @func isfdtype(fd: i32, fdtype: i32): i32;
 
 # System information and resource usage

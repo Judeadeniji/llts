@@ -83,8 +83,8 @@ which entries below are marked `[!]`.
    bytecode backend is no longer maintained, so this work targets the native
    backend only. Shipped wrappers: `exec*`, `posix_spawn*`,
    `posix_memalign` (`aligned_alloc`), `getpwnam_r`/`getpwuid_r`,
-   `getgrnam_r`/`getgrgid_r`, and the `timer_*` family. `getaddrinfo` still
-   needs blocker 6 to walk its result list.
+   `getgrnam_r`/`getgrgid_r`, and the `timer_*` family. `getaddrinfo` walks its
+   result list through `ai_next` (no pointer arithmetic).
 5. **[RESOLVED] Scalar pointers (`*i32`).** Scalar pointers work in extern
    signatures and expressions; the `IntCell`/`IdCell` wrapper structs remain as
    harmless ABI helpers.
@@ -276,9 +276,9 @@ which entries below are marked `[!]`.
 - `[x]` `getsockname`, `getpeername`
 - `[x]` `getsockopt`, `setsockopt`
 - `[x]` `sockatmark`, `isfdtype`
-- `[!]` `getaddrinfo`, `freeaddrinfo`, `getnameinfo`, `gai_strerror`
-  (blockers 4 and 6: resolver results are `addrinfo` lists; not a direct
-  syscall)
+- `[x]` `getaddrinfo`, `freeaddrinfo`, `getnameinfo`, `gai_strerror`
+  (`resolve`, `free_addresses`, `next_address`, `address_bytes`,
+  `address_hints`, `name_info`, `resolve_message`)
 
 Planned typed surface: `RequestedAddressFamily` (`Inet`, `Inet6`, `Unix`),
 `SocketKind` (`Stream`, `Datagram`, `SequentialPacket`), `Address` as a

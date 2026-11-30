@@ -786,6 +786,23 @@ test "native execution: pointer/slice bridge intrinsics" {
     try expectNativeFileStdout(std.testing.allocator, "tests/fixtures/slice_bridge_main.lls", "20\n30\n21\n8\n21\n30\n16\n4\n2\n");
 }
 
+test "native execution: resolver result lists and getnameinfo" {
+    const expected =
+        \\1
+        \\1
+        \\1
+        \\1
+        \\1
+        \\1
+        \\1
+        \\1
+        \\1
+        \\resolver-ok
+        \\
+    ;
+    try expectNativeFileStdout(std.testing.allocator, "tests/fixtures/syscall_resolver_main.lls", expected);
+}
+
 test "native execution: scandir listings and inotify records through slices" {
     const expected =
         \\4
