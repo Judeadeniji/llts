@@ -317,29 +317,36 @@ pub @func version_order(a: *?*Dirent, b: *?*Dirent): i32 {
 # Sort or filter the returned slice yourself. The listing must be released
 # with `release_listing`; no pointer arithmetic is involved — the array is a
 # slice.
-#
-# Note: C comparators (`alphasort`) cannot be passed to `c.scandir` from LLTS
-# yet, since LLTS functions are closures and cannot serve as C callbacks.
 pub @func scandir(path: string): Listing | core.SyscallError {
     $buf = core.path_buffer(path)?;
     defer core.release_buffer(buf);
-    return scandir_at(c.AT_FDCWD, buf);
+    return scandir_at(c.AT_FDCWD, buf, null, null);
+}
+
+# `scandir` keeping only the entries `filter` accepts (null keeps everything)
+# and sorting with `comparator` (null keeps directory order). Both run inside
+# the C call, so `filter` must be a top-level function or a function value
+# that captures nothing: see `c.scandir`'s callback rules.
+pub @func scandir_filtered(path: string, filter: ?@func(*Dirent): i32, comparator: ?@func(*?*Dirent, *?*Dirent): i32): Listing | core.SyscallError {
+    $buf = core.path_buffer(path)?;
+    defer core.release_buffer(buf);
+    return scandir_at(c.AT_FDCWD, buf, filter, comparator);
 }
 
 # `scandir` relative to `dirfd` (`scandirat`).
 pub @func scandirat(dirfd: core.Fd, path: string): Listing | core.SyscallError {
     $buf = core.path_buffer(path)?;
     defer core.release_buffer(buf);
-    return scandir_at(@as(i32, dirfd), buf);
+    return scandir_at(@as(i32, dirfd), buf, null, null);
 }
 
-@func scandir_at(dirfd: i32, buf: *c.CBuffer): Listing | core.SyscallError {
+@func scandir_at(dirfd: i32, buf: *c.CBuffer, filter: ?@func(*Dirent): i32, comparator: ?@func(*?*Dirent, *?*Dirent): i32): Listing | core.SyscallError {
     $list = c.DirentList { entries: null };
     $count: i32 = 0;
     @if (dirfd == c.AT_FDCWD) {
-        count = c.scandir(buf, &list, null, null);
+        count = c.scandir(buf, &list, filter, comparator);
     } @else {
-        count = c.scandirat(dirfd, buf, &list, null, null);
+        count = c.scandirat(dirfd, buf, &list, filter, comparator);
     }
     @if (count < 0) {
         return core.last_error();

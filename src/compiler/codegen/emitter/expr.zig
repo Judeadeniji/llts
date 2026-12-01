@@ -260,8 +260,6 @@ fn emitExternFixedArg(self: *Emitter, node: *ast_mod.Node, arg: *ast_mod.Node, c
 
 fn emitExternFuncPtrArg(self: *Emitter, node: *ast_mod.Node, arg: *ast_mod.Node, ct: state_mod.CType) ![]const u8 {
     const a = self.arena.allocator();
-    _ = ct;
-    _ = node;
     if (isNullLiteral(arg)) return "null";
     if (arg.* == .primary and (arg.primary.kind == .identifier or arg.primary.kind == .register)) {
         const raw_name = arg.primary.name;
@@ -277,7 +275,69 @@ fn emitExternFuncPtrArg(self: *Emitter, node: *ast_mod.Node, arg: *ast_mod.Node,
             return std.fmt.allocPrint(a, "lls_c_thunk_{s}", .{zig_fn});
         }
     }
+    // Anything else is a closure value (a `@func` parameter, or a function
+    // named through a module path). It cannot become a C function pointer by
+    // itself, so route it through a slot + trampoline pair that lives for the
+    // duration of this call.
+    if (try closureCallbackSlot(self, node, arg, ct)) |slot| return slot;
     return emitExpr(self, arg);
+}
+
+/// Emit `lls_cb_tramp_N` for `arg` and return that name, recording the slot
+/// assignment the call site must perform before calling into C.
+fn closureCallbackSlot(self: *Emitter, node: *ast_mod.Node, arg: *ast_mod.Node, ct: state_mod.CType) !?[]const u8 {
+    const a = self.arena.allocator();
+    const func_ir = switch (ct) {
+        .func_ptr => |t| t,
+        .optional_func_ptr => |t| t,
+        else => return null,
+    };
+    if (func_ir != .func) return null;
+    // A binding already knows the Zig type it was emitted with, which may be a
+    // C function pointer even where the recorded LLTS type says `@func`.
+    var at: ValType = undefined;
+    const is_named = arg.* == .primary and
+        (arg.primary.kind == .identifier or arg.primary.kind == .register);
+    const from_binding = if (is_named and arg.* == .primary)
+        if (self.lookupBindingOptional(arg.primary.name)) |b| b.vt else null
+    else
+        null;
+    if (from_binding) |vt| at = vt else at = self.valueType(arg) catch return null;
+    const is_func = at.kind == .func or
+        (at.kind == .optional and at.payload != null and at.payload.?.kind == .func);
+    if (!is_func) return null;
+    // A value that came back from C is already a C function pointer (for
+    // example the previous handler `signal` returns); pass it straight through.
+    if (std.mem.indexOf(u8, at.zig, "rt.Closure") == null) return null;
+
+    var params: std.ArrayList([]const u8) = .empty;
+    for (func_ir.func.params) |p| {
+        const p_vt = (try self.valTypeFromIR(node, p)) orelse return null;
+        try params.append(a, p_vt.zig);
+    }
+    const ret = (try self.valTypeFromIR(node, func_ir.func.ret.*)) orelse return null;
+    const id: usize = self.c_callback_slots.items.len;
+    try self.c_callback_slots.append(a, .{
+        .slot = try std.fmt.allocPrint(a, "lls_cb_slot_{d}", .{id}),
+        .tramp = try std.fmt.allocPrint(a, "lls_cb_tramp_{d}", .{id}),
+        .slot_zig = if (at.kind == .optional) at.zig else try std.fmt.allocPrint(a, "?{s}", .{at.zig}),
+        .ret_zig = ret.zig,
+        .ret = ret,
+        .params = params,
+    });
+    const slot = self.c_callback_slots.items[id];
+    try self.c_callback_pending.append(a, .{
+        .slot = slot.slot,
+        .value = try emitExpr(self, arg),
+    });
+    // The call site fills the slot before evaluating the arguments, so a slot
+    // that stayed empty means the caller passed no callback at all; C must see
+    // a null function pointer, not a trampoline that filters everything out.
+    if (ct == .optional_func_ptr) {
+        const target = try self.externCTypeValType(node, ct);
+        return @as(?[]const u8, try std.fmt.allocPrint(a, "@as({s}, if ({s} != null) {s} else null)", .{ target.zig, slot.slot, slot.tramp }));
+    }
+    return slot.tramp;
 }
 
 fn emitExternVararg(self: *Emitter, node: *ast_mod.Node, arg: *ast_mod.Node) ![]const u8 {
@@ -350,6 +410,7 @@ fn emitExternCall(
     const ext = self.state.externs.get(source_name) orelse {
         return self.failAt(node, "native backend cannot resolve extern '{s}'", .{source_name});
     };
+    const pending_start = self.c_callback_pending.items.len;
     var args: std.ArrayList([]const u8) = .empty;
     for (c.args, 0..) |arg, i| {
         if (i < ext.params.len) {
@@ -359,7 +420,34 @@ fn emitExternCall(
         }
     }
     const symbol = try self.zigIdentifier(ext.symbol);
-    return std.fmt.allocPrint(a, "{s}({s})", .{ symbol, try std.mem.join(a, ", ", args.items) });
+    const call = try std.fmt.allocPrint(a, "{s}({s})", .{ symbol, try std.mem.join(a, ", ", args.items) });
+
+    if (self.c_callback_pending.items.len == pending_start) return call;
+    // A closure argument is only reachable through its slot while this call
+    // runs, so the slot is filled immediately before and cleared afterwards.
+    self.counter += 1;
+    const id = self.counter;
+    var buf: std.ArrayList(u8) = .empty;
+    try buf.writer(a).print("lls_cb_blk_{d}: {{\n", .{id});
+    for (self.c_callback_pending.items[pending_start..]) |p| {
+        try buf.writer(a).print("    {s} = {s};\n", .{ p.slot, p.value });
+        // A closure with no environment is only a code pointer, so it stays
+        // valid after the call returns — which is what an asynchronous C
+        // callback (`signal`) needs. One that captured a stack frame dies with
+        // it, so the slot is cleared before the frame goes away.
+        try buf.writer(a).print("    defer if ({s}) |cb| {{ if (cb.env != null) {s} = null; }};\n", .{ p.slot, p.slot });
+    }
+    self.c_callback_pending.shrinkRetainingCapacity(pending_start);
+    const is_void = blk: {
+        const vt = self.valueType(node) catch break :blk false;
+        break :blk vt.kind == .void;
+    };
+    if (is_void) {
+        try buf.writer(a).print("    {s};\n    break :lls_cb_blk_{d} {{}};\n}}", .{ call, id });
+    } else {
+        try buf.writer(a).print("    break :lls_cb_blk_{d} {s};\n}}", .{ id, call });
+    }
+    return buf.items;
 }
 
 pub fn emitCall(self: *Emitter, node: *ast_mod.Node, c: *const ast_mod.Call) anyerror![]const u8 {
@@ -585,6 +673,12 @@ pub fn emitCall(self: *Emitter, node: *ast_mod.Node, c: *const ast_mod.Call) any
                 \\    break :{s} @as({s} {s}, @ptrCast(@alignCast({s}.ptr)))[0 .. {s}.len / @sizeOf({s})];
                 \\}}
             , .{ label, b_name, byte_ptr, code, b_name, elem.zig, label, item_ptr, elem.zig, b_name, b_name, elem.zig });
+        }
+        if (std.mem.eql(u8, intrinsic, "@ptrFromInt")) {
+            if (c.args.len != 2) return self.failAt(node, "@ptrFromInt expects 2 arguments", .{});
+            const target = try self.valueType(node);
+            const addr_code = try emitExpr(self, c.args[1]);
+            return std.fmt.allocPrint(a, "@as({s}, @ptrFromInt(@as(usize, @intCast({s}))))", .{ target.zig, addr_code });
         }
         if (std.mem.eql(u8, intrinsic, "len")) {
             if (c.args.len != 1) return self.failAt(node, "len expects 1 argument", .{});

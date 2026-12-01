@@ -1,0 +1,104 @@
+# LLTS functions handed to C as callbacks: a scandir filter and comparator,
+# and a signal handler delivered through libc.
+@const $sys = @import("std/syscall");
+@const $c = @import("std/syscall/c");
+
+# Keep only regular files whose name ends in ".txt".
+@func keep_text(entry: *c.Dirent): i32 {
+    $name = sys.dir.dirent_name(entry);
+    $n: i64 = name.len;
+    @if (n < 4) {
+        return 0;
+    }
+    @if (name[n - 4] != 46) {
+        return 0;
+    }
+    @if (name[n - 3] != 116) {
+        return 0;
+    }
+    @if (name[n - 2] != 120) {
+        return 0;
+    }
+    @if (name[n - 1] != 116) {
+        return 0;
+    }
+    return 1;
+}
+
+@func by_name(a: *?*c.Dirent, b: *?*c.Dirent): i32 {
+    return sys.dir.alphabetical(a, b);
+}
+
+$delivered: i64 = 0;
+
+@func on_usr1(sig: i32): void {
+    _ = sig;
+    delivered = delivered + 1;
+}
+
+pub @func main() {
+    $dir = @concat(0, "/tmp/llts_cb_", sys.process.process_id());
+    defer sys.dir.rmdir(dir)?;
+    sys.dir.mkdir(dir, 0o755)?;
+
+    $wanted = @concat(0, dir, "/keep.txt");
+    $skipped = @concat(0, dir, "/skip.log");
+    
+    defer sys.dir.unlink(wanted)?;
+    defer sys.dir.unlink(skipped)?;
+    
+    $fw = sys.io.open_write(wanted)?;
+    sys.io.close(fw)?;
+    $fs = sys.io.open_write(skipped)?;
+    sys.io.close(fs)?;
+
+    $listing = sys.dir.scandir_filtered(dir, keep_text, null)?;
+    print(listing.entries.len);
+    @for (listing.entries) |entry| {
+        @if (entry != null) {
+            print(sys.dir.dirent_name(entry.?));
+        }
+    }
+    sys.dir.release_listing(listing);
+
+    # A comparator sorts the listing before it is returned.
+    $sorted = sys.dir.scandir_filtered(dir, null, by_name)?;
+    @for (sorted.entries) |entry| {
+        @if (entry != null) {
+            print(sys.dir.dirent_name(entry.?));
+        }
+    }
+    sys.dir.release_listing(sorted);
+
+    # A capturing closure also works: it is reachable through the call's slot
+    # for as long as `scandir` is running.
+    $prefix = "sk";
+    $starts_with_prefix = @func(entry: *c.Dirent): i32 {
+        $name = sys.dir.dirent_name(entry);
+        @if (name.len < prefix.len) {
+            return 0;
+        }
+        @for (0..prefix.len) |i| {
+            @if (name[i] != prefix[i]) {
+                return 0;
+            }
+        }
+        return 1;
+    };
+    $captured = sys.dir.scandir_filtered(dir, starts_with_prefix, null)?;
+    print(captured.entries.len);
+    @for (captured.entries) |entry| {
+        @if (entry != null) {
+            print(sys.dir.dirent_name(entry.?));
+        }
+    }
+    sys.dir.release_listing(captured);
+
+    # A signal handler is the asynchronous case: C calls back into LLTS.
+    sys.signal.signal(sys.signal.SIGUSR1, null)?;
+    print(sys.signal.signal(sys.signal.SIGUSR1, on_usr1)?);
+    sys.signal.raise(sys.signal.SIGUSR1)?;
+    print(delivered);
+
+    print("callback-ok");
+}

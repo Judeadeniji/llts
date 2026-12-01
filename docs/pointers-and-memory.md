@@ -87,8 +87,10 @@ within the call that gave them out:
 $buf: [4096]u8 = @zeroed([4096]u8);
 $n = c.read(fd, &buf[0], 4096);   # C writes through the element pointer
 ```
-The address-reflection intrinsic `@addrOf` remains stricter: it accepts only
-aggregate places and pointer bindings, never a bare scalar.
+The address-reflection intrinsic `@addrOf` remains stricter: it accepts
+aggregate places and pointer bindings — including a `*i64` taken from a scalar
+with `&` — but never a bare scalar (`@addrOf(x)` on an `i64` is rejected;
+write `@addrOf(&x)`).
 
 #### 2. Optional Aggregates
 Taking the address of an optional aggregate before unwrapping is rejected:

@@ -1377,3 +1377,47 @@ test "native compile-fail: struct field readonly, missing nullable, non-const de
         \\}
     , "Default expression must be constant");
 }
+
+test "native execution: @ptrFromInt round-trip and mmap backing slice" {
+    const allocator = std.testing.allocator;
+    const src =
+        \\@const $sys = @import("std/syscall");
+        \\pub @func main() {
+        \\    $x: i64 = 41;
+        \\    $addr: i64 = @addrOf(&x);
+        \\    $p: *i64 = @ptrFromInt(*i64, addr);
+        \\    *p = 99;
+        \\    $null_ptr: ?*u8 = @ptrFromInt(?*u8, 0);
+        \\    print(x, null_ptr == null);
+        \\
+        \\    $psize: usize = 4096;
+        \\    $prot: i32 = sys.memory.PROT_READ | sys.memory.PROT_WRITE;
+        \\    $flags: i32 = sys.memory.MAP_PRIVATE | sys.memory.MAP_ANONYMOUS;
+        \\    $mapped = sys.memory.mmap(0, psize, prot, flags, -1, 0)?;
+        \\    $buf: []u8 = @sliceOf(@ptrFromInt(*u8, mapped), psize);
+        \\    buf[0] = 65;
+        \\    buf[4095] = 90;
+        \\    print(buf[0], buf[4095]);
+        \\    sys.memory.munmap(mapped, psize)?;
+        \\}
+    ;
+    try expectNativeStdout(allocator, src, "99 1\n65 90\n");
+}
+
+test "native execution: LLTS functions as C callbacks (scandir, signal)" {
+    const expected =
+        \\1
+        \\keep.txt
+        \\.
+        \\..
+        \\keep.txt
+        \\skip.log
+        \\1
+        \\skip.log
+        \\0
+        \\1
+        \\callback-ok
+        \\
+    ;
+    try expectNativeFileStdout(std.testing.allocator, "tests/fixtures/callback_main.lls", expected);
+}

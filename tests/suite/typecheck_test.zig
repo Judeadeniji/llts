@@ -921,3 +921,34 @@ test "typecheck: lossless widening emits no warnings and needs no @as" {
     var analyzed = try helpers.analyzeSource(allocator, src, null, true);
     defer analyzed.deinit();
 }
+
+test "typecheck: @ptrFromInt accepts pointer types and integer addresses, rejects invalid args" {
+    const allocator = std.testing.allocator;
+    const ok_src =
+        \\pub @func main() {
+        \\    $a: *u8 = @ptrFromInt(*u8, 4096);
+        \\    $b: ?*i64 = @ptrFromInt(?*i64, 0);
+        \\    $addr: isize = 8192;
+        \\    $c: *u8 = @ptrFromInt(*u8, addr);
+        \\    print(a == a, b == null, c == c);
+        \\}
+    ;
+    var analyzed = try helpers.analyzeSource(allocator, ok_src, null, true);
+    defer analyzed.deinit();
+
+    const non_ptr =
+        \\pub @func main() {
+        \\    $bad: i64 = @ptrFromInt(i64, 16);
+        \\    print(bad);
+        \\}
+    ;
+    try helpers.expectCompileFail(allocator, non_ptr);
+
+    const non_int =
+        \\pub @func main() {
+        \\    $bad: *u8 = @ptrFromInt(*u8, "nope");
+        \\    print(bad);
+        \\}
+    ;
+    try helpers.expectCompileFail(allocator, non_int);
+}

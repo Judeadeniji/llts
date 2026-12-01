@@ -38,6 +38,7 @@ pub const Intrinsic = enum {
     sliceOf,
     bytesOf,
     fromBytes,
+    ptrFromInt,
 };
 
 const intrinsics = std.StaticStringMap(Intrinsic).initComptime(.{
@@ -62,6 +63,7 @@ const intrinsics = std.StaticStringMap(Intrinsic).initComptime(.{
     .{ "@sliceOf", .sliceOf },
     .{ "@bytesOf", .bytesOf },
     .{ "@fromBytes", .fromBytes },
+    .{ "@ptrFromInt", .ptrFromInt },
 });
 
 pub fn match(callee: []const u8) ?Intrinsic {
@@ -94,6 +96,7 @@ pub fn arity(intr: Intrinsic) Arity {
         .sliceOf => .{ .exact = 2 },
         .bytesOf => .{ .exact = 1 },
         .fromBytes => .{ .exact = 2 },
+        .ptrFromInt => .{ .exact = 2 },
     };
 }
 
@@ -307,6 +310,26 @@ pub fn typecheck(state: *CompilerState, env: *typecheck_root.Env, ta: ir.TypeAll
             }
             return try ta.arrayType(t, null, p.array.is_const);
         },
+        .ptrFromInt => {
+            const arg = c.args[0];
+            if (!isTypeValueNode(state, env, arg)) {
+                _ = try typecheck_root.inferExpr(state, env, ta, arg);
+                return compile_errors.compileFailFmt(state, "@ptrFromInt expects a type argument", .{});
+            }
+            const t = try denotedType(state, env, ta, arg);
+            if (slicePointee(t) == null) {
+                const d = try typecheck_root.ownDisplay(state, t);
+                return compile_errors.compileFailFmt(state, "@ptrFromInt expects a pointer type, got '{s}'", .{d});
+            }
+            const addr_t = try typecheck_root.inferExpr(state, env, ta, c.args[1]);
+            if (ir.isUntypedNumeric(addr_t)) {
+                try typecheck_root.requireAssignFrom(state, addr_t, ir.TInt, "@ptrFromInt address", c.args[1]);
+            } else if (!ir.isInteger(ir.peelDefined(addr_t))) {
+                const d = try typecheck_root.ownDisplay(state, addr_t);
+                return compile_errors.compileFailFmt(state, "@ptrFromInt address must be an integer, got '{s}'", .{d});
+            }
+            return t;
+        },
         .new => {
             _ = try typecheck_root.inferExpr(state, env, ta, c.args[0]);
             const v = c.args[1];
@@ -358,9 +381,12 @@ pub fn typecheck(state: *CompilerState, env: *typecheck_root.Env, ta: ir.TypeAll
             if (ir.optionalPayload(t) != null) {
                 return compile_errors.compileFailFmt(state, "@addrOf does not accept optionals; unwrap first", .{});
             }
-            const pointee = if (t == .ptr) t.ptr.* else t;
-            // `@addrOf` yields a byte address of aggregate storage; it is not
-            // how `**T` out-pointers are formed, so it stays aggregate-only.
+            // Any pointer binding already denotes storage, so its address is
+            // the address it holds — including `*scalar` from `&local`.
+            if (t == .ptr) return ir.TInt;
+            const pointee = t;
+            // `@addrOf` on a non-pointer value yields the byte address of the
+            // aggregate's storage; it is not how `**T` out-pointers are formed.
             if (!ir.isAggregateBacked(pointee)) {
                 const d = try typecheck_root.ownDisplay(state, t);
                 return compile_errors.compileFailFmt(state, "@addrOf requires an aggregate or *T, got '{s}'", .{d});
@@ -390,7 +416,7 @@ pub fn compile(state: *CompilerState, intr: Intrinsic, node: *ast.Node, c: *cons
         .@"asm" => {
             return compile_errors.compileFailFmt(state, "@asm is only supported by the native backend", .{});
         },
-        .sliceOf, .bytesOf, .fromBytes => {
+        .sliceOf, .bytesOf, .fromBytes, .ptrFromInt => {
             return compile_errors.compileFailFmt(state, "{s} is only supported by the native backend", .{name});
         },
         .isError => {

@@ -1,0 +1,16 @@
+# expect: value escapes its frame region
+@struct BufferView {
+    items: []i64;
+    count: i64;
+}
+
+@func dangerous(): *BufferView {
+    $local_array: [2]i64 = [10, 20];
+    $view = BufferView { items: local_array[..], count: 2 };
+    return &view;
+}
+
+pub @func main() {
+    @const $ptr_to_local = dangerous();
+    print((*ptr_to_local));
+}

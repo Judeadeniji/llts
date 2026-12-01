@@ -261,6 +261,10 @@ pub const Emitter = struct {
     union_by_key: std.StringHashMap(*UnionType),
     scopes: std.ArrayList(std.StringHashMap(*Binding)) = .empty,
     defer_scopes: std.ArrayList(std.ArrayList(DeferEntry)) = .empty,
+    /// Defer bodies currently being emitted. A `?` inside a defer body asks
+    /// for the error cleanup, which would otherwise re-emit the very defer
+    /// that is running and recurse until the stack overflows.
+    active_defer_bodies: std.AutoHashMap(*ast_mod.Node, void),
     infos: std.AutoHashMap(*ast_mod.Node, *Binding),
     params: std.ArrayList(ParamInfo) = .empty,
     break_targets: std.ArrayList(BreakTarget) = .empty,
@@ -269,6 +273,13 @@ pub const Emitter = struct {
     trace_sites: std.ArrayList(TraceSite) = .empty,
     trampolines_needed: std.StringHashMap(void),
     c_callbacks_needed: std.StringHashMap(void),
+    /// One global slot + C-ABI trampoline per (C signature, argument index), so
+    /// a closure value can be handed to a C function that calls it back while
+    /// the extern call is running.
+    c_callback_slots: std.ArrayList(CCallbackSlot) = .empty,
+    /// Slot assignments discovered while emitting an extern call's arguments;
+    /// the call site drains this into a block around the call.
+    c_callback_pending: std.ArrayList(CCallbackPending) = .empty,
     current_trace_func: ?[]const u8 = null,
     current_trace_file: []const u8 = "",
     cur_ret: ValType = undefined,
@@ -279,6 +290,22 @@ pub const Emitter = struct {
         zig_name: []const u8,
         display: []const u8,
         ir_type: ?ir.Type = null,
+    };
+
+    /// A C callback slot: `slot_zig` is the closure type stored in the slot
+    /// (`?T` always, so a null slot means "cleared").
+    pub const CCallbackSlot = struct {
+        slot: []const u8,
+        tramp: []const u8,
+        slot_zig: []const u8,
+        ret_zig: []const u8,
+        ret: ValType,
+        params: std.ArrayList([]const u8) = .empty,
+    };
+
+    pub const CCallbackPending = struct {
+        slot: []const u8,
+        value: []const u8,
     };
 
     /// Lower a compiler-recorded type. Without a record (or when the recorded
@@ -603,6 +630,7 @@ pub const Emitter = struct {
         self.struct_by_key.deinit();
         self.union_by_key.deinit();
         self.infos.deinit();
+        self.active_defer_bodies.deinit();
         self.trampolines_needed.deinit();
         self.c_callbacks_needed.deinit();
         self.arena.deinit();
@@ -1069,6 +1097,7 @@ pub const Emitter = struct {
             .struct_by_key = std.StringHashMap(*StructType).init(allocator),
             .union_by_key = std.StringHashMap(*UnionType).init(allocator),
             .infos = std.AutoHashMap(*ast_mod.Node, *Binding).init(allocator),
+            .active_defer_bodies = std.AutoHashMap(*ast_mod.Node, void).init(allocator),
             .trampolines_needed = std.StringHashMap(void).init(allocator),
             .c_callbacks_needed = std.StringHashMap(void).init(allocator),
         };
@@ -1153,6 +1182,7 @@ pub const Emitter = struct {
         self.indent = 1;
         self.scopes.clearRetainingCapacity();
         self.defer_scopes.clearRetainingCapacity();
+        self.active_defer_bodies.clearRetainingCapacity();
         self.params.clearRetainingCapacity();
         self.break_targets.clearRetainingCapacity();
         self.loop_targets.clearRetainingCapacity();
@@ -1187,6 +1217,11 @@ pub const Emitter = struct {
             i -= 1;
             const entry = frame.items[i];
             if (entry.is_errdefer and !include_errdefer) continue;
+            // Skip a defer that is already running: its body is what asked
+            // for this cleanup in the first place.
+            if (self.active_defer_bodies.contains(entry.body)) continue;
+            try self.active_defer_bodies.put(entry.body, {});
+            defer _ = self.active_defer_bodies.remove(entry.body);
             try self.emitDeferBody(entry.body);
         }
     }

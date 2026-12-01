@@ -449,6 +449,44 @@ pub fn emitCCallbackThunks(self: *Emitter) !void {
             else => |e| return e,
         };
     }
+    try emitCCallbackClosureSlots(self);
+}
+
+/// Slot + trampoline pairs for closures handed to C for the duration of one
+/// call. The trampoline is C-ABI, so it finds the active context through the
+/// global `lls_active_ctx` and the closure through its slot.
+fn emitCCallbackClosureSlots(self: *Emitter) !void {
+    for (self.c_callback_slots.items) |slot| {
+        try self.writer.print("var {s}: {s} = null;\n", .{ slot.slot, slot.slot_zig });
+        try self.writer.print("fn {s}(", .{slot.tramp});
+        for (slot.params.items, 0..) |p_zig, i| {
+            if (i > 0) try self.writer.writeAll(", ");
+            try self.writer.print("arg_{d}: {s}", .{ i, p_zig });
+        }
+        try self.writer.print(") callconv(.c) {s} {{\n", .{slot.ret_zig});
+        try self.writer.writeAll("    const ctx = lls_active_ctx orelse ");
+        if (std.mem.eql(u8, slot.ret_zig, "void")) {
+            try self.writer.writeAll("return;\n");
+            try self.writer.writeAll("    const cb = ");
+            try self.writer.print("{s} orelse return;\n", .{slot.slot});
+            try self.writer.print("    cb.call(ctx, cb.env", .{});
+        } else {
+            const fallback = try zeroValue(self, slot.ret);
+            try self.writer.print("return {s};\n", .{fallback});
+            try self.writer.writeAll("    const cb = ");
+            try self.writer.print("{s} orelse return {s};\n", .{ slot.slot, fallback });
+            try self.writer.print("    return cb.call(ctx, cb.env", .{});
+        }
+        for (slot.params.items, 0..) |_, i| {
+            try self.writer.print(", arg_{d}", .{i});
+        }
+        if (std.mem.eql(u8, slot.ret_zig, "void")) {
+            try self.writer.writeAll(") catch {};\n}\n\n");
+        } else {
+            const fallback = try zeroValue(self, slot.ret);
+            try self.writer.print(") catch {s};\n}}\n\n", .{fallback});
+        }
+    }
 }
 
 fn emitCCallbackThunk(self: *Emitter, fn_name: []const u8) !void {

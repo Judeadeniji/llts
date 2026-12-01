@@ -428,6 +428,12 @@ fn exprRefFrame(ctx: *Ctx, node: *const ast.Node) bool {
             return false;
         },
         .comptime_expr => |ce| return exprRefFrame(ctx, ce.expr),
+        .unary => |u| {
+            if (std.mem.eql(u8, u.operator, "&") or std.mem.eql(u8, u.operator, "*")) {
+                return exprRefFrame(ctx, u.arg);
+            }
+            return false;
+        },
         .try_expr => |t| return exprRefFrame(ctx, t.expression),
         .unwrap_expr => |u| return exprRefFrame(ctx, u.expression),
         .if_expr => |*i| {

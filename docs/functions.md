@@ -194,6 +194,29 @@ pub @func main() {
 
 An `@func(...)` expression is an anonymous function that may capture bindings from the scope where it is written. Captures are taken by value; a capture the closure mutates is promoted to a shared cell so writes are visible in the enclosing function. Closures whose values never leave the declaring frame are stack-allocated in the native backend, while escaping closures (returned or stored) get immortal environments. See [Closures & Capture](functional-and-pipes.md#16-closures-anonymous-functions-with-captures) for the full rules.
 
+### LLTS Functions as C Callbacks
+
+Where an `@extern` declaration expects a function pointer, pass an LLTS function directly — a named function, a `@func` expression, or a `@func`-typed parameter forwarded from a wrapper:
+
+```lls
+@func keep_text(entry: *c.Dirent): i32 { /* ... */ }
+
+$listing = sys.dir.scandir_filtered("/tmp", keep_text, null)?;
+
+$prefix = "log";
+$starts_with = @func(entry: *c.Dirent): i32 {
+    /* reads the captured `prefix` */
+};
+$listing = sys.dir.scandir_filtered("/tmp", starts_with, null)?;
+```
+
+The two cases differ in lifetime, not in syntax:
+
+- A named function or an `@func` expression that captures nothing is just a code pointer. It can be used for **asynchronous** callbacks that C keeps and calls later, such as `signal` handlers.
+- A closure that captures a lexical binding needs its environment, so the compiler hands C a per-signature trampoline and keeps the environment in a slot that is live only while the call runs. That covers **synchronous** callbacks — `scandir` filters and comparators, `qsort` comparators, any hook C invokes before returning. Never store a capturing closure in a C API that outlives the call.
+
+A `null` callback stays a null function pointer; C never sees a trampoline for it.
+
 ---
 
 ## 7. The Pipe Operator (`|>`)

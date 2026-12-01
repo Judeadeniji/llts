@@ -262,10 +262,14 @@ pub @func psiginfo(info: Siginfo, name: string): void | core.SyscallError {
 # Typed function callback for signal delivery.
 pub @alias SignalHandler = @func(i32): void;
 
-# Install `handler` for signal `sig`, returning the previous handler (or null if default).
-pub @func signal(sig: i32, handler: ?SignalHandler): ?SignalHandler | core.SyscallError {
+# Install `handler` for signal `sig` and report whether a handler was already
+# installed. `handler` must be a top-level function: a signal arrives
+# asynchronously, so there is no call frame to carry a closure's environment.
+# Pass `null` to restore the default action (the previous handler came from C
+# and is not an LLTS function value, so it is not returned).
+pub @func signal(sig: i32, handler: ?SignalHandler): bool | core.SyscallError {
     $prev = c.signal(sig, handler);
-    return prev;
+    return prev != null;
 }
 
 # Read signals from a descriptor instead of a handler. `fd` may be `-1` to create

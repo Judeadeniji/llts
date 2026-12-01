@@ -319,8 +319,8 @@ fn walkNode(ctx: *Context, node: *ast.Node, worklist: ?*std.ArrayList(usize)) vo
                 // the type argument may be an AST node representing a type.
                 if (c.callee.* == .primary and std.mem.startsWith(u8, c.callee.primary.name, "@")) {
                     const intr = c.callee.primary.name;
-                    // `@fromBytes(T, bytes)`: only the leading argument is a type.
-                    if (std.mem.eql(u8, intr, "@fromBytes")) {
+                    // `@fromBytes(T, bytes)` / `@ptrFromInt(T, addr)`: only the leading argument is a type.
+                    if (std.mem.eql(u8, intr, "@fromBytes") or std.mem.eql(u8, intr, "@ptrFromInt")) {
                         if (ai == 0) walkTypeNode(ctx, arg, worklist) else walkNode(ctx, arg, worklist);
                         continue;
                     }

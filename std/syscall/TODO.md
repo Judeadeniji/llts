@@ -93,23 +93,30 @@ which entries below are marked `[!]`.
    and `@fromBytes(T, bytes) -> []T` cross back, and `&slice[i]` gives `*T`
    again. This unblocked C-pointer arrays (`scandir`), variable-length records
    (`inotify`, `fanotify`), and borrowed libc static strings (`getlogin`,
-   `ttyname`, `ctermid`). No pointer arithmetic or pointer casts were added.
-   Still unsupported: passing an LLTS function as a C callback (LLTS functions
-   are closures), so `scandir`/`scandirat` take no filter/comparator;
-   `alphasort`/`versionsort` are callable directly instead.
-7. **[RESOLVED] C-to-LLTS string conversion and vice versa.** `@as(string, c_str)`
+   `ttyname`, `ctermid`). No pointer arithmetic was added.
+7. **[RESOLVED] LLTS functions as C callbacks.** An LLTS function or `@func`
+   value can be passed where C expects a function pointer. A top-level function
+   becomes a static C thunk; any other function value travels through a global
+   slot plus a per-signature C trampoline that is filled for the duration of
+   the call, so closures (capturing or not) work for synchronous callbacks
+   (`scandir` filters and comparators, `qsort`, `atexit`-style hooks called
+   during the call). A closure that captures a frame is dropped when the call
+   returns; one that captures nothing stays valid, which is what asynchronous
+   handlers need — so a signal handler may be a top-level function or a
+   non-capturing `@func`, never a capturing closure.
+8. **[RESOLVED] C-to-LLTS string conversion and vice versa.** `@as(string, c_str)`
    / `from_c_str` and `@as(c_str, str)` / `to_c_str` support bidirectional
    conversions between `string` and `c_str` (including `?string` and `?c_str`),
    with zero-copy slice construction from `c_str` and frame-allocated
    NUL-termination for runtime strings.
-8. **[RESOLVED] Struct arrays in literals.** Inline `[N]T{...}` literals are
+9. **[RESOLVED] Struct arrays in literals.** Inline `[N]T{...}` literals are
    accepted in field position, call arguments, and array elements. The literal
    carries its declared type, so the elements narrow to the element width and
    the length is checked against the type.
-9. **[RESOLVED] Variadic externs.** True varargs are supported and used by
-   `ioctl` and `syscall`; fixed-arity entry points (`open`, `fcntl`, `prctl`)
-   are still declared with their concrete trailing parameters.
-10. **Resolved enum members and imported extern types** were fixed on this
+10. **[RESOLVED] Variadic externs.** True varargs are supported and used by
+    `ioctl` and `syscall`; fixed-arity entry points (`open`, `fcntl`, `prctl`)
+    are still declared with their concrete trailing parameters.
+11. **Resolved enum members and imported extern types** were fixed on this
     branch and are prerequisites for the modules above.
 
 ## Descriptors and basic I/O (`io.lls`)
@@ -178,8 +185,8 @@ which entries below are marked `[!]`.
 - `[x]` `opendir`, `fdopendir`, `closedir`, `readdir` (`readdir_r` omitted:
   deprecated by glibc)
 - `[x]` `rewinddir`, `seekdir`, `telldir`, `dirfd`
-- `[x]` `scandir`, `scandirat` (returning a `Listing` of `?*Dirent`, no
-  filter/comparator: see blocker 6)
+- `[x]` `scandir`, `scandirat` (returning a `Listing` of `?*Dirent`),
+  `scandir_filtered` (LLTS filter and comparator, see blocker 7)
 - `[x]` `alphasort`, `versionsort` (`alphabetical`, `version_order`)
 - `[x]` `getdirentries` (glibc wrapper; raw `getdents64` also available via
   the syscall escape hatch)
@@ -218,11 +225,12 @@ which entries below are marked `[!]`.
 
 ## Signals (`signal.lls`)
 
-- `[!]` `signal`, `sigaction`, `bsd_signal`, `sysv_signal`, `ssignal`,
-  `gsignal`, `siginterrupt`, `sigset`, `sighold`, `sigrelse`, `sigignore`,
-  `sigpause`, `sigstack` (function pointers are supported, but
-  `struct sigaction` stores its handler in a union, which the language has no
-  type for; the rest are legacy C-only interfaces)
+- `[x]` `signal` (`SignalHandler` = `@func(i32): void`; reports whether a
+  handler was installed, and `null` restores the default action)
+- `[!]` `sigaction`, `bsd_signal`, `sysv_signal`, `ssignal`, `gsignal`,
+  `siginterrupt`, `sigset`, `sighold`, `sigrelse`, `sigignore`, `sigpause`,
+  `sigstack` (`sigaction` stores its handler in a union, which the language
+  has no type for; the rest are legacy C-only interfaces)
 - `[x]` `kill`, `killpg`, `raise`
 - `[x]` `sigqueue` (`union sigval` passed as its pointer-sized `i64` payload)
 - `[x]` `sigemptyset`, `sigfillset`, `sigaddset`, `sigdelset`,
@@ -441,8 +449,8 @@ layers exist. What remains, in dependency order:
 2. Close the cheap gaps: `select`/`pselect`, `ppoll`, `epoll_pwait*`,
    `timerfd_*`, `signalfd`, `cfmakeraw` and the baud helpers, `sched_*`,
    `sched_{get,set}affinity`, `mkostemp`, `getlogin_r`, `ttyname_r`.
-3. Signal handlers (`signal`, `sigaction`, `siginterrupt`) once callbacks in
-   exported signatures are settled.
+3. `sigaction` and `siginterrupt` — `signal` itself is done (blocker 7 solved
+   callbacks); the rest wait on a union-typed handler field.
 4. ~~Pointer arithmetic (blocker 6)~~ Done via the slice bridge: `inotify`,
    `fanotify`, borrowed lookup results (`ttyname`, `ctermid`, `getlogin`), and
    `scandir` are in the library.

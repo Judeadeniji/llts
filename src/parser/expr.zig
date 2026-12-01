@@ -262,7 +262,8 @@ fn takesTypeArgs(callee: *const Node) bool {
     return std.mem.eql(u8, callee.primary.name, "@zeroed") or
         std.mem.eql(u8, callee.primary.name, "@sizeOf") or
         std.mem.eql(u8, callee.primary.name, "@alignOf") or
-        std.mem.eql(u8, callee.primary.name, "@fromBytes");
+        std.mem.eql(u8, callee.primary.name, "@fromBytes") or
+        std.mem.eql(u8, callee.primary.name, "@ptrFromInt");
 }
 
 pub fn finishCall(self: *Parser, callee: *Node) ParseError!*Node {
