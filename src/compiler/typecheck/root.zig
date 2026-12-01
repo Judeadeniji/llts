@@ -1807,17 +1807,74 @@ fn requireMethodReceiver(
     return false;
 }
 
+/// Struct denoted by a type expression used as a value (`Point`, `List(i64)`,
+/// `mod.PageAllocator`). Used for associated functions: `List(i64).init(a)`.
+fn denotedStructName(state: *state_mod.CompilerState, node: *ast.Node) ?[]const u8 {
+    if (state.type_call_ir_results.get(node)) |ty| {
+        return ir.structNameOf(ty);
+    }
+    if (node.* == .primary and (node.primary.kind == .identifier or node.primary.kind == .register)) {
+        if (state.structs.contains(node.primary.name)) return node.primary.name;
+    }
+    if (path.tryResolveStaticPath(state, node) catch null) |p| {
+        if (state.structs.contains(p)) return p;
+    }
+    return null;
+}
+
+/// True when the method's first parameter is the `self` receiver. Methods with
+/// no parameters, or whose first parameter is not named `self`, are associated
+/// functions callable as `Type.method(args)` with no value receiver.
+fn methodHasSelfParam(state: *state_mod.CompilerState, method_name: []const u8) bool {
+    const def = state.functions.get(method_name) orelse {
+        const tmpl = state.templates.get(method_name) orelse return false;
+        if (tmpl.* != .function_decl) return false;
+        const plist = switch (tmpl.function_decl.params.*) {
+            .params => |p| p.params,
+            else => return false,
+        };
+        return plist.len > 0 and std.mem.eql(u8, plist[0].name, "self");
+    };
+    if (def.node.* != .function_decl) return false;
+    const plist = switch (def.node.function_decl.params.*) {
+        .params => |p| p.params,
+        else => return false,
+    };
+    return plist.len > 0 and std.mem.eql(u8, plist[0].name, "self");
+}
+
 fn resolveMethodCallee(
     state: *state_mod.CompilerState,
     env: *Env,
     ta: ir.TypeAlloc,
     c: *const ast.Call,
-) TypecheckError!?struct { name: []const u8, receiver: *ast.Node } {
+) TypecheckError!?struct { name: []const u8, receiver: ?*ast.Node } {
     if (c.callee.* != .member) return null;
     const mem = c.callee.member;
     if (mem.property.* != .primary) return null;
     const prop = mem.property.primary.name;
     const obj_ty = try inferExpr(state, env, ta, mem.object);
+
+    // Associated function: `List(i64).init(a)` / `Point.origin()` — the object
+    // denotes a struct type, not a value. Only methods without a `self`
+    // receiver are eligible.
+    if (obj_ty == .type_) {
+        const sname = denotedStructName(state, mem.object) orelse return null;
+        const sd = from_ast.lookupStruct(state, sname) orelse return null;
+        if (sd.offsets.contains(prop)) return null;
+        const method_name = try std.fmt.allocPrint(state.allocator, "{s}::{s}", .{ sd.name, prop });
+        try state.owned.append(state.allocator, method_name);
+        if (!state.functions.contains(method_name) and !state.templates.contains(method_name)) return null;
+        if (methodHasSelfParam(state, method_name)) {
+            return compiler_errors.compileFailFmt(
+                state,
+                "Method '{s}' needs a value receiver; call it on a {s} value, not the type",
+                .{ prop, ir.cleanTypeName(sd.name) },
+            );
+        }
+        return .{ .name = method_name, .receiver = null };
+    }
+
     const sname = ir.structNameOf(obj_ty) orelse return null;
     const sd = from_ast.lookupStruct(state, sname) orelse return null;
     if (sd.offsets.contains(prop)) return null; // field, not method
@@ -3949,7 +4006,9 @@ fn inferCall(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAlloc, call_
         const target: state_mod.CallTarget = .{
             .key = name.?,
             .receiver_mode = if (method != null)
-                (if (methodSelfIsPointerLike(state, name.?))
+                (if (!methodHasSelfParam(state, name.?))
+                    state_mod.ReceiverModeKind.none
+                else if (methodSelfIsPointerLike(state, name.?))
                     state_mod.ReceiverModeKind.pointer
                 else
                     state_mod.ReceiverModeKind.value)
@@ -3988,21 +4047,25 @@ fn inferCall(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAlloc, call_
                 break :blk false;
             };
             if (method) |m| {
+                const has_self = m.receiver != null and methodHasSelfParam(state, name.?);
                 // Const-receiver check: a pointer-like self (unannotated or *T)
-                // can mutate the receiver. By-value self (T) clones; no self
-                // has no receiver handle and can't mutate.
-                if (env.anyConstPlaceRoot(m.receiver)) |recv_name| {
-                    if (methodSelfIsPointerLike(state, m.name)) {
-                        return compiler_errors.compileFailFmt(state, "Method might mutate constant '{s}'", .{recv_name});
+                // can mutate the receiver. By-value self (T) clones; associated
+                // functions have no receiver handle and can't mutate one.
+                if (has_self) {
+                    if (env.anyConstPlaceRoot(m.receiver.?)) |recv_name| {
+                        if (methodSelfIsPointerLike(state, name.?)) {
+                            return compiler_errors.compileFailFmt(state, "Method might mutate constant '{s}'", .{recv_name});
+                        }
                     }
                 }
                 const def = state.functions.get(name.?) orelse null;
                 const param_is_optional = if (def) |d| d.param_is_optional else &[_]bool{};
-                // Receiver is prepended; user args must match params after self.
-                // Count required (non-optional) parameters for minimum arity check (excluding self)
+                // Instance methods prepend the receiver; associated functions
+                // take every parameter from the call site.
+                const self_skip: usize = if (has_self) 1 else 0;
                 var required_user_count: usize = 0;
                 for (params.items, 0..) |_, i| {
-                    if (i == 0) continue; // skip self
+                    if (i < self_skip) continue;
                     if (i < param_is_optional.len and param_is_optional[i]) {
                         // optional param - doesn't count toward required
                     } else {
@@ -4014,19 +4077,19 @@ fn inferCall(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAlloc, call_
                     noteFnDecl(state, name.?, "'{s}' is declared here", .{name.?});
                     arity_failed = true;
                 }
-                const max_user_count = if (named_count > 0) named_count - 1 else 0;
+                const max_user_count = if (named_count > self_skip) named_count - self_skip else 0;
                 if (any_annotated and !variadic and rest == null and c.args.len > max_user_count) {
                     compiler_errors.compileReportFmt(state, "Function '{s}' expected at most {d} arguments, got {d}", .{ name.?, max_user_count, c.args.len });
                     noteFnDecl(state, name.?, "'{s}' is declared here", .{name.?});
                     arity_failed = true;
                 }
-                if (named_count > 0) {
-                    const recv = try inferExprRec(state, env, ta, m.receiver);
+                if (has_self and named_count > 0) {
+                    const recv = try inferExprRec(state, env, ta, m.receiver.?);
                     if (recv.ok) {
-                        if (!try requireMethodReceiver(state, recv.ty, params.items[0], name.?, m.receiver)) arg_failed = true;
+                        if (!try requireMethodReceiver(state, recv.ty, params.items[0], name.?, m.receiver.?)) arg_failed = true;
                     } else arg_failed = true;
                 }
-                const ncheck = @min(c.args.len, if (named_count > 0) named_count - 1 else 0);
+                const ncheck = @min(c.args.len, max_user_count);
                 var i: usize = 0;
                 while (i < ncheck) : (i += 1) {
                     const errors_before = collectedErrorCount();
@@ -4037,7 +4100,7 @@ fn inferCall(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAlloc, call_
                     }
                     var ctx_buf: [96]u8 = undefined;
                     const ctx = std.fmt.bufPrint(&ctx_buf, "argument {d} of '{s}'", .{ i + 1, name.? }) catch "argument";
-                    if (!try assignRec(state, at.ty, params.items[i + 1], ctx, c.args[i])) {
+                    if (!try assignRec(state, at.ty, params.items[i + self_skip], ctx, c.args[i])) {
                         arg_failed = true;
                         noteFnDecl(state, name.?, "'{s}' is declared here", .{name.?});
                     }
@@ -4119,7 +4182,9 @@ fn inferCall(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAlloc, call_
             }
             if (arg_failed or arity_failed) return ir.TUnknown;
         } else {
-            if (method) |m| _ = try inferExpr(state, env, ta, m.receiver);
+            if (method) |m| {
+                if (m.receiver) |recv| _ = try inferExpr(state, env, ta, recv);
+            }
             for (c.args) |a| _ = try inferExpr(state, env, ta, a);
         }
         return try fnReturnType(state, ta, name.?);
@@ -5467,11 +5532,10 @@ fn checkFunction(
         }
         if (std.mem.lastIndexOf(u8, f.name, "::")) |idx| {
             const sname = f.name[0..idx];
-            // Module-qualified free funcs use `path.lls::name`; only struct keys are methods.
-            if (state.structs.contains(sname) and i == 0) {
-                if (!std.mem.eql(u8, pnode.name, "self")) {
-                    return compiler_errors.compileFailFmt(state, "Method '{s}' must have its first parameter named 'self'", .{f.name});
-                }
+            // Module-qualified free funcs use `path.lls::name`; only struct keys
+            // are methods. A first parameter named `self` is the receiver; any
+            // other first parameter marks an associated function (`Type.init`).
+            if (state.structs.contains(sname) and i == 0 and std.mem.eql(u8, pnode.name, "self")) {
                 t = try resolveMethodSelfType(state, ta, sname, pnode.type_annotation != null, t);
             }
         }

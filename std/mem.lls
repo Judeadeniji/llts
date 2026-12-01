@@ -1,0 +1,42 @@
+# std/mem — allocation primitives and the allocators built on them.
+#
+# The stack stays the default home for aggregates. Long-lived or shared storage
+# comes from an explicit allocator, and every allocator speaks the same
+# interface:
+#
+#   @const $mem = @import("std/mem");
+#   $pages: mem.PageAllocator = mem.pages.init();
+#   $arena: mem.Arena = mem.arena.init_pages(&pages, 4096);
+#   $heap: mem.Heap = mem.heap.init_pages(&pages);
+#   $a = arena.allocator();
+#   $block = mem.alloc.allocate(a, 64);   # ?[]u8 — null when out of memory
+#
+# Layers:
+#
+#   * `mem.alloc` — the `Allocator` interface, alignment helpers, and the
+#     `reallocate` / `allocate_slice` convenience layer.
+#   * `mem.pages` — the mmap page primitive (`map`, `unmap`, `discard`,
+#     `map_aligned`) and the `PageAllocator` reference implementation.
+#   * `mem.arena` — a bump allocator that composes on any backing `Allocator`.
+#   * `mem.heap` — size-class freelist allocator for independent frees.
+#
+# Only types and constants are re-exported here. Functions stay reachable
+# through their module (`mem.alloc.allocate`, `mem.pages.map`), which keeps the
+# facade free of function-valued bindings the native backend cannot type.
+
+pub @const $alloc = @import("std/mem/alloc");
+pub @const $pages = @import("std/mem/pages");
+pub @const $arena = @import("std/mem/arena");
+pub @const $heap = @import("std/mem/heap");
+
+pub @alias Allocator = alloc.Allocator;
+pub @alias PageAllocator = pages.PageAllocator;
+pub @alias Arena = arena.Arena;
+pub @alias Heap = heap.Heap;
+pub @alias Mapping = pages.Mapping;
+
+# Defaults shared by the layers.
+pub @const $DEFAULT_ALIGN = alloc.DEFAULT_ALIGN;
+pub @const $DEFAULT_CHUNK_SIZE = arena.DEFAULT_CHUNK_SIZE;
+pub @const $MAX_CHUNK_SIZE = arena.MAX_CHUNK_SIZE;
+pub @const $MAX_SMALL = heap.MAX_SMALL;

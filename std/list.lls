@@ -1,0 +1,259 @@
+# std/list — growable typed list over an `Allocator`.
+#
+#   $xs = list.List(i64).init(arn.allocator());
+#   _ = xs.append(1);
+#   print(xs.len, xs.cap());
+#   xs.deinit();
+#
+# `len` is a field. `cap` is the capacity. Growth uses `alloc.realloc` /
+# `alloc.alloc_slice`. OOM leaves the list unchanged and returns `false` / `null`.
+
+@const $alloc = @import("std/mem/alloc");
+@const $std = @import("std/core");
+
+@const $INITIAL_CAP: usize = 8;
+
+pub @struct List(T: type) {
+    items: ?[]T = null;
+    pub len: usize = 0;
+    allocator: alloc.Allocator;
+
+    # Associated: `List(i64).init(a)` — `T` comes from the type, not the call.
+    @func init(a: alloc.Allocator): List(T) {
+        return List(T){ allocator: a };
+    }
+
+    @func deinit(self: *List(T)) {
+        @if (self.items) |buf| {
+            _ = alloc.free_slice(T, self.allocator, buf);
+        }
+        self.items = null;
+        self.len = 0;
+    }
+
+    @func clear(self: *List(T)) {
+        self.len = 0;
+    }
+
+    @func cap(self: *List(T)): usize {
+        @if (self.items) |buf| {
+            return std.len(buf);
+        }
+        return 0;
+    }
+
+    # Live prefix. `null` when no buffer is owned yet (so `len` is 0).
+    @func slice(self: *List(T)): ?[]T {
+        @if (self.items) |buf| {
+            @if (self.len == 0) {
+                return buf[0..0];
+            }
+            return buf[0..@as(i64, self.len)];
+        }
+        return null;
+    }
+
+    @func ensure(self: *List(T), n: usize): bool {
+        $elem: usize = @as(usize, @sizeOf(T));
+        @if (elem == 0) {
+            return false;
+        }
+        $cur = self.cap();
+        @if (n <= cur) {
+            return true;
+        }
+        $want = n;
+        @if (want < INITIAL_CAP) {
+            want = INITIAL_CAP;
+        }
+        @if (cur > 0) {
+            $doubled = cur * 2;
+            @if (doubled >= cur) {
+                @if (doubled > want) {
+                    want = doubled;
+                }
+            }
+        }
+        $max_bytes: usize = 1 << 62;
+        @if (want > max_bytes / elem) {
+            return false;
+        }
+        $byte_cap: usize = want * elem;
+        @if (self.items) |buf| {
+            $grown = alloc.realloc(self.allocator, @bytesOf(buf), byte_cap);
+            @if (grown) |raw| {
+                self.items = @fromBytes(T, raw);
+                return true;
+            }
+            return false;
+        }
+        $fresh = alloc.alloc_slice(T, self.allocator, want);
+        @if (fresh) |buf| {
+            self.items = buf;
+            return true;
+        }
+        return false;
+    }
+
+    @func append(self: *List(T), value: T): bool {
+        $need = self.len + 1;
+        @if (need < self.len) {
+            return false;
+        }
+        @if (!self.ensure(need)) {
+            return false;
+        }
+        @if (self.items) |buf| {
+            buf[@as(i64, self.len)] = value;
+            self.len = need;
+            return true;
+        }
+        return false;
+    }
+
+    @func append_slice(self: *List(T), values: []T): bool {
+        $n: usize = std.len(values);
+        @if (n == 0) {
+            return true;
+        }
+        $need = self.len + n;
+        @if (need < self.len) {
+            return false;
+        }
+        @if (!self.ensure(need)) {
+            return false;
+        }
+        @if (self.items) |buf| {
+            $i: usize = 0;
+            @for (true) {
+                @if (i >= n) {
+                    break;
+                }
+                buf[@as(i64, self.len + i)] = values[@as(i64, i)];
+                i = i + 1;
+            }
+            self.len = need;
+            return true;
+        }
+        return false;
+    }
+
+    @func pop(self: *List(T)): ?T {
+        @if (self.len == 0) {
+            return null;
+        }
+        @if (self.items) |buf| {
+            self.len = self.len - 1;
+            return buf[@as(i64, self.len)];
+        }
+        return null;
+    }
+
+    @func get(self: *List(T), i: usize): ?T {
+        @if (i >= self.len) {
+            return null;
+        }
+        @if (self.items) |buf| {
+            return buf[@as(i64, i)];
+        }
+        return null;
+    }
+
+    @func set(self: *List(T), i: usize, value: T): bool {
+        @if (i >= self.len) {
+            return false;
+        }
+        @if (self.items) |buf| {
+            buf[@as(i64, i)] = value;
+            return true;
+        }
+        return false;
+    }
+
+    @func insert(self: *List(T), i: usize, value: T): bool {
+        @if (i > self.len) {
+            return false;
+        }
+        $need = self.len + 1;
+        @if (need < self.len) {
+            return false;
+        }
+        @if (!self.ensure(need)) {
+            return false;
+        }
+        @if (self.items) |buf| {
+            $j: usize = self.len;
+            @for (true) {
+                @if (j <= i) {
+                    break;
+                }
+                buf[@as(i64, j)] = buf[@as(i64, j - 1)];
+                j = j - 1;
+            }
+            buf[@as(i64, i)] = value;
+            self.len = need;
+            return true;
+        }
+        return false;
+    }
+
+    @func remove(self: *List(T), i: usize): ?T {
+        @if (i >= self.len) {
+            return null;
+        }
+        @if (self.items) |buf| {
+            $out = buf[@as(i64, i)];
+            $j: usize = i;
+            @for (true) {
+                @if (j + 1 >= self.len) {
+                    break;
+                }
+                buf[@as(i64, j)] = buf[@as(i64, j + 1)];
+                j = j + 1;
+            }
+            self.len = self.len - 1;
+            return out;
+        }
+        return null;
+    }
+
+    # O(1) unordered remove: swap with last, then pop.
+    @func swap_rm(self: *List(T), i: usize): ?T {
+        @if (i >= self.len) {
+            return null;
+        }
+        @if (self.items) |buf| {
+            $out = buf[@as(i64, i)];
+            $last = self.len - 1;
+            @if (i != last) {
+                buf[@as(i64, i)] = buf[@as(i64, last)];
+            }
+            self.len = last;
+            return out;
+        }
+        return null;
+    }
+
+    @func resize(self: *List(T), n: usize, fill: T): bool {
+        @if (n <= self.len) {
+            self.len = n;
+            return true;
+        }
+        @if (!self.ensure(n)) {
+            return false;
+        }
+        @if (self.items) |buf| {
+            $j: usize = self.len;
+            @for (true) {
+                @if (j >= n) {
+                    break;
+                }
+                buf[@as(i64, j)] = fill;
+                j = j + 1;
+            }
+            self.len = n;
+            return true;
+        }
+        return false;
+    }
+}

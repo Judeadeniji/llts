@@ -275,6 +275,44 @@ pub fn emitPlaceLvalue(self: *Emitter, node: *ast_mod.Node) ![]const u8 {
     }
 }
 
+fn unwrapIntFromBool(code: []const u8) ?[]const u8 {
+    const prefix = "@intFromBool(";
+    if (!std.mem.startsWith(u8, code, prefix) or code[code.len - 1] != ')') return null;
+    var depth: usize = 0;
+    var in_str = false;
+    var escaped = false;
+    for (code[prefix.len - 1 ..], prefix.len - 1..) |ch, idx| {
+        if (in_str) {
+            if (escaped) {
+                escaped = false;
+            } else if (ch == '\\') {
+                escaped = true;
+            } else if (ch == '"') {
+                in_str = false;
+            }
+            continue;
+        }
+        if (ch == '"') {
+            in_str = true;
+        } else if (ch == '(') {
+            depth += 1;
+        } else if (ch == ')') {
+            depth -= 1;
+            if (depth == 0) {
+                return if (idx == code.len - 1) code[prefix.len .. code.len - 1] else null;
+            }
+        }
+    }
+    return null;
+}
+
+fn u1ToZigBool(a: std.mem.Allocator, code: []const u8) ![]const u8 {
+    if (unwrapIntFromBool(code)) |inner| {
+        return std.fmt.allocPrint(a, "({s})", .{inner});
+    }
+    return std.fmt.allocPrint(a, "(({s}) != 0)", .{code});
+}
+
 pub fn emitBoolCondition(self: *Emitter, node: *ast_mod.Node, what: []const u8) ![]const u8 {
     const t = try self.valueType(node);
     if (t.may_error) {
@@ -285,7 +323,7 @@ pub fn emitBoolCondition(self: *Emitter, node: *ast_mod.Node, what: []const u8) 
     }
     const code = try expr_mod.emitExpr(self, node);
     // `bool` lowers to `u1`; Zig needs a real `bool` in a condition.
-    return std.fmt.allocPrint(self.arena.allocator(), "(({s}) != 0)", .{code});
+    return u1ToZigBool(self.arena.allocator(), code);
 }
 
 pub fn emitBreak(self: *Emitter, node: *ast_mod.Node, b: *const ast_mod.Break) !void {
@@ -420,7 +458,7 @@ pub fn emitCondition(self: *Emitter, node: *ast_mod.Node) ![]const u8 {
     }
     const code = try expr_mod.emitExpr(self, node);
     // `bool` lowers to `u1`; Zig needs a real `bool` in a condition.
-    return std.fmt.allocPrint(self.arena.allocator(), "(({s}) != 0)", .{code});
+    return u1ToZigBool(self.arena.allocator(), code);
 }
 
 pub fn emitContinue(self: *Emitter, node: *ast_mod.Node, c: *const ast_mod.Continue) !void {
@@ -900,6 +938,7 @@ pub fn emitLineMarker(self: *Emitter, node: *ast_mod.Node) !void {
 /// Emit a machine-readable source marker so a failed Zig compile can be mapped
 /// back to the LLTS statement that produced the generated code.
 fn emitSourceSiteMarker(self: *Emitter, node: *ast_mod.Node) !void {
+    if (self.options.release) return;
     const loc = node.loc();
     if (loc.line == 0) return;
     const file = if (loc.path.len > 0) loc.path else self.current_trace_file;
@@ -1014,6 +1053,7 @@ pub fn emitLocalDeclaration(self: *Emitter, node: *ast_mod.Node, d: *const ast_m
             try self.writer.print("_ = &{s};\n", .{info.zig_name});
         }
         info.zig_name = try std.fmt.allocPrint(a, "{s}.*", .{info.zig_name});
+        info.is_zig_var = true;
         try self.scopes.items[self.scopes.items.len - 1].put(d.name, info);
         return;
     }
@@ -1024,6 +1064,7 @@ pub fn emitLocalDeclaration(self: *Emitter, node: *ast_mod.Node, d: *const ast_m
     // callee may write through the pointer (`&p` out-parameters).
     const addressed = self.state.addressed_decls.contains(d.value) and !self.state.addr_taken_decls.contains(d.value);
     const needs_var = info.reassigned or addressed or (info.assigned and vt.kind != .pointer and vt.kind != .slice and vt.kind != .string);
+    info.is_zig_var = needs_var;
     const kw = if (needs_var) "var" else "const";
     try self.writeIndent();
     try self.writer.print("{s} {s}: {s} = {s};\n", .{ kw, info.zig_name, vt.zig, init_code });

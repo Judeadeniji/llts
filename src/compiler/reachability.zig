@@ -350,6 +350,17 @@ fn selfReceiverTypeName(state: *CompilerState, full_name: []const u8) ?[]const u
     return null;
 }
 
+/// Receiver type assumed from the function's own name (`T::method`). A
+/// module-qualified name (`std/mem/arena.lls::arena_alloc`) is not a method:
+/// stripping its last `::` yields a file key, and treating that as a struct
+/// name silently drops the call target. Only a struct-shaped prefix counts.
+fn receiverTypeFromName(fname: []const u8) ?[]const u8 {
+    const idx = std.mem.lastIndexOf(u8, fname, "::") orelse return null;
+    const prefix = fname[0..idx];
+    if (std.mem.endsWith(u8, prefix, ".lls")) return null;
+    return prefix;
+}
+
 fn noteCall(
     state: *CompilerState,
     func_name: ?[]const u8,
@@ -385,10 +396,7 @@ fn noteCall(
             if (object.* == .primary and object.primary.kind == .identifier and std.mem.eql(u8, object.primary.name, "self")) {
                 if (func_name) |fname| {
                     // Prefer annotated `self: *T` over assuming `fname` is `T::method`.
-                    const type_name = selfReceiverTypeName(state, fname) orelse blk: {
-                        if (std.mem.lastIndexOf(u8, fname, "::")) |idx| break :blk fname[0..idx];
-                        break :blk null;
-                    };
+                    const type_name = selfReceiverTypeName(state, fname) orelse receiverTypeFromName(fname);
                     if (type_name) |tn| {
                         const canon = if (types.lookupStruct(state, tn)) |sd| sd.name else tn;
                         const method_name = try std.fmt.allocPrint(state.allocator, "{s}::{s}", .{ canon, prop });
@@ -409,10 +417,7 @@ fn noteCall(
                     std.mem.eql(u8, inner_mem.object.primary.name, "self"))
                 {
                     if (func_name) |fname| {
-                        const self_type_name = selfReceiverTypeName(state, fname) orelse blk: {
-                            if (std.mem.lastIndexOf(u8, fname, "::")) |idx| break :blk fname[0..idx];
-                            break :blk null;
-                        };
+                        const self_type_name = selfReceiverTypeName(state, fname) orelse receiverTypeFromName(fname);
                         if (self_type_name) |stn| {
                             if (types.lookupStruct(state, stn)) |sd| {
                                 const field_name = inner_mem.property.primary.name;

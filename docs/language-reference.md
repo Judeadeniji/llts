@@ -82,7 +82,7 @@ pub @func main() {
 }
 ```
 
-Native allocation is not currently a core-language operation, and the standard library does not yet provide an allocator. This branch ships only `std/core` and `std/syscall`; `std/syscall/memory` exposes `mmap`, `munmap`, `mremap`, and page-size queries. The bytecode compiler retains the legacy `@new(allocator, T)` intrinsic for VM compatibility, and the native backend rejects it. `defer` and `errdefer` run cleanup on scope exit and on the error path respectively.
+Native allocation is not a core-language operation: allocation lives in the standard library. This branch ships `std/core`, `std/syscall`, and `std/mem`. `std/syscall/memory` exposes `mmap`, `munmap`, `mremap`, and page-size queries; `std/mem` builds on them with a unified `Allocator` interface (`alloc` / `free` / `resize` over `[]u8` plus an alignment), the `std/mem/pages` mmap page primitive and its `PageAllocator`, and a `std/mem/arena` bump allocator composed on any backing allocator. The bytecode compiler retains the legacy `@new(allocator, T)` intrinsic for VM compatibility, and the native backend rejects it. `defer` and `errdefer` run cleanup on scope exit and on the error path respectively.
 
 ## Errors
 

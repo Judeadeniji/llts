@@ -72,11 +72,11 @@ While grammatically accepted by the parser, double typing is redundant boilerpla
 > **Target-Typing vs. Assigning a Shape:** Writing `$b: Point = { x: 3.0, y: 4.0 };` is **not** assigning a structural shape to a nominal struct. The bare literal `{ ... }` has no independent type; the compiler uses contextual target typing to instantiate `Point` directly. In contrast, assigning an already-inferred shape value to a struct (`$s = { x: 3.0, y: 4.0 }; $p: Point = s;`) is strictly forbidden and rejected at compile time. See [Structs vs. Shapes](structs-vs-shapes.md#target-typed-literals-vs-shape-value-assignment) for details.
 
 ### Methods & Receiver Semantics
-Methods are declared inside the `@struct` body using `@func`. The first parameter is always the receiver (`self`):
+Methods are declared inside the `@struct` body using `@func`:
 
 1. **Value Receiver (`self`):** Operates on a copy of the struct or reads fields without modifying the caller's instance:
    ```lls
-   @func length(self): f64 {
+   @func len(self): f64 {
        return (self.x * self.x + self.y * self.y) ** 0.5;
    }
    ```
@@ -89,13 +89,28 @@ Methods are declared inside the `@struct` body using `@func`. The first paramete
    }
    ```
 
+3. **Associated function (no `self`):** A type-level constructor or helper. Call it on the type, not a value — including generic instances:
+   ```lls
+   @func init(a: Allocator): List(T) {
+       return List(T){ allocator: a };
+   }
+   # …
+   $xs = List(i64).init(arena.allocator());
+   ```
+
 ### Method Invocation
-Both value and pointer methods use identical dot syntax (`.`):
+Value and pointer methods use identical dot syntax on a value (`.`):
 
 ```lls
 $p = Point { x: 0.0, y: 0.0 };
 p.translate(5.0, 10.0); # Automatically passes &p for pointer receiver
-print(p.length());
+print(p.len());
+```
+
+Associated functions use the same dot syntax on the **type**:
+
+```lls
+$xs = List(i64).init(a);
 ```
 
 ---

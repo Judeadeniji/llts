@@ -1,0 +1,213 @@
+# std/mem/alloc — the unified allocator interface.
+#
+# An allocator hands out **bytes**, not typed objects. LLTS has no pointer
+# arithmetic and no raw typed-memory construction for ordinary records, so the
+# currency shared by every allocator and its callers is a `[]u8` plus the
+# alignment the caller asked for. Typed code views those bytes back with
+# `@fromBytes` / `@sliceOf`; `allocate_slice` is the ready-made helper.
+#
+# An allocator value is a shape: an opaque context pointer plus three top-level
+# function pointers. Any implementation — OS mapping, arena, free list, slab —
+# produces the same shape, so a consumer takes an `Allocator` and never knows
+# which one it received. There is one wrapper type and no generics involved.
+#
+# Contract for implementors:
+#
+#   * `alloc(ctx, size, align)` returns a block of at least `size` bytes whose
+#     start address is a multiple of `align`, or `null` when it cannot. `align`
+#     is a power of two. The returned slice's length is the block's usable size;
+#     an allocator may round it up (page allocators do), never down.
+#   * `free(ctx, block)` releases a block previously returned by `alloc` — pass
+#     that exact slice, not a sub-slice. It reports whether the memory was
+#     released immediately; a bump allocator legitimately returns `false`.
+#   * `resize(ctx, block, new_size, align)` grows or shrinks a block, keeping
+#     its contents. It may move the block (a page allocator uses `mremap`): when
+#     it returns a slice, the contents live there and the original block must
+#     not be used again. Returning `null` leaves the original block untouched
+#     and valid. The returned slice may be longer than `new_size`, never
+#     shorter. `reallocate` is the copy-based fallback for allocators that
+#     cannot resize.
+#
+# A size of zero is never allocated: `alloc` returns `null` and callers treat a
+# zero-length request as "nothing to do".
+
+@const $std = @import("std/core");
+
+# The alignment `allocate` / `reallocate` use when the caller does not care:
+# one machine word, wide enough for every scalar type.
+pub @const $DEFAULT_ALIGN: usize = 8;
+
+# The interface every allocator implements. `ctx` points at the allocator's own
+# state; `ctx_ref` recovers a typed handle from it inside an implementation.
+pub @type Allocator = {
+    ctx: *u8;
+    alloc: @func(*u8, usize, usize): ?[]u8;
+    free: @func(*u8, []u8): bool;
+    resize: @func(*u8, []u8, usize, usize): ?[]u8;
+};
+
+# Recover the typed allocator state behind an opaque context pointer. This is
+# the pointer <-> integer round trip that keeps `Allocator` free of generics:
+# the vtable functions know their own concrete type, callers only see `*u8`.
+pub @func ctx_ref(T: type, ctx: *u8): *T {
+    return @ptrFromInt(*T, @addrOf(ctx));
+}
+
+# A block's length in bytes, as the machine-word type the allocator API uses.
+# (`block.len` is an `i64`; the allocator contract speaks `usize`.)
+pub @func length(block: []u8): usize {
+    return std.len(block);
+}
+
+# Address of the first byte of a writable slice, as an integer.
+pub @func base_addr(block: []u8): usize {
+    return @as(usize, @addrOf(&block[0]));
+}
+
+# Round `value` up to the next multiple of `align` (a power of two).
+pub @func align_up(value: usize, align: usize): usize {
+    @if (align <= 1) {
+        return value;
+    }
+    return (value + align - 1) / align * align;
+}
+
+# Whether `value` is already a multiple of `align`.
+pub @func is_aligned(value: usize, align: usize): bool {
+    @if (align <= 1) {
+        return true;
+    }
+    return value / align * align == value;
+}
+
+# Short names are preferred (`alloc`, `free`, `realloc`, …). Longer aliases
+# below keep older call sites working.
+
+# Allocate `size` bytes at the default alignment.
+pub @func alloc(a: Allocator, size: usize): ?[]u8 {
+    return a.alloc(a.ctx, size, DEFAULT_ALIGN);
+}
+
+# Allocate `size` bytes starting on an `align`-byte boundary.
+pub @func alloc_aligned(a: Allocator, size: usize, align: usize): ?[]u8 {
+    return a.alloc(a.ctx, size, align);
+}
+
+# Allocate `size` zeroed bytes at the default alignment.
+pub @func alloc_zeroed(a: Allocator, size: usize): ?[]u8 {
+    $block = alloc(a, size);
+    @if (block) |bytes| {
+        @memset(bytes, 0);
+        return bytes;
+    } @else {
+        return null;
+    }
+}
+
+# Allocate `count` elements of `T` and return them as a typed slice. The block
+# is aligned to `T`'s natural alignment, so the `@fromBytes` view is exact.
+# A zero count, a zero-sized `T`, or a byte-length that would overflow `usize`
+# returns `null` rather than wrapping.
+pub @func alloc_slice(T: type, a: Allocator, count: usize): ?[]T {
+    @if (count == 0) {
+        return null;
+    }
+    $elem: usize = @as(usize, @sizeOf(T));
+    @if (elem == 0) {
+        return null;
+    }
+    # Reject `count * elem` that would overflow. Stay inside the positive
+    # i64 range so the check is honest on both signed diagnostics and usize.
+    $max_bytes: usize = 1 << 62;
+    @if (count > max_bytes / elem) {
+        return null;
+    }
+    $size: usize = count * elem;
+    $align: usize = @as(usize, @alignOf(T));
+    $bytes = alloc_aligned(a, size, align);
+    @if (bytes) |raw| {
+        return @fromBytes(T, raw);
+    } @else {
+        return null;
+    }
+}
+
+# Release a block returned by `alloc` / `alloc_aligned`.
+pub @func free(a: Allocator, block: []u8): bool {
+    @if (length(block) == 0) {
+        return false;
+    }
+    return a.free(a.ctx, block);
+}
+
+# Release a typed slice returned by `alloc_slice`.
+pub @func free_slice(T: type, a: Allocator, items: []T): bool {
+    @if (items.len == 0) {
+        return false;
+    }
+    return a.free(a.ctx, @bytesOf(items));
+}
+
+# Try to resize without copying. A `null` result means the block is unchanged;
+# a result may be at a different address than `block`.
+pub @func resize(a: Allocator, block: []u8, new_size: usize): ?[]u8 {
+    @if (length(block) == 0) {
+        return null;
+    }
+    return a.resize(a.ctx, block, new_size, DEFAULT_ALIGN);
+}
+
+# Resize a block, moving it when the allocator cannot do it in place. On
+# success the original block is released and the caller must keep only the
+# returned slice; on failure the original block is untouched.
+pub @func realloc(a: Allocator, block: []u8, new_size: usize): ?[]u8 {
+    @if (length(block) == 0) {
+        return alloc(a, new_size);
+    }
+    @if (new_size == 0) {
+        _ = free(a, block);
+        return null;
+    }
+    $in_place = resize(a, block, new_size);
+    @if (in_place) |grown| {
+        return grown;
+    }
+    $fresh = alloc(a, new_size);
+    @if (fresh) |dst| {
+        $keep: i64 = block.len;
+        @if (@as(i64, new_size) < keep) {
+            keep = @as(i64, new_size);
+        }
+        @memcpy(dst[0..keep], block[0..keep]);
+        _ = free(a, block);
+        return dst;
+    } @else {
+        return null;
+    }
+}
+
+# Longer aliases — prefer the short names above.
+pub @func allocate(a: Allocator, size: usize): ?[]u8 {
+    return alloc(a, size);
+}
+pub @func allocate_aligned(a: Allocator, size: usize, align: usize): ?[]u8 {
+    return alloc_aligned(a, size, align);
+}
+pub @func allocate_zeroed(a: Allocator, size: usize): ?[]u8 {
+    return alloc_zeroed(a, size);
+}
+pub @func allocate_slice(T: type, a: Allocator, count: usize): ?[]T {
+    return alloc_slice(T, a, count);
+}
+pub @func release(a: Allocator, block: []u8): bool {
+    return free(a, block);
+}
+pub @func release_slice(T: type, a: Allocator, items: []T): bool {
+    return free_slice(T, a, items);
+}
+pub @func try_resize(a: Allocator, block: []u8, new_size: usize): ?[]u8 {
+    return resize(a, block, new_size);
+}
+pub @func reallocate(a: Allocator, block: []u8, new_size: usize): ?[]u8 {
+    return realloc(a, block, new_size);
+}

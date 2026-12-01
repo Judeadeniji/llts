@@ -139,6 +139,23 @@ pub fn emitEntry(self: *Emitter) !void {
     try self.writer.writeAll("}\n");
 }
 
+fn emitFramePrologue(self: *Emitter, func_name: []const u8, file: []const u8) !void {
+    self.current_trace_func = func_name;
+    self.current_trace_file = file;
+    if (self.options.release) {
+        try self.writeIndent();
+        try self.writer.writeAll("const _mark = ctx.enterFrame();\n");
+        try self.writeIndent();
+        try self.writer.writeAll("defer ctx.leaveFrame(_mark);\n");
+        return;
+    }
+    const entry_site = try self.addTraceSite(func_name, file, 0, 0);
+    try self.writeIndent();
+    try self.writer.print("const _mark = try ctx.enterFunction({d});\n", .{entry_site});
+    try self.writeIndent();
+    try self.writer.writeAll("defer ctx.leaveFunction(_mark);\n");
+}
+
 pub fn emitFunction(self: *Emitter, name: []const u8, def: state_mod.FunctionDef) !void {
     if (def.node.* != .function_decl) {
         return self.failAt(def.node, "native backend cannot emit non-function '{s}'", .{name});
@@ -162,21 +179,18 @@ pub fn emitFunction(self: *Emitter, name: []const u8, def: state_mod.FunctionDef
     self.indent = 1;
 
     const file = if (f.loc.path.len > 0) f.loc.path else self.doc.path;
-    self.current_trace_func = name;
-    self.current_trace_file = file;
-    const entry_site = try self.addTraceSite(name, file, 0, 0);
-    try self.writeIndent();
-    try self.writer.print("const _mark = try ctx.enterFunction({d});\n", .{entry_site});
-    try self.writeIndent();
-    try self.writer.writeAll("defer ctx.leaveFunction(_mark);\n");
+    try emitFramePrologue(self, name, file);
     try emitClosureEnvLocals(self, def.closure_ids.items);
 
-    // Parameters: copy mutable ones into locals; silence unread ones.
+    // Parameters: copy mutable ones into locals; silence unread ones. Zig
+    // rejects an unused parameter and rejects `_ = param;` ("pointless discard
+    // of function parameter"), but accepts `_ = &param;`.
     for (self.params.items) |p| {
         const b = self.scopes.items[0].get(p.name).?;
         const needs_var = b.reassigned or (b.assigned and p.kind != .pointer and p.kind != .slice and p.kind != .string);
         if (needs_var) {
             b.zig_name = try self.localName(p.name);
+            b.is_zig_var = true;
             try self.writeIndent();
             try self.writer.print("var {s}: {s} = {s};\n", .{ b.zig_name, p.zig, p.arg_name });
             if (!b.read) {
@@ -185,7 +199,7 @@ pub fn emitFunction(self: *Emitter, name: []const u8, def: state_mod.FunctionDef
             }
         } else if (!b.read) {
             try self.writeIndent();
-            try self.writer.print("_ = {s};\n", .{p.arg_name});
+            try self.writer.print("_ = &{s};\n", .{p.arg_name});
         }
     }
 
@@ -347,13 +361,7 @@ fn emitSingleClosure(self: *Emitter, info: state_mod.ClosureInfo) !void {
     self.indent = 1;
 
     const file = if (f.loc.path.len > 0) f.loc.path else self.doc.path;
-    self.current_trace_func = info.name;
-    self.current_trace_file = file;
-    const entry_site = try self.addTraceSite(info.name, file, 0, 0);
-    try self.writeIndent();
-    try self.writer.print("const _mark = try ctx.enterFunction({d});\n", .{entry_site});
-    try self.writeIndent();
-    try self.writer.writeAll("defer ctx.leaveFunction(_mark);\n");
+    try emitFramePrologue(self, info.name, file);
     try emitClosureEnvLocals(self, info.child_closure_ids.items);
 
     // The context is always consumed by the frame bookkeeping above; the
@@ -387,7 +395,9 @@ fn emitSingleClosure(self: *Emitter, info: state_mod.ClosureInfo) !void {
         }
     }
 
-    // Parameters: copy mutable ones into locals; silence unread ones.
+    // Parameters: copy mutable ones into locals; silence unread ones. Zig
+    // rejects an unused parameter and rejects `_ = param;` ("pointless discard
+    // of function parameter"), but accepts `_ = &param;`.
     for (self.params.items) |p| {
         const b = self.scopes.items[0].get(p.name).?;
         const needs_var = b.reassigned or (b.assigned and p.kind != .pointer and p.kind != .slice and p.kind != .string);
@@ -401,7 +411,7 @@ fn emitSingleClosure(self: *Emitter, info: state_mod.ClosureInfo) !void {
             }
         } else if (!b.read) {
             try self.writeIndent();
-            try self.writer.print("_ = {s};\n", .{p.arg_name});
+            try self.writer.print("_ = &{s};\n", .{p.arg_name});
         }
     }
 

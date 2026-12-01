@@ -1,0 +1,318 @@
+# std/mem/heap — size-class freelist allocator over a backing `Allocator`.
+#
+# The heap is the general-purpose composer: small requests go through segregated
+# free lists (powers of two from 16 to 2048), large requests go straight to the
+# backing allocator with a header immediately before the user region so `free`
+# can unmap the exact mapping. Empty free lists are refilled one backing page at
+# a time; `deinit` hands every small page back. Large mappings are released on
+# `free` (a live large block at `deinit` is a caller leak).
+#
+# Prefer an arena when lifetimes are bulk-scoped — it is cheaper and does not
+# fragment. Use the heap when frees are independent.
+
+@const $alloc = @import("std/mem/alloc");
+@const $pages = @import("std/mem/pages");
+@const $std = @import("std/core");
+
+# Number of segregated size classes. Class `i` holds blocks of `16 << i` bytes
+# (16, 32, 64, 128, 256, 512, 1024, 2048).
+pub @const $CLASS_COUNT: usize = 8;
+
+# Largest size class; anything above goes through the large path.
+pub @const $MAX_SMALL: usize = 16 << 7;
+
+# Alignment of the page-run and large-block headers.
+@const $HDR_ALIGN: usize = 16;
+
+@struct FreeNode {
+    next: ?*FreeNode;
+}
+
+# Lives at the start of every page the freelist carved into slots.
+@struct PageRec {
+    next: ?*PageRec;
+    base: usize;
+    len: usize;
+}
+
+# Sits immediately before the user region of every large mapping.
+@struct LargeHead {
+    base: usize;
+    total_len: usize;
+}
+
+pub @struct Heap {
+    backing: alloc.Allocator;
+    page_size: usize;
+    free: [8]?*FreeNode;
+    pages: ?*PageRec;
+
+    @func allocator(self: *Heap): alloc.Allocator {
+        return interface(self);
+    }
+
+    @func deinit(self: *Heap) {
+        heap_deinit(self);
+    }
+}
+
+pub @func init(backing: alloc.Allocator): Heap {
+    return Heap {
+        backing: backing,
+        page_size: pages.page_size(),
+        free: @zeroed([8]?*FreeNode),
+        pages: null,
+    };
+}
+
+pub @func init_pages(page_alloc: *pages.PageAllocator): Heap {
+    return init(pages.interface(page_alloc));
+}
+
+pub @func interface(self: *Heap): alloc.Allocator {
+    return alloc.Allocator {
+        ctx: @ptrFromInt(*u8, @addrOf(self)),
+        alloc: heap_alloc,
+        free: heap_free,
+        resize: heap_resize,
+    };
+}
+
+@func class_size(index: usize): usize {
+    return 16 << index;
+}
+
+# Smallest class index whose block fits `size`, or `CLASS_COUNT` when none do.
+@func class_for(size: usize): usize {
+    @for (0..CLASS_COUNT) |i| {
+        $index: usize = @as(usize, i);
+        @if (class_size(index) >= size) {
+            return index;
+        }
+    }
+    return CLASS_COUNT;
+}
+
+@func free_slot(self: *Heap, index: usize): ?*FreeNode {
+    return self.free[@as(i64, index)];
+}
+
+@func set_free_slot(self: *Heap, index: usize, node: ?*FreeNode) {
+    self.free[@as(i64, index)] = node;
+}
+
+@func page_header_size(): usize {
+    return alloc.align_up(@as(usize, @sizeOf(PageRec)), HDR_ALIGN);
+}
+
+@func large_header_size(): usize {
+    return alloc.align_up(@as(usize, @sizeOf(LargeHead)), HDR_ALIGN);
+}
+
+# Push every slot of a fresh page onto `free[index]`.
+@func refill(self: *Heap, index: usize): bool {
+    $cs = class_size(index);
+    $hs = page_header_size();
+    @if (hs + cs > self.page_size) {
+        return false;
+    }
+    $block = alloc.allocate_aligned(self.backing, self.page_size, self.page_size);
+    @if (block) |bytes| {
+        $base = alloc.base_addr(bytes);
+        $len = std.len(bytes);
+        $rec: *PageRec = @ptrFromInt(*PageRec, base);
+        rec.next = self.pages;
+        rec.base = base;
+        rec.len = len;
+        self.pages = rec;
+
+        $slot = alloc.align_up(base + hs, cs);
+        $end = base + len;
+        $head: ?*FreeNode = free_slot(self, index);
+        @for (true) {
+            @if (slot + cs > end) {
+                break;
+            }
+            $node: *FreeNode = @ptrFromInt(*FreeNode, slot);
+            node.next = head;
+            head = node;
+            slot = slot + cs;
+        }
+        set_free_slot(self, index, head);
+        return head != null;
+    } @else {
+        return false;
+    }
+}
+
+@func alloc_small(self: *Heap, index: usize): ?[]u8 {
+    @if (free_slot(self, index) == null) {
+        @if (!refill(self, index)) {
+            return null;
+        }
+    }
+    @if (free_slot(self, index)) |node| {
+        set_free_slot(self, index, node.next);
+        $cs = class_size(index);
+        $addr: usize = @as(usize, @addrOf(node));
+        return @sliceOf(@ptrFromInt(*u8, addr), cs);
+    }
+    return null;
+}
+
+@func alloc_large(self: *Heap, size: usize, align: usize): ?[]u8 {
+    $hs = large_header_size();
+    $need_align = align;
+    @if (need_align < HDR_ALIGN) {
+        need_align = HDR_ALIGN;
+    }
+    # Reserve enough that an aligned user region of `size` bytes exists after
+    # the header: `hs` plus up to `need_align - 1` bytes of padding.
+    $want = hs + need_align + size;
+    $block = alloc.allocate_aligned(self.backing, want, self.page_size);
+    @if (block) |bytes| {
+        $base = alloc.base_addr(bytes);
+        $len = std.len(bytes);
+        $user = alloc.align_up(base + hs, need_align);
+        @if (user + size > base + len || user < base + hs) {
+            _ = self.backing.free(self.backing.ctx, bytes);
+            return null;
+        }
+        $head: *LargeHead = @ptrFromInt(*LargeHead, user - hs);
+        head.base = base;
+        head.total_len = len;
+        $usable = (base + len) - user;
+        return @sliceOf(@ptrFromInt(*u8, user), usable);
+    } @else {
+        return null;
+    }
+}
+
+@func free_large(self: *Heap, block: []u8): bool {
+    $hs = large_header_size();
+    $addr = alloc.base_addr(block);
+    @if (addr < hs) {
+        return false;
+    }
+    $head: *LargeHead = @ptrFromInt(*LargeHead, addr - hs);
+    $base = head.base;
+    $total = head.total_len;
+    @if (total < hs || base > addr - hs || base + total < addr + alloc.length(block)) {
+        return false;
+    }
+    $full: []u8 = @sliceOf(@ptrFromInt(*u8, base), total);
+    return self.backing.free(self.backing.ctx, full);
+}
+
+pub @func heap_allocate(self: *Heap, size: usize, align: usize): ?[]u8 {
+    @if (size == 0 || align == 0) {
+        return null;
+    }
+    @if ((align & (align - 1)) != 0) {
+        return null;
+    }
+    $need = size;
+    @if (align > need) {
+        need = align;
+    }
+    $index = class_for(need);
+    @if (index < CLASS_COUNT) {
+        return alloc_small(self, index);
+    }
+    return alloc_large(self, size, align);
+}
+
+pub @func heap_deinit(self: *Heap) {
+    $cur: ?*PageRec = self.pages;
+    @for (true) {
+        @if (cur) |rec| {
+            $next: ?*PageRec = rec.next;
+            $block: []u8 = @sliceOf(@ptrFromInt(*u8, rec.base), rec.len);
+            _ = self.backing.free(self.backing.ctx, block);
+            cur = next;
+        } @else {
+            break;
+        }
+    }
+    self.pages = null;
+    self.free = @zeroed([8]?*FreeNode);
+}
+
+@func heap_alloc(ctx: *u8, size: usize, align: usize): ?[]u8 {
+    $self = alloc.ctx_ref(Heap, ctx);
+    return heap_allocate(self, size, align);
+}
+
+@func heap_free(ctx: *u8, block: []u8): bool {
+    $len = alloc.length(block);
+    @if (len == 0) {
+        return false;
+    }
+    $self = alloc.ctx_ref(Heap, ctx);
+    @if (len > MAX_SMALL) {
+        return free_large(self, block);
+    }
+    $index = class_for(len);
+    @if (index >= CLASS_COUNT || class_size(index) != len) {
+        # Not an exact size-class block — reject rather than corrupt a list.
+        return false;
+    }
+    $node: *FreeNode = @ptrFromInt(*FreeNode, alloc.base_addr(block));
+    node.next = free_slot(self, index);
+    set_free_slot(self, index, node);
+    return true;
+}
+
+@func heap_resize(ctx: *u8, block: []u8, new_size: usize, align: usize): ?[]u8 {
+    $len = alloc.length(block);
+    @if (len == 0 || new_size == 0 || align == 0) {
+        return null;
+    }
+    @if ((align & (align - 1)) != 0) {
+        return null;
+    }
+    $addr = alloc.base_addr(block);
+    @if (!alloc.is_aligned(addr, align)) {
+        return null;
+    }
+    $self = alloc.ctx_ref(Heap, ctx);
+    @if (len > MAX_SMALL) {
+        $hs = large_header_size();
+        @if (addr < hs) {
+            return null;
+        }
+        $head: *LargeHead = @ptrFromInt(*LargeHead, addr - hs);
+        $base = head.base;
+        $total = head.total_len;
+        $user_off = addr - base;
+        $want = user_off + new_size;
+        $old: []u8 = @sliceOf(@ptrFromInt(*u8, base), total);
+        $grown = self.backing.resize(self.backing.ctx, old, want, self.page_size);
+        @if (grown) |nb| {
+            $new_base = alloc.base_addr(nb);
+            $new_len = std.len(nb);
+            $new_addr = new_base + user_off;
+            $new_head: *LargeHead = @ptrFromInt(*LargeHead, new_addr - hs);
+            new_head.base = new_base;
+            new_head.total_len = new_len;
+            $usable = new_len - user_off;
+            @if (usable >= new_size) {
+                return @sliceOf(@ptrFromInt(*u8, new_addr), usable);
+            }
+        }
+        return null;
+    }
+    # Small block: stay in-place when the existing class still fits.
+    $index = class_for(len);
+    @if (index >= CLASS_COUNT || class_size(index) != len) {
+        return null;
+    }
+    $need = new_size;
+    @if (align > need) {
+        need = align;
+    }
+    @if (need <= len) {
+        return block;
+    }
+    return null;
+}

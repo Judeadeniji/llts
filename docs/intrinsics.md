@@ -430,4 +430,4 @@ $ptr = @new(allocator, StructType);
 ```
 
 - **Backend:** Bytecode VM only.
-- **Native Status:** The native backend **rejects** `@new`. No standard-library allocator is currently provided; native allocation will be built on the page mappings in `std/syscall/memory` plus new raw-memory primitives.
+- **Native Status:** The native backend **rejects** `@new`. Native allocation goes through the standard library instead: `std/mem` provides the unified `Allocator` interface, the `std/mem/pages` mmap page primitive, and a `std/mem/arena` bump allocator (see `docs/design/allocators.md`).

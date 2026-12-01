@@ -103,7 +103,9 @@ fn parseTypeOperand(self: *Parser) ParseError!*Node {
                 _ = self.advance();
                 has_const = true;
             }
-            const elem = try parseType(self);
+            // `|` is the outermost type operator: `[]u8 | E` is a fallible
+            // slice, not a slice of `u8 | E`. `&` still binds inside.
+            const elem = try parseIntersection(self);
             var is_const = false;
             if (has_const) {
                 // `[]const []T` qualifies the element; `[]const u8` is spelled
@@ -291,7 +293,7 @@ fn parseArrayElem(self: *Parser, start: ctx.Token, length_text: []const u8) Pars
         _ = self.advance();
         has_const = true;
     }
-    const elem = try parseType(self);
+    const elem = try parseIntersection(self);
     var is_const = false;
     if (has_const) {
         if (elem.* == .array_type) {

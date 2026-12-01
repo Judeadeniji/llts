@@ -71,7 +71,7 @@ pub fn add(a: i64, b: i64) ArithError!i64 {
     return checkedI64(.add, a, b);
 }
 
-pub fn addWrap(a: i64, b: i64) i64 {
+pub inline fn addWrap(a: i64, b: i64) i64 {
     return a +% b;
 }
 
@@ -79,7 +79,7 @@ pub fn sub(a: i64, b: i64) ArithError!i64 {
     return checkedI64(.sub, a, b);
 }
 
-pub fn subWrap(a: i64, b: i64) i64 {
+pub inline fn subWrap(a: i64, b: i64) i64 {
     return a -% b;
 }
 
@@ -87,7 +87,7 @@ pub fn mul(a: i64, b: i64) ArithError!i64 {
     return checkedI64(.mul, a, b);
 }
 
-pub fn mulWrap(a: i64, b: i64) i64 {
+pub inline fn mulWrap(a: i64, b: i64) i64 {
     return a *% b;
 }
 
@@ -153,19 +153,19 @@ pub fn shr(a: i64, b: i64) ArithError!i64 {
     return a >> @intCast(b); // arithmetic shift, VM parity
 }
 
-pub fn band(a: i64, b: i64) i64 {
+pub inline fn band(a: i64, b: i64) i64 {
     return a & b;
 }
 
-pub fn bor(a: i64, b: i64) i64 {
+pub inline fn bor(a: i64, b: i64) i64 {
     return a | b;
 }
 
-pub fn bxor(a: i64, b: i64) i64 {
+pub inline fn bxor(a: i64, b: i64) i64 {
     return a ^ b;
 }
 
-pub fn bnot(a: i64) i64 {
+pub inline fn bnot(a: i64) i64 {
     return ~a;
 }
 
@@ -256,7 +256,7 @@ pub fn addChecked(width: Width, a: i64, b: i64) ArithError!i64 {
     return typedArith(.add, width, a, b, true);
 }
 
-pub fn addWrapped(width: Width, a: i64, b: i64) i64 {
+pub inline fn addWrapped(width: Width, a: i64, b: i64) i64 {
     return typedArith(.add, width, a, b, false) catch unreachable;
 }
 
@@ -264,7 +264,7 @@ pub fn subChecked(width: Width, a: i64, b: i64) ArithError!i64 {
     return typedArith(.sub, width, a, b, true);
 }
 
-pub fn subWrapped(width: Width, a: i64, b: i64) i64 {
+pub inline fn subWrapped(width: Width, a: i64, b: i64) i64 {
     return typedArith(.sub, width, a, b, false) catch unreachable;
 }
 
@@ -272,13 +272,13 @@ pub fn mulChecked(width: Width, a: i64, b: i64) ArithError!i64 {
     return typedArith(.mul, width, a, b, true);
 }
 
-pub fn mulWrapped(width: Width, a: i64, b: i64) i64 {
+pub inline fn mulWrapped(width: Width, a: i64, b: i64) i64 {
     return typedArith(.mul, width, a, b, false) catch unreachable;
 }
 
 /// Typed `<` (`OP_LT_TYPED` parity): exact i64 comparison, width unused for
 /// the raw comparison itself.
-pub fn ltWidth(width: Width, a: i64, b: i64) bool {
+pub inline fn ltWidth(width: Width, a: i64, b: i64) bool {
     _ = width;
     return a < b;
 }
@@ -287,15 +287,15 @@ pub fn ltWidth(width: Width, a: i64, b: i64) bool {
 
 /// f64 ops (`binArith` float path): div/mod trap on zero, pow via
 /// std.math.pow, mod is `@mod` (floored) not `@rem`.
-pub fn addF64(a: f64, b: f64) f64 {
+pub inline fn addF64(a: f64, b: f64) f64 {
     return a + b;
 }
 
-pub fn subF64(a: f64, b: f64) f64 {
+pub inline fn subF64(a: f64, b: f64) f64 {
     return a - b;
 }
 
-pub fn mulF64(a: f64, b: f64) f64 {
+pub inline fn mulF64(a: f64, b: f64) f64 {
     return a * b;
 }
 
@@ -313,20 +313,20 @@ pub fn powF64(a: f64, b: f64) f64 {
     return std.math.pow(f64, a, b);
 }
 
-pub fn negF64(a: f64) f64 {
+pub inline fn negF64(a: f64) f64 {
     return -a;
 }
 
 /// f32 ops — preserved f32 arithmetic when both sides are f32 (VM parity).
-pub fn addF32(a: f32, b: f32) f32 {
+pub inline fn addF32(a: f32, b: f32) f32 {
     return a + b;
 }
 
-pub fn subF32(a: f32, b: f32) f32 {
+pub inline fn subF32(a: f32, b: f32) f32 {
     return a - b;
 }
 
-pub fn mulF32(a: f32, b: f32) f32 {
+pub inline fn mulF32(a: f32, b: f32) f32 {
     return a * b;
 }
 
@@ -344,7 +344,7 @@ pub fn powF32(a: f32, b: f32) f32 {
     return @floatCast(std.math.pow(f64, a, b));
 }
 
-pub fn negF32(a: f32) f32 {
+pub inline fn negF32(a: f32) f32 {
     return -a;
 }
 
@@ -353,65 +353,65 @@ pub fn negF32(a: f32) f32 {
 /// Numeric `<`/`<=`/`>`/`>=` on i64 (exact; the VM's untyped path routes
 /// through f64 and loses precision above 2^53 — a VM bug the native backend
 /// does not inherit).
-pub fn ltI64(a: i64, b: i64) bool {
+pub inline fn ltI64(a: i64, b: i64) bool {
     return a < b;
 }
 
-pub fn leI64(a: i64, b: i64) bool {
+pub inline fn leI64(a: i64, b: i64) bool {
     return a <= b;
 }
 
-pub fn gtI64(a: i64, b: i64) bool {
+pub inline fn gtI64(a: i64, b: i64) bool {
     return a > b;
 }
 
-pub fn geI64(a: i64, b: i64) bool {
+pub inline fn geI64(a: i64, b: i64) bool {
     return a >= b;
 }
 
-pub fn ltF64(a: f64, b: f64) bool {
+pub inline fn ltF64(a: f64, b: f64) bool {
     return a < b;
 }
 
-pub fn leF64(a: f64, b: f64) bool {
+pub inline fn leF64(a: f64, b: f64) bool {
     return a <= b;
 }
 
-pub fn gtF64(a: f64, b: f64) bool {
+pub inline fn gtF64(a: f64, b: f64) bool {
     return a > b;
 }
 
-pub fn geF64(a: f64, b: f64) bool {
+pub inline fn geF64(a: f64, b: f64) bool {
     return a >= b;
 }
 
-pub fn ltF32(a: f32, b: f32) bool {
+pub inline fn ltF32(a: f32, b: f32) bool {
     return a < b;
 }
 
-pub fn leF32(a: f32, b: f32) bool {
+pub inline fn leF32(a: f32, b: f32) bool {
     return a <= b;
 }
 
-pub fn gtF32(a: f32, b: f32) bool {
+pub inline fn gtF32(a: f32, b: f32) bool {
     return a > b;
 }
 
-pub fn geF32(a: f32, b: f32) bool {
+pub inline fn geF32(a: f32, b: f32) bool {
     return a >= b;
 }
 
 // --- Equality --------------------------------------------------------------
 
-pub fn eqI64(a: i64, b: i64) bool {
+pub inline fn eqI64(a: i64, b: i64) bool {
     return a == b;
 }
 
-pub fn eqF64(a: f64, b: f64) bool {
+pub inline fn eqF64(a: f64, b: f64) bool {
     return a == b;
 }
 
-pub fn eqBool(a: bool, b: bool) bool {
+pub inline fn eqBool(a: bool, b: bool) bool {
     return a == b;
 }
 

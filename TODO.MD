@@ -39,10 +39,11 @@ Zig implementation. The TypeScript prototype/reference is [`llts-js`](../llts-js
 ### Standard Library (`std/`) — in progress, not language core
 
 - Imports use explicit paths (e.g. `@import("std/syscall")`); no short-name aliases in the compiler.
-- Only `std/core` and `std/syscall` exist on this branch. The earlier `std/math`, `std/string`, `std/fmt`, `std/log`, `std/slog`, `std/mem`, and `std/io` modules were removed in `16874e6`; do not treat them as available.
+- `std/core`, `std/syscall`, and `std/mem` exist on this branch. The earlier `std/math`, `std/string`, `std/fmt`, `std/log`, `std/slog`, and `std/io` modules were removed in `16874e6`; do not treat them as available.
 - [x] `std/core`: generic `len`.
 - [x] `std/syscall`: raw `call` + typed POSIX wrappers (`read`/`write`/`open`/…) and host `SYS_*` / `O_*` constants. Area modules live under `std/syscall/` and are re-exported by the facade.
-- [ ] `std/mem`: allocator and arena helpers. Blocked on raw typed-memory construction; tracked in #36 and #38.
+- [x] `std/mem`: unified `Allocator` interface over byte blocks, the mmap page primitive (`map`/`unmap`/`discard`/`map_aligned` + `PageAllocator`), an arena (bump + chunk doubling + discard-on-reset), and a size-class freelist heap. Design note: `docs/design/allocators.md`.
+- [x] `std/list`: growable typed `List(T)` over any `Allocator` (ensure/append/insert/remove/resize, OOM-safe).
 - [ ] `std/string`, `std/fmt`, `std/io`, `std/math`, `std/log`, `std/slog`: removed with the old standard library; to be rebuilt on the syscall/base layer.
 
 ### Tooling
@@ -264,8 +265,10 @@ Forcing function: keep writing the self-hosted compiler. Whatever that parser ca
 
 - [x] **Function types** — e.g. `$f: @func(i64): i64`. First-class functions exist; their types do not. (Also listed under `@type` ship order.)
 - [x] **Nested / capturing functions** — done (`d3c2bf8`, `98f2629`): anonymous `@func(...)` closures capture enclosing bindings; mutated captures are promoted to shared cells; escaping closures get immortal environments while non-escaping ones use stack environments and devirtualized direct calls, including immediate invocation. Documented in `docs/functional-and-pipes.md` §1.6 and §7.1.
-- [ ] **Allocator / Reader / Writer without generics** — either small interfaces/vtables, or stay concrete (`mem.Arena` + `[]T` only).
-- [x] **`std/list` / `std/map` / `std/buffer` arena-backed** — require `Arena` (or immortal escape hatch); element storage in arena bump; free via `reset`/`deinit`.
+- [x] **Allocator without generics** — the `std/mem` `Allocator` shape: opaque context pointer + three top-level function pointers, implemented by the page primitive, the arena, and the freelist heap (`docs/design/allocators.md`).
+- [ ] **Reader / Writer without generics** — either small interface shapes, or stay concrete.
+- [x] **`std/list`** — growable `List(T)` over the unified `Allocator` (`std/list.lls`).
+- [ ] **`std/map` / `std/buffer`** — next containers; buffer may thin-wrap `List(u8)`.
 
 #### Tagged data (done — enums + struct unions)
 

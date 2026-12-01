@@ -1637,3 +1637,339 @@ test "native execution: @memcpy and @memset over arrays and slices" {
     ;
     try expectNativeStdout(allocator, src, "1 4\n9 9\n1 4\n7 8\n5 6\n");
 }
+
+test "native execution: std/mem page primitive maps, discards, and unmaps" {
+    const allocator = std.testing.allocator;
+    const src =
+        \\@const $mem = @import("std/mem");
+        \\
+        \\pub @func main() {
+        \\    $mapping = mem.pages.map(1)?;
+        \\    $b = mapping.bytes;
+        \\    b[0] = 65;
+        \\    b[b.len - 1] = 90;
+        \\    print(b.len, b[0], b[b.len - 1]);
+        \\
+        \\    $discarded = mem.pages.discard(b);
+        \\    print(@isError(discarded));
+        \\    print(b[0]);
+        \\
+        \\    mem.pages.unmap(b)?;
+        \\    $empty = mem.pages.map_bytes(0);
+        \\    print(empty == null);
+        \\}
+    ;
+    try expectNativeStdout(allocator, src, "4096 65 90\n0\n0\n1\n");
+}
+
+test "native execution: std/mem allocator interface, arena, and reallocate" {
+    const allocator = std.testing.allocator;
+    const src =
+        \\@const $mem = @import("std/mem");
+        \\
+        \\pub @func main() {
+        \\    print("pages", mem.pages.page_size() > 0, mem.pages.pages_for(1), mem.pages.pages_for(mem.pages.page_size() + 1));
+        \\
+        \\    # The page primitive behind the unified interface.
+        \\    $page_alloc = mem.pages.init();
+        \\    $os = page_alloc.allocator();
+        \\    $block = mem.alloc.allocate(os, 100);
+        \\    @if (block) |b| {
+        \\        print(b.len >= 100, mem.alloc.is_aligned(mem.alloc.base_addr(b), mem.pages.page_size()));
+        \\        b[0] = 11;
+        \\        b[99] = 22;
+        \\        print(b[0], b[99]);
+        \\        print(mem.alloc.release(os, b));
+        \\    } @else {
+        \\        print("os-failed");
+        \\    }
+        \\
+        \\    # An arena composed on that primitive.
+        \\    $arn = mem.arena.init_pages(&page_alloc, 4096);
+        \\    $arena_alloc = arn.allocator();
+        \\
+        \\    $aligned = mem.alloc.allocate_aligned(arena_alloc, 32, 64);
+        \\    @if (aligned) |b| {
+        \\        print("aligned", mem.alloc.is_aligned(mem.alloc.base_addr(b), 64));
+        \\        b[0] = 1;
+        \\        b[31] = 2;
+        \\        print(b[0], b[31]);
+        \\    } @else {
+        \\        print("aligned-failed");
+        \\    }
+        \\
+        \\    $ints = mem.alloc.allocate_slice(i64, arena_alloc, 4);
+        \\    @if (ints) |v| {
+        \\        v[0] = 10;
+        \\        v[3] = 40;
+        \\        print("typed", v.len, v[0], v[3]);
+        \\    } @else {
+        \\        print("ints-failed");
+        \\    }
+        \\
+        \\    $zeroed = mem.alloc.allocate_zeroed(arena_alloc, 8);
+        \\    @if (zeroed) |b| {
+        \\        print("zeroed", b[0], b[7]);
+        \\    } @else {
+        \\        print("zeroed-failed");
+        \\    }
+        \\
+        \\    # A later block owns the bump top, so this growth must move.
+        \\    $first = mem.alloc.allocate(arena_alloc, 16);
+        \\    $second = mem.alloc.allocate(arena_alloc, 16);
+        \\    @if (first) |f| {
+        \\        f[0] = 3;
+        \\        f[15] = 4;
+        \\        $grown = mem.alloc.reallocate(arena_alloc, f, 128);
+        \\        @if (grown) |g| {
+        \\            print("grown", g.len, g[0], g[15]);
+        \\        } @else {
+        \\            print("grow-failed");
+        \\        }
+        \\    } @else {
+        \\        print("first-failed");
+        \\    }
+        \\    @if (second) |s| {
+        \\        print("free-second", mem.alloc.release(arena_alloc, s));
+        \\    } @else {
+        \\        print("second-failed");
+        \\    }
+        \\
+        \\    # The top block resizes in place.
+        \\    $tail = mem.alloc.allocate(arena_alloc, 32);
+        \\    @if (tail) |t| {
+        \\        t[0] = 5;
+        \\        $resized = mem.alloc.try_resize(arena_alloc, t, 64);
+        \\        @if (resized) |r| {
+        \\            print("resized", r.len, r[0]);
+        \\        } @else {
+        \\            print("resize-failed");
+        \\        }
+        \\    } @else {
+        \\        print("tail-failed");
+        \\    }
+        \\
+        \\    arn.reset();
+        \\    $again = mem.alloc.allocate(arena_alloc, 8);
+        \\    @if (again) |g| {
+        \\        print("after-reset", g.len, mem.alloc.length(g));
+        \\    } @else {
+        \\        print("again-failed");
+        \\    }
+        \\
+        \\    arn.deinit();
+        \\}
+    ;
+    try expectNativeStdout(
+        allocator,
+        src,
+        "pages 1 1 2\n1 1\n11 22\n1\naligned 1\n1 2\ntyped 4 10 40\nzeroed 0 0\ngrown 128 3 4\nfree-second 0\nresized 64 5\nafter-reset 8 8\n",
+    );
+}
+
+test "native execution: std/mem in-place growth via mremap and arena chunk growth" {
+    const allocator = std.testing.allocator;
+    const src =
+        \\@const $mem = @import("std/mem");
+        \\
+        \\pub @func main() {
+        \\    $page_alloc = mem.pages.init();
+        \\    $os = page_alloc.allocator();
+        \\    $page = mem.pages.page_size();
+        \\
+        \\    # The page allocator grows through mremap: contents survive and the
+        \\    # new tail is writable.
+        \\    $block = mem.alloc.allocate(os, 64);
+        \\    @if (block) |b| {
+        \\        b[0] = 5;
+        \\        $grown = mem.alloc.try_resize(os, b, 3 * page);
+        \\        @if (grown) |g| {
+        \\            print("os", g[0], g.len >= @as(i64, 3 * page));
+        \\            g[g.len - 1] = 8;
+        \\            print(g[g.len - 1]);
+        \\            print(mem.alloc.release(os, g));
+        \\        } @else {
+        \\            print("os-grow-failed");
+        \\        }
+        \\    } @else {
+        \\        print("os-alloc-failed");
+        \\    }
+        \\
+        \\    # The arena grows the newest chunk's mapping when the top block no
+        \\    # longer fits the chunk.
+        \\    $arn = mem.arena.init_pages(&page_alloc, 4096);
+        \\    $a = arn.allocator();
+        \\    $top = mem.alloc.allocate(a, 64);
+        \\    @if (top) |t| {
+        \\        t[0] = 77;
+        \\        t[63] = 78;
+        \\        $huge = mem.alloc.try_resize(a, t, 200000);
+        \\        @if (huge) |h| {
+        \\            print("arena", h[0], h[63], h.len == 200000);
+        \\            h[199999] = 9;
+        \\            print(h[199999]);
+        \\        } @else {
+        \\            print("arena-grow-failed");
+        \\        }
+        \\    } @else {
+        \\        print("arena-alloc-failed");
+        \\    }
+        \\    arn.deinit();
+        \\}
+    ;
+    try expectNativeStdout(allocator, src, "os 5 1\n8\n1\narena 77 78 1\n9\n");
+}
+
+test "native execution: std/list typed growable list" {
+    const allocator = std.testing.allocator;
+    const src =
+        \\@const $mem = @import("std/mem");
+        \\@const $list = @import("std/list");
+        \\
+        \\pub @func main() {
+        \\    $page_alloc = mem.pages.init();
+        \\    $arn = mem.arena.init_pages(&page_alloc, 0);
+        \\    $xs = list.List(i64).init(arn.allocator());
+        \\
+        \\    print("empty", xs.len, xs.cap(), xs.slice() == null);
+        \\    print(xs.append(10));
+        \\    print(xs.append(20));
+        \\    print(xs.append(30));
+        \\    print("len", xs.len, xs.cap() >= 3);
+        \\    @if (xs.get(0)) |a| {
+        \\        @if (xs.get(1)) |b| {
+        \\            @if (xs.get(2)) |c| {
+        \\                print(a, b, c, xs.get(3) == null);
+        \\            }
+        \\        }
+        \\    }
+        \\
+        \\    print(xs.insert(1, 15));
+        \\    @if (xs.get(0)) |a| {
+        \\        @if (xs.get(1)) |b| {
+        \\            @if (xs.get(2)) |c| {
+        \\                @if (xs.get(3)) |d| {
+        \\                    print("ins", a, b, c, d);
+        \\                }
+        \\            }
+        \\        }
+        \\    }
+        \\
+        \\    $removed = xs.remove(1);
+        \\    @if (removed) |r| {
+        \\        @if (xs.get(1)) |v| {
+        \\            print("rm", r, xs.len, v);
+        \\        }
+        \\    }
+        \\
+        \\    print(xs.set(0, 11));
+        \\    $popped = xs.pop();
+        \\    @if (popped) |p| {
+        \\        print("pop", p, xs.len);
+        \\    }
+        \\
+        \\    print(xs.append_slice([40, 50]));
+        \\    @if (xs.swap_rm(0)) |sw| {
+        \\        print(sw);
+        \\    }
+        \\    print("swap", xs.len);
+        \\
+        \\    print(xs.resize(6, 7));
+        \\    @if (xs.get(5)) |v| {
+        \\        print("resize", xs.len, v);
+        \\    }
+        \\    print(xs.resize(2, 0));
+        \\    print("shrink", xs.len, xs.cap() >= 6);
+        \\
+        \\    @if (xs.slice()) |s| {
+        \\        print("slice", s.len, s[0], s[1]);
+        \\    } @else {
+        \\        print("slice-null");
+        \\    }
+        \\
+        \\    xs.clear();
+        \\    print("clear", xs.len, xs.cap() >= 2);
+        \\    xs.deinit();
+        \\    arn.deinit();
+        \\}
+    ;
+    try expectNativeStdout(
+        allocator,
+        src,
+        "empty 0 0 1\n1\n1\n1\nlen 3 1\n10 20 30 1\n1\nins 10 15 20 30\nrm 15 3 20\n1\npop 30 2\n1\n11\nswap 3\n1\nresize 6 7\n1\nshrink 2 1\nslice 2 50 20\nclear 0 1\n",
+    );
+}
+
+test "native execution: std/mem over-aligned map and freelist heap" {
+    const allocator = std.testing.allocator;
+    const src =
+        \\@const $mem = @import("std/mem");
+        \\
+        \\pub @func main() {
+        \\    $page = mem.pages.page_size();
+        \\    $align = page * 2;
+        \\    $mapped = mem.pages.map_aligned(64, align);
+        \\    @if (mapped) |ok| {
+        \\        $b = ok.bytes;
+        \\        print("aligned", mem.alloc.is_aligned(mem.alloc.base_addr(b), align), b.len >= 64);
+        \\        b[0] = 42;
+        \\        print(b[0]);
+        \\        mem.pages.unmap(b)?;
+        \\    } @else {
+        \\        print("align-failed");
+        \\    }
+        \\
+        \\    $page_alloc = mem.pages.init();
+        \\    $hp = mem.heap.init_pages(&page_alloc);
+        \\    $a = hp.allocator();
+        \\
+        \\    $a1 = mem.alloc.allocate(a, 24);
+        \\    $a2 = mem.alloc.allocate(a, 24);
+        \\    @if (a1) |x| {
+        \\        @if (a2) |y| {
+        \\            x[0] = 1;
+        \\            y[0] = 2;
+        \\            print("small", x.len >= 24, y.len >= 24, x[0], y[0]);
+        \\            print(mem.alloc.release(a, x));
+        \\            $a3 = mem.alloc.allocate(a, 24);
+        \\            @if (a3) |z| {
+        \\                # Freelist reuse: the just-freed slot comes back.
+        \\                print("reuse", mem.alloc.base_addr(z) == mem.alloc.base_addr(x), z.len);
+        \\                print(mem.alloc.release(a, z));
+        \\            } @else {
+        \\                print("reuse-failed");
+        \\            }
+        \\            print(mem.alloc.release(a, y));
+        \\        } @else {
+        \\            print("a2-failed");
+        \\        }
+        \\    } @else {
+        \\        print("a1-failed");
+        \\    }
+        \\
+        \\    $large = mem.alloc.allocate(a, mem.heap.MAX_SMALL + 64);
+        \\    @if (large) |b| {
+        \\        b[0] = 9;
+        \\        b[b.len - 1] = 8;
+        \\        print("large", b.len > @as(i64, mem.heap.MAX_SMALL), b[0], b[b.len - 1]);
+        \\        $grown = mem.alloc.try_resize(a, b, @as(usize, b.len) + page);
+        \\        @if (grown) |g| {
+        \\            print("large-grow", g[0], g.len > b.len);
+        \\            print(mem.alloc.release(a, g));
+        \\        } @else {
+        \\            print(mem.alloc.release(a, b));
+        \\            print("large-grow-failed");
+        \\        }
+        \\    } @else {
+        \\        print("large-failed");
+        \\    }
+        \\
+        \\    hp.deinit();
+        \\}
+    ;
+    try expectNativeStdout(
+        allocator,
+        src,
+        "aligned 1 1\n42\nsmall 1 1 1 2\n1\nreuse 1 32\n1\n1\nlarge 1 9 8\nlarge-grow 9 1\n1\n",
+    );
+}

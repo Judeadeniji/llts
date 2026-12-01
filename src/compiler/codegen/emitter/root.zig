@@ -156,6 +156,7 @@ pub const Binding = struct {
     reassigned: bool = false,
     read: bool = false,
     is_param: bool = false,
+    is_zig_var: bool = false,
     /// Statically known function value (devirtualized — no Zig variable).
     fn_key: ?[]const u8 = null,
     /// Module namespace value — no runtime representation.
@@ -296,6 +297,7 @@ pub const Emitter = struct {
         zig_name: []const u8,
         display: []const u8,
         ir_type: ?ir.Type = null,
+        is_zig_var: bool = false,
     };
 
     /// A C callback slot: `slot_zig` is the closure type stored in the slot
@@ -503,64 +505,7 @@ pub const Emitter = struct {
                 try self.writer.print("        \"{s}\",\n", .{field.name});
             }
             try self.writer.writeAll("    };\n");
-            try self.writer.print("\n    pub fn to_bytes(self: @This()) [{d}]u8 {{\n", .{info.size});
-            try self.writer.print("        return lls_bytes_{s}(self);\n", .{info.zig_name});
-            try self.writer.writeAll("    }\n");
             try self.writer.writeAll("};\n\n");
-
-            var has_scalar = false;
-            for (info.fields) |field| {
-                if (field.vt.width != null and
-                    (field.vt.kind == .int or field.vt.kind == .bool or field.vt.kind == .float))
-                {
-                    has_scalar = true;
-                }
-                if (field.vt.kind == .struct_) {
-                    has_scalar = true;
-                }
-                if (field.vt.kind == .array and field.vt.elem != null and
-                    (field.vt.elem.?.kind == .int or field.vt.elem.?.kind == .bool or field.vt.elem.?.kind == .float or field.vt.elem.?.kind == .struct_))
-                {
-                    has_scalar = true;
-                }
-            }
-            try self.writer.print("fn lls_bytes_{s}(v: {s}) [{d}]u8 {{\n", .{ info.zig_name, info.zig_name, info.size });
-            if (!has_scalar) {
-                try self.writer.writeAll("    _ = v;\n");
-                try self.writer.print("    return [_]u8{{0}} ** {d};\n}}\n\n", .{info.size});
-                continue;
-            }
-            try self.writer.print("    var out = [_]u8{{0}} ** {d};\n", .{info.size});
-            for (info.fields) |field| {
-                if (field.vt.width) |w| {
-                    if (field.vt.kind == .int or field.vt.kind == .bool or field.vt.kind == .float) {
-                        try self.writer.print("    @memcpy(out[{d}..][0..{d}], std.mem.asBytes(&v.{s}));\n", .{
-                            field.offset, w.size(), field.zig_name,
-                        });
-                    }
-                } else if (field.vt.kind == .struct_) {
-                    const inner_info = self.struct_by_key.get(field.vt.clean) orelse self.struct_by_key.get(field.vt.display);
-                    if (inner_info) |ii| {
-                        try self.writer.print("    const lls_nested_{s} = lls_bytes_{s}(v.{s});\n", .{ field.zig_name, ii.zig_name, field.zig_name });
-                        try self.writer.print("    @memcpy(out[{d}..][0..{d}], &lls_nested_{s});\n", .{ field.offset, ii.size, field.zig_name });
-                    }
-                } else if (field.vt.kind == .array and field.vt.elem != null) {
-                    if (field.vt.elem.?.kind == .int or field.vt.elem.?.kind == .bool or field.vt.elem.?.kind == .float) {
-                        try self.writer.print("    @memcpy(out[{d}..][0..@sizeOf(@TypeOf(v.{s}))], std.mem.asBytes(&v.{s}));\n", .{
-                            field.offset, field.zig_name, field.zig_name,
-                        });
-                    } else if (field.vt.elem.?.kind == .struct_) {
-                        const elem_info = self.struct_by_key.get(field.vt.elem.?.clean) orelse self.struct_by_key.get(field.vt.elem.?.display);
-                        if (elem_info) |ei| {
-                            try self.writer.print("    for (v.{s}, 0..) |elem, idx| {{\n", .{field.zig_name});
-                            try self.writer.print("        const lls_elem_bytes = lls_bytes_{s}(elem);\n", .{ei.zig_name});
-                            try self.writer.print("        @memcpy(out[{d} + idx * {d}..][0..{d}], &lls_elem_bytes);\n", .{ field.offset, ei.size, ei.size });
-                            try self.writer.writeAll("    }\n");
-                        }
-                    }
-                }
-            }
-            try self.writer.writeAll("    return out;\n}\n\n");
         }
     }
 
@@ -1117,7 +1062,7 @@ pub const Emitter = struct {
         while (i > 0) {
             i -= 1;
             if (self.scopes.items[i].get(name)) |b| {
-                return .{ .zig_name = b.zig_name, .display = b.display, .ir_type = b.ir_type };
+                return .{ .zig_name = b.zig_name, .display = b.display, .ir_type = b.ir_type, .is_zig_var = b.is_zig_var };
             }
         }
         if (self.globals.get(name)) |g| {
@@ -1389,6 +1334,14 @@ pub const Emitter = struct {
         if (floor_start > start) start = floor_start;
         const len = self.defer_scopes.items.len;
         if (len <= start) return;
+        var has_entries = false;
+        for (self.defer_scopes.items[start..len]) |frame| {
+            if (frame.items.len > 0) {
+                has_entries = true;
+                break;
+            }
+        }
+        if (!has_entries) return;
 
         const slot = try self.declareCleanupSlot(switch (mode) {
             .normal => "lls_exit_defer_err",

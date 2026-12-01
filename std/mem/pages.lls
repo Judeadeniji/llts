@@ -1,0 +1,230 @@
+# std/mem/pages — the mmap page primitive every other allocator composes on.
+#
+# This module is deliberately the smallest useful thing: it maps and unmaps
+# whole pages of anonymous private memory and nothing else. Sub-page policy
+# (bump pointers, free lists, size classes) belongs to the allocators built on
+# top, which is why `map` never rounds down and `unmap` always takes exactly the
+# slice `map` returned.
+#
+# Two layers live here:
+#
+#   * `map` / `unmap` / `discard` — page-granular mapping primitives, reporting
+#     `SyscallError` to callers that want to know why a mapping failed.
+#   * `PageAllocator` — the same primitive behind the unified `Allocator`
+#     interface, one mapping per request. It is the reference implementation:
+#     correct, predictable, and wasteful, and the thing an arena or a free-list
+#     allocator asks for backing when it needs more room.
+#
+# `mmap` returns page-aligned memory, so any alignment up to the page size is
+# free. Larger power-of-two alignments over-map and trim the head/tail so the
+# returned slice starts on the requested boundary and is still page-exact for
+# `unmap`.
+
+@const $memory = @import("std/syscall/memory");
+@const $core = @import("std/syscall/core");
+@const $alloc = @import("std/mem/alloc");
+
+# Protection bits used for every allocation this module hands out.
+@const $PROT = memory.PROT_READ | memory.PROT_WRITE;
+
+# Private anonymous mapping: no file, no sharing, zero-filled on first touch.
+@const $FLAGS = memory.MAP_PRIVATE | memory.MAP_ANONYMOUS;
+
+# A live page mapping. The slice's length is the page-rounded length, not the
+# number of bytes originally requested, so it can be handed straight back to
+# `unmap` or `discard`.
+pub @struct Mapping {
+    pub bytes: []u8;
+}
+
+# The kernel's page size in bytes.
+pub @func page_size(): usize {
+    return memory.getpagesize();
+}
+
+# How many pages are needed to hold `bytes`.
+pub @func pages_for(bytes: usize): usize {
+    $ps = page_size();
+    return (bytes + ps - 1) / ps;
+}
+
+# Map `bytes` of zero-filled, read-write, anonymous memory, rounded up to a
+# whole number of pages.
+pub @func map(bytes: usize): Mapping | core.SyscallError {
+    @if (bytes == 0) {
+        return core.SyscallError.InvalidArgument;
+    }
+    $len = pages_for(bytes) * page_size();
+    $raw = memory.mmap(0, len, PROT, FLAGS, -1, 0)?;
+    return Mapping { bytes: @sliceOf(@ptrFromInt(*u8, @as(usize, raw)), len) };
+}
+
+# Map at least `bytes` starting on an `align`-byte boundary. `align` must be a
+# power of two. Alignments up to the page size are free; larger ones over-map
+# by `align` bytes and `munmap` the head and tail so the kept range is exact.
+pub @func map_aligned(bytes: usize, align: usize): Mapping | core.SyscallError {
+    @if (bytes == 0 || align == 0) {
+        return core.SyscallError.InvalidArgument;
+    }
+    @if ((align & (align - 1)) != 0) {
+        return core.SyscallError.InvalidArgument;
+    }
+    $ps = page_size();
+    @if (align <= ps) {
+        return map(bytes);
+    }
+    # Guarantee an `align`-aligned window of `need` bytes inside the reservation.
+    $need = pages_for(bytes) * ps;
+    $reserve = need + align;
+    $raw = memory.mmap(0, reserve, PROT, FLAGS, -1, 0)?;
+    $base: usize = @as(usize, raw);
+    $aligned = alloc.align_up(base, align);
+    $head = aligned - base;
+    $tail_start = aligned + need;
+    $tail = (base + reserve) - tail_start;
+    @if (head > 0) {
+        memory.munmap(@as(memory.Address, base), head)?;
+    }
+    @if (tail > 0) {
+        memory.munmap(@as(memory.Address, tail_start), tail)?;
+    }
+    return Mapping { bytes: @sliceOf(@ptrFromInt(*u8, aligned), need) };
+}
+
+# `map_aligned` with the error collapsed to `null`.
+pub @func map_bytes_aligned(bytes: usize, align: usize): ?[]u8 {
+    $mapped = map_aligned(bytes, align);
+    @if (mapped) |ok| {
+        return ok.bytes;
+    } @else {
+        return null;
+    }
+}
+
+# Map `bytes` and report only success, for callers that do not inspect errors.
+pub @func map_bytes(bytes: usize): ?[]u8 {
+    $mapped = map(bytes);
+    @if (mapped) |ok| {
+        return ok.bytes;
+    } @else {
+        return null;
+    }
+}
+
+# Unmap a block returned by `map` / `map_bytes`. The length must be the
+# mapping's full length.
+pub @func unmap(block: []u8): void | core.SyscallError {
+    @if (alloc.length(block) == 0) {
+        return;
+    }
+    $addr = alloc.base_addr(block);
+    memory.munmap(@as(memory.Address, addr), alloc.length(block))?;
+}
+
+# Return the pages of `block` to the kernel while keeping the address range
+# mapped. The range reads back as zeroes on next touch; a later reuse costs no
+# new mapping. Use `unmap` when the range itself is no longer needed.
+pub @func discard(block: []u8): void | core.SyscallError {
+    @if (alloc.length(block) == 0) {
+        return;
+    }
+    $addr = alloc.base_addr(block);
+    memory.madvise(@as(memory.Address, addr), alloc.length(block), memory.MADV_DONTNEED)?;
+}
+
+# The page primitive as an `Allocator`: one mapping per request.
+pub @struct PageAllocator {
+    page_size: usize;
+
+    # The unified interface for this allocator instance. The context points at
+    # the `PageAllocator` itself, so it must outlive the returned `Allocator`.
+    @func allocator(self: *PageAllocator): alloc.Allocator {
+        return interface(self);
+    }
+}
+
+# Create the page allocator describing the running kernel's page size.
+pub @func init(): PageAllocator {
+    return PageAllocator { page_size: page_size() };
+}
+
+# The interface value for a page allocator instance.
+pub @func interface(self: *PageAllocator): alloc.Allocator {
+    return alloc.Allocator {
+        ctx: @ptrFromInt(*u8, @addrOf(self)),
+        alloc: page_alloc,
+        free: page_free,
+        resize: page_resize,
+    };
+}
+
+@func page_alloc(ctx: *u8, size: usize, align: usize): ?[]u8 {
+    @if (size == 0 || align == 0) {
+        return null;
+    }
+    @if ((align & (align - 1)) != 0) {
+        return null;
+    }
+    _ = ctx;
+    return map_bytes_aligned(size, align);
+}
+
+@func page_free(ctx: *u8, block: []u8): bool {
+    _ = ctx;
+    @if (alloc.length(block) == 0) {
+        return false;
+    }
+    $released = unmap(block);
+    @if (@isError(released)) {
+        return false;
+    } @else {
+        return true;
+    }
+}
+
+# Shrinking drops the tail pages; growing remaps the whole range with
+# `mremap(MREMAP_MAYMOVE)`, so the kernel can either extend the mapping in place
+# or move it to a large enough hole. The returned slice's length is page-rounded
+# and may be larger than the requested size. A moved range keeps its contents;
+# on failure the original mapping is untouched and `null` is returned.
+@func page_resize(ctx: *u8, block: []u8, new_size: usize, align: usize): ?[]u8 {
+    _ = ctx;
+    $len = alloc.length(block);
+    @if (len == 0 || new_size == 0 || align == 0) {
+        return null;
+    }
+    @if ((align & (align - 1)) != 0) {
+        return null;
+    }
+    $addr = alloc.base_addr(block);
+    @if (!alloc.is_aligned(addr, align)) {
+        return null;
+    }
+    $ps = page_size();
+    # Refuse to resize a slice that is not a whole number of pages — that is
+    # not something `map` / `map_aligned` would have returned.
+    @if (len / ps * ps != len) {
+        return null;
+    }
+    $old_pages = len / ps;
+    $new_pages = pages_for(new_size);
+    @if (new_pages == old_pages) {
+        return block;
+    }
+    @if (new_pages > old_pages) {
+        $want = new_pages * ps;
+        $remapped = memory.mremap(@as(memory.Address, addr), len, want, memory.MREMAP_MAYMOVE);
+        @if (remapped) |moved| {
+            return @sliceOf(@ptrFromInt(*u8, @as(usize, moved)), want);
+        } @else {
+            return null;
+        }
+    }
+    $keep = new_pages * ps;
+    $tail = @as(memory.Address, addr + keep);
+    $released = memory.munmap(tail, len - keep);
+    @if (@isError(released)) {
+        return null;
+    }
+    return @sliceOf(@ptrFromInt(*u8, addr), keep);
+}

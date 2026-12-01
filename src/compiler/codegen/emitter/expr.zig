@@ -1088,7 +1088,18 @@ fn emitMethodCall(self: *Emitter, node: *ast_mod.Node, c: *const ast_mod.Call) !
                 // const rules already rejected mutating a `@const` receiver, so
                 // taking the address here is sound.
                 const lvalue = try stmt_mod.emitPlaceLvalue(self, m.object);
-                try args_buf.append(a, try std.fmt.allocPrint(a, "@constCast(&({s}))", .{lvalue}));
+                const needs_cast = switch (m.object.*) {
+                    .primary => |p| if (p.kind == .identifier or p.kind == .register)
+                        !(try self.lookupBinding(m.object, p.name)).is_zig_var
+                    else
+                        true,
+                    else => true,
+                };
+                if (needs_cast) {
+                    try args_buf.append(a, try std.fmt.allocPrint(a, "@constCast(&({s}))", .{lvalue}));
+                } else {
+                    try args_buf.append(a, try std.fmt.allocPrint(a, "&({s})", .{lvalue}));
+                }
             } else {
                 self.counter += 1;
                 try args_buf.append(a, try std.fmt.allocPrint(
@@ -1732,6 +1743,9 @@ pub fn emitAddressOf(self: *Emitter, node: *ast_mod.Node, arg: *ast_mod.Node) ![
                 return self.failAt(node, "native backend only supports '&' on place expressions", .{});
             }
             const target = try self.lookupBinding(node, p.name);
+            if (target.is_zig_var) {
+                return std.fmt.allocPrint(a, "&{s}", .{target.zig_name});
+            }
             return std.fmt.allocPrint(a, "@constCast(&{s})", .{target.zig_name});
         },
         .member, .index => {
