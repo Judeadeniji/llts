@@ -286,11 +286,14 @@ pub fn typecheck(state: *CompilerState, env: *typecheck_root.Env, ta: ir.TypeAll
         .bytesOf => {
             const src_t = try typecheck_root.inferExpr(state, env, ta, c.args[0]);
             const p = ir.peelDefined(src_t);
-            if (p != .array or p.array.length != null) {
+            if (p != .array) {
                 const d = try typecheck_root.ownDisplay(state, src_t);
-                return compile_errors.compileFailFmt(state, "@bytesOf expects a slice, got '{s}'", .{d});
+                return compile_errors.compileFailFmt(state, "@bytesOf expects a slice or array, got '{s}'", .{d});
             }
-            if (p.array.elem.* == .u8) return src_t;
+            // A byte slice is already the answer; everything else (including a
+            // fixed `[N]T` array, whose bytes are borrowed in place) becomes
+            // `[]u8` over the same storage.
+            if (p.array.elem.* == .u8 and p.array.length == null) return src_t;
             return try ta.arrayType(ir.TByte, null, p.array.is_const);
         },
         .fromBytes => {

@@ -638,22 +638,31 @@ pub fn emitCall(self: *Emitter, node: *ast_mod.Node, c: *const ast_mod.Call) any
         if (std.mem.eql(u8, intrinsic, "@bytesOf")) {
             if (c.args.len != 1) return self.failAt(node, "@bytesOf expects 1 argument", .{});
             const src = try self.valueType(c.args[0]);
-            if (src.kind != .slice and src.kind != .string) {
-                return self.failAt(node, "@bytesOf expects a slice, got '{s}'", .{src.display});
+            if (src.kind != .slice and src.kind != .string and src.kind != .array) {
+                return self.failAt(node, "@bytesOf expects a slice or array, got '{s}'", .{src.display});
             }
-            const elem = src.elem orelse return self.failAt(node, "@bytesOf: slice has no element type", .{});
+            const elem = src.elem orelse return self.failAt(node, "@bytesOf: buffer has no element type", .{});
             self.counter += 1;
             const id = self.counter;
             const s_name = try std.fmt.allocPrint(a, "lls_bs_{d}", .{id});
-            const code = try emitExpr(self, c.args[0]);
-            const item_ptr = if (src.is_const) "[*]const u8" else "[*]u8";
             const label = try std.fmt.allocPrint(a, "lls_bs_blk_{d}", .{id});
+            const item_ptr = if (src.is_const) "[*]const u8" else "[*]u8";
+            if (src.kind == .array) {
+                // A fixed array is a value, so its bytes are borrowed by
+                // addressing the storage rather than reading the array out.
+                return std.fmt.allocPrint(a,
+                    \\{s}: {{
+                    \\    const {s} = {s};
+                    \\    break :{s} @as({s}, @ptrCast({s}))[0 .. {s}.len * @sizeOf({s})];
+                    \\}}
+                , .{ label, s_name, try emitAddressOf(self, node, c.args[0]), label, item_ptr, s_name, s_name, elem.zig });
+            }
             return std.fmt.allocPrint(a,
                 \\{s}: {{
                 \\    const {s} = {s};
                 \\    break :{s} @as({s}, @ptrCast({s}.ptr))[0 .. {s}.len * @sizeOf({s})];
                 \\}}
-            , .{ label, s_name, code, label, item_ptr, s_name, s_name, elem.zig });
+            , .{ label, s_name, try emitExpr(self, c.args[0]), label, item_ptr, s_name, s_name, elem.zig });
         }
         if (std.mem.eql(u8, intrinsic, "@memcpy")) {
             if (c.args.len != 2) return self.failAt(node, "@memcpy expects 2 arguments", .{});
