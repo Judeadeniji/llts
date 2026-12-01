@@ -1441,3 +1441,36 @@ test "native execution: LLTS functions as C callbacks (scandir, signal)" {
     ;
     try expectNativeFileStdout(std.testing.allocator, "tests/fixtures/callback_main.lls", expected);
 }
+
+test "native execution: @memcpy and @memset over arrays and slices" {
+    const allocator = std.testing.allocator;
+    const src =
+        \\@struct Point { x: i64; y: i64; }
+        \\
+        \\pub @func main() {
+        \\    $a: [4]u8 = @zeroed([4]u8);
+        \\    $b: [4]u8 = @zeroed([4]u8);
+        \\    a[0] = 1;
+        \\    a[1] = 2;
+        \\    a[2] = 3;
+        \\    a[3] = 4;
+        \\    @memcpy(b, a);
+        \\    print(b[0], b[3]);
+        \\
+        \\    $bytes: []u8 = @sliceOf(@ptrFromInt(*u8, @addrOf(b)), 4);
+        \\    @memset(bytes, 9);
+        \\    print(b[0], b[3]);
+        \\    @memcpy(bytes, @sliceOf(@ptrFromInt(*u8, @addrOf(a)), 4));
+        \\    print(b[0], b[3]);
+        \\
+        \\    $p1: [2]Point = @zeroed([2]Point);
+        \\    $p2: [2]Point = @zeroed([2]Point);
+        \\    p1[0] = Point { x: 7, y: 8 };
+        \\    @memcpy(p2, p1);
+        \\    print(p2[0].x, p2[0].y);
+        \\    @memset(p2, Point { x: 5, y: 6 });
+        \\    print(p2[1].x, p2[1].y);
+        \\}
+    ;
+    try expectNativeStdout(allocator, src, "1 4\n9 9\n1 4\n7 8\n5 6\n");
+}

@@ -854,6 +854,22 @@ const Ctx = struct {
                         try ctx.walkExpr(c.args[1]);
                         return;
                     }
+                    // `@addrOf(place)` hands out the place's address just like
+                    // `&place`, so the binding must live in writable storage —
+                    // otherwise a write through the pointer is invisible to
+                    // reads of the binding. The generic argument walk below
+                    // still records escaping arguments.
+                    if (std.mem.eql(u8, name, "@addrOf") and c.args.len == 1) {
+                        try ctx.markAddressed(c.args[0]);
+                        try ctx.walkPlaceRootAssigned(c.args[0]);
+                    }
+                    // `@memset`/`@memcpy` write through their destination, so a
+                    // fixed array passed there must be emitted writable (`var`)
+                    // — otherwise reads of it fold to the initializer.
+                    if ((std.mem.eql(u8, name, "@memcpy") or std.mem.eql(u8, name, "@memset")) and c.args.len >= 1) {
+                        try ctx.markAddressed(c.args[0]);
+                        try ctx.walkPlaceRootAssigned(c.args[0]);
+                    }
                 }
                 const extern_info: ?state_mod.ExternInfo = if (ctx.state.extern_calls.get(node)) |ename|
                     ctx.state.externs.get(ename)

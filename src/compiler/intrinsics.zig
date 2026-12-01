@@ -39,6 +39,8 @@ pub const Intrinsic = enum {
     bytesOf,
     fromBytes,
     ptrFromInt,
+    memcpy,
+    memset,
 };
 
 const intrinsics = std.StaticStringMap(Intrinsic).initComptime(.{
@@ -64,6 +66,8 @@ const intrinsics = std.StaticStringMap(Intrinsic).initComptime(.{
     .{ "@bytesOf", .bytesOf },
     .{ "@fromBytes", .fromBytes },
     .{ "@ptrFromInt", .ptrFromInt },
+    .{ "@memcpy", .memcpy },
+    .{ "@memset", .memset },
 });
 
 pub fn match(callee: []const u8) ?Intrinsic {
@@ -97,6 +101,8 @@ pub fn arity(intr: Intrinsic) Arity {
         .bytesOf => .{ .exact = 1 },
         .fromBytes => .{ .exact = 2 },
         .ptrFromInt => .{ .exact = 2 },
+        .memcpy => .{ .exact = 2 },
+        .memset => .{ .exact = 2 },
     };
 }
 
@@ -330,6 +336,36 @@ pub fn typecheck(state: *CompilerState, env: *typecheck_root.Env, ta: ir.TypeAll
             }
             return t;
         },
+        .memcpy => {
+            const dst_t = try typecheck_root.inferExpr(state, env, ta, c.args[0]);
+            const src_t = try typecheck_root.inferExpr(state, env, ta, c.args[1]);
+            const dst = try bufferForWrite(state, dst_t, "@memcpy destination");
+            const src_p = ir.peelDefined(src_t);
+            if (src_p != .array) {
+                const d = try typecheck_root.ownDisplay(state, src_t);
+                return compile_errors.compileFailFmt(state, "@memcpy expects a slice or array source, got '{s}'", .{d});
+            }
+            if (dst.array.length != null and src_p.array.length != null and
+                dst.array.length.? != src_p.array.length.?)
+            {
+                const dd = try typecheck_root.ownDisplay(state, dst_t);
+                const sd = try typecheck_root.ownDisplay(state, src_t);
+                return compile_errors.compileFailFmt(state, "@memcpy needs matching lengths, got '{s}' and '{s}'", .{ dd, sd });
+            }
+            if (!ir.typeEquals(dst.array.elem.*, src_p.array.elem.*)) {
+                const de = try typecheck_root.ownDisplay(state, dst.array.elem.*);
+                const se = try typecheck_root.ownDisplay(state, src_p.array.elem.*);
+                return compile_errors.compileFailFmt(state, "@memcpy needs identical element types, got '{s}' and '{s}'", .{ de, se });
+            }
+            return ir.TVoid;
+        },
+        .memset => {
+            const dst_t = try typecheck_root.inferExpr(state, env, ta, c.args[0]);
+            const dst = try bufferForWrite(state, dst_t, "@memset destination");
+            const val_t = try typecheck_root.inferExpr(state, env, ta, c.args[1]);
+            try typecheck_root.requireAssignFrom(state, val_t, dst.array.elem.*, "@memset value", c.args[1]);
+            return ir.TVoid;
+        },
         .new => {
             _ = try typecheck_root.inferExpr(state, env, ta, c.args[0]);
             const v = c.args[1];
@@ -416,7 +452,7 @@ pub fn compile(state: *CompilerState, intr: Intrinsic, node: *ast.Node, c: *cons
         .@"asm" => {
             return compile_errors.compileFailFmt(state, "@asm is only supported by the native backend", .{});
         },
-        .sliceOf, .bytesOf, .fromBytes, .ptrFromInt => {
+        .sliceOf, .bytesOf, .fromBytes, .ptrFromInt, .memcpy, .memset => {
             return compile_errors.compileFailFmt(state, "{s} is only supported by the native backend", .{name});
         },
         .isError => {
@@ -1240,6 +1276,21 @@ fn isStringyIr(t: ir.Type) bool {
 }
 
 /// Pointee of `*T`, unwrapping an optional pointer (`?*T`).
+/// Require a writable buffer — a slice (`[]T`) or a fixed array (`[N]T`) — and
+/// return it peeled so bulk-memory intrinsics can check the element type.
+fn bufferForWrite(state: *CompilerState, t: ir.Type, what: []const u8) !ir.Type {
+    const p = ir.peelDefined(t);
+    if (p != .array) {
+        const d = try typecheck_root.ownDisplay(state, t);
+        return compile_errors.compileFailFmt(state, "{s} must be a slice or array, got '{s}'", .{ what, d });
+    }
+    if (p.array.is_const) {
+        const d = try typecheck_root.ownDisplay(state, t);
+        return compile_errors.compileFailFmt(state, "{s} must be writable, got '{s}'", .{ what, d });
+    }
+    return p;
+}
+
 fn slicePointee(t: ir.Type) ?ir.Type {
     const p = ir.peelDefined(t);
     if (p == .ptr) return p.ptr.*;

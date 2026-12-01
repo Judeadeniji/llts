@@ -952,3 +952,56 @@ test "typecheck: @ptrFromInt accepts pointer types and integer addresses, reject
     ;
     try helpers.expectCompileFail(allocator, non_int);
 }
+
+test "typecheck: @memcpy and @memset take writable buffers of one element type" {
+    const allocator = std.testing.allocator;
+    const ok_src =
+        \\\\pub @func main() {
+        \\\\    $a: [4]u8 = @zeroed([4]u8);
+        \\\\    $b: [4]u8 = @zeroed([4]u8);
+        \\\\    @memcpy(a, b);
+        \\\\    @memset(a, 0);
+        \\\\    $src: []u8 = @sliceOf(@ptrFromInt(*u8, @addrOf(b)), 4);
+        \\\\    $dst: []u8 = @sliceOf(@ptrFromInt(*u8, @addrOf(a)), 4);
+        \\\\    @memcpy(dst, src);
+        \\\\    @memset(dst, 1);
+        \\\\    print(dst[0]);
+        \\\\}
+    ;
+    var analyzed = try helpers.analyzeSource(allocator, ok_src, null, true);
+    defer analyzed.deinit();
+
+    const const_dest =
+        \\\\pub @func main() {
+        \\\\    $s = "text";
+        \\\\    @memset(s, 0);
+        \\\\}
+    ;
+    try helpers.expectCompileFail(allocator, const_dest);
+
+    const element_mismatch =
+        \\\\pub @func main() {
+        \\\\    $a: [4]u8 = @zeroed([4]u8);
+        \\\\    $b: [2]i64 = @zeroed([2]i64);
+        \\\\    @memcpy(a, b);
+        \\\\}
+    ;
+    try helpers.expectCompileFail(allocator, element_mismatch);
+
+    const length_mismatch =
+        \\\\pub @func main() {
+        \\\\    $a: [4]u8 = @zeroed([4]u8);
+        \\\\    $b: [8]u8 = @zeroed([8]u8);
+        \\\\    @memcpy(a, b);
+        \\\\}
+    ;
+    try helpers.expectCompileFail(allocator, length_mismatch);
+
+    const not_a_buffer =
+        \\\\pub @func main() {
+        \\\\    $n: i64 = 1;
+        \\\\    @memset(n, 0);
+        \\\\}
+    ;
+    try helpers.expectCompileFail(allocator, not_a_buffer);
+}

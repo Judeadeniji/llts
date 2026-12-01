@@ -24,6 +24,8 @@ Compiler intrinsics are built-in hooks recognized directly by the LLTS compiler 
 | [`@sliceOf`](#sliceof) | 2 | Native | Borrow a pointer and element count as a slice |
 | [`@bytesOf`](#bytesof) | 1 | Native | Borrow a slice as its raw bytes |
 | [`@fromBytes`](#frombytes) | 2 | Native | View a byte slice as a slice of records |
+| [`@memcpy`](#memcpy) | 2 | Native | Copy a buffer into another, wholesale |
+| [`@memset`](#memset) | 2 | Native | Fill a buffer with one element value |
 | [`@concat`](#concat) | 3 | VM & Native | String and byte span concatenation |
 | [`@extern`](#extern) | — | Native Only | External C symbol binding declaration |
 | [`@new`](#new) | 2–3 | VM Only (Legacy) | Heap/arena allocation hook |
@@ -320,6 +322,39 @@ print(view[1].right);            # 4
 - **Constraint:** `bytes` must be a `[]u8` slice; `T` must have a static size.
   Alignment is checked at runtime, and a trailing partial record traps instead
   of being silently dropped.
+
+### `@memcpy`
+Copies every element of `src` into `dst`, one machine copy rather than a byte
+loop. Both operands may be slices or fixed arrays of the same element type:
+
+```lls
+$scratch: [4096]u8 = @zeroed([4096]u8);
+@memcpy(scratch, incoming);          # fixed arrays
+
+$bytes = @sliceOf(@ptrFromInt(*u8, @addrOf(scratch)), 4096);
+@memcpy(dst_slice, bytes);           # slices
+```
+
+- **Signature:** `@memcpy(dst, src)`
+- **Return Type:** `void`.
+- **Constraint:** `dst` must be writable (`[]T` / `[N]T`). Element types must be
+  identical — this is a raw copy, so no width conversion happens. Lengths must
+  match; a mismatch is a compile error for fixed arrays and traps at runtime for
+  slices.
+
+### `@memset`
+Writes one element value across a whole buffer:
+
+```lls
+@memset(scratch, 0);         # [4096]u8 filled with zero bytes
+@memset(points, Point { x: 0, y: 0 });
+```
+
+- **Signature:** `@memset(dst, value)`
+- **Return Type:** `void`.
+- **Constraint:** `dst` must be a writable `[]T` or `[N]T`; `value` must be
+  assignable to the element type. Fixed arrays are written in place (the emitter
+  passes their address), so the original buffer changes.
 
 ---
 

@@ -655,6 +655,57 @@ pub fn emitCall(self: *Emitter, node: *ast_mod.Node, c: *const ast_mod.Call) any
                 \\}}
             , .{ label, s_name, code, label, item_ptr, s_name, s_name, elem.zig });
         }
+        if (std.mem.eql(u8, intrinsic, "@memcpy")) {
+            if (c.args.len != 2) return self.failAt(node, "@memcpy expects 2 arguments", .{});
+            const dst = try self.valueType(c.args[0]);
+            const src = try self.valueType(c.args[1]);
+            if (dst.kind != .slice and dst.kind != .array) {
+                return self.failAt(node, "@memcpy expects a slice or array destination, got '{s}'", .{dst.display});
+            }
+            if (src.kind != .slice and src.kind != .array) {
+                return self.failAt(node, "@memcpy expects a slice or array source, got '{s}'", .{src.display});
+            }
+            self.counter += 1;
+            const id = self.counter;
+            return std.fmt.allocPrint(a,
+                \\(lls_mc_blk_{d}: {{
+                \\    const lls_mc_dst_{d} = {s};
+                \\    const lls_mc_src_{d} = {s};
+                \\    if (lls_mc_dst_{d}.len != lls_mc_src_{d}.len) return rt.failMsg("@memcpy: destination and source lengths differ");
+                \\    @memcpy(lls_mc_dst_{d}, lls_mc_src_{d});
+                \\    break :lls_mc_blk_{d} {{}};
+                \\}})
+            , .{
+                id,
+                id, try emitBufferOperand(self, node, c.args[0], dst),
+                id, try emitBufferOperand(self, node, c.args[1], src),
+                id, id,
+                id, id,
+                id,
+            });
+        }
+        if (std.mem.eql(u8, intrinsic, "@memset")) {
+            if (c.args.len != 2) return self.failAt(node, "@memset expects 2 arguments", .{});
+            const dst = try self.valueType(c.args[0]);
+            if (dst.kind != .slice and dst.kind != .array) {
+                return self.failAt(node, "@memset expects a slice or array, got '{s}'", .{dst.display});
+            }
+            const elem = (dst.elem orelse return self.failAt(node, "@memset: buffer has no element type", .{})).*;
+            self.counter += 1;
+            const id = self.counter;
+            return std.fmt.allocPrint(a,
+                \\(lls_ms_blk_{d}: {{
+                \\    const lls_ms_dst_{d} = {s};
+                \\    @memset(lls_ms_dst_{d}, {s});
+                \\    break :lls_ms_blk_{d} {{}};
+                \\}})
+            , .{
+                id,
+                id, try emitBufferOperand(self, node, c.args[0], dst),
+                id, try emitValueCoerced(self, c.args[1], elem),
+                id,
+            });
+        }
         if (std.mem.eql(u8, intrinsic, "@fromBytes")) {
             if (c.args.len != 2) return self.failAt(node, "@fromBytes expects 2 arguments", .{});
             const target = try self.valueType(node);
@@ -1729,6 +1780,14 @@ pub fn emitUnary(self: *Emitter, node: *ast_mod.Node, u: *const ast_mod.Unary) !
         return wrapWidth(self, t, inner);
     }
     return self.failAt(node, "native backend does not support unary '{s}'", .{u.operator});
+}
+
+/// Operand for a bulk-memory intrinsic: slices are already pointers into their
+/// storage, while a fixed array is a value that must be addressed so the write
+/// lands in the original buffer.
+fn emitBufferOperand(self: *Emitter, node: *ast_mod.Node, arg: *ast_mod.Node, vt: ValType) ![]const u8 {
+    if (vt.kind == .array) return emitAddressOf(self, node, arg);
+    return emitExpr(self, arg);
 }
 
 pub fn emitValueCoerced(self: *Emitter, node: *ast_mod.Node, target: ValType) ![]const u8 {

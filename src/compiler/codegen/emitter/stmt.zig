@@ -1027,6 +1027,13 @@ pub fn emitLocalDeclaration(self: *Emitter, node: *ast_mod.Node, d: *const ast_m
     const kw = if (needs_var) "var" else "const";
     try self.writeIndent();
     try self.writer.print("{s} {s}: {s} = {s};\n", .{ kw, info.zig_name, vt.zig, init_code });
+    if (needs_var) {
+        // A slot can be `var` because a pointer to it was taken (`&x`,
+        // `@addrOf(x)`) with no visible write in this body; Zig rejects an
+        // untouched `var`, and taking its address counts as a mutation.
+        try self.writeIndent();
+        try self.writer.print("_ = &{s};\n", .{info.zig_name});
+    }
 
     try self.scopes.items[self.scopes.items.len - 1].put(d.name, info);
     if (!info.read) {
