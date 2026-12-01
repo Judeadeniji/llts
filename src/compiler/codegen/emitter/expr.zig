@@ -1327,7 +1327,15 @@ pub fn emitExpr(self: *Emitter, node: *ast_mod.Node) anyerror![]const u8 {
     }
 }
 
-pub fn writeErrorReturn(self: *Emitter, node: *ast_mod.Node, err_code: []const u8) !void {
+pub fn writeErrorReturn(self: *Emitter, node: ?*ast_mod.Node, err_code: []const u8) !void {
+    // Inside a defer body a direct return would abandon the rest of the LIFO
+    // cleanup chain. Break out of the body instead; the caller records the
+    // failure and keeps running the remaining defers.
+    if (self.defer_body_label) |label| {
+        try self.writeIndent();
+        try self.writer.print("break :{s} {s};\n", .{ label, err_code });
+        return;
+    }
     if (self.cur_ret.kind == .error_value) {
         try self.writeIndent();
         try self.writer.print("return {s};\n", .{err_code});
@@ -1343,7 +1351,10 @@ pub fn writeErrorReturn(self: *Emitter, node: *ast_mod.Node, err_code: []const u
         try self.writer.print("return rt.io.failMsg({s}.message);\n", .{err_code});
         return;
     }
-    return self.failAt(node, "cannot propagate an error from a function returning '{s}'", .{self.cur_ret.display});
+    if (node) |n| {
+        return self.failAt(n, "cannot propagate an error from a function returning '{s}'", .{self.cur_ret.display});
+    }
+    return self.failNoLoc("cannot propagate an error from a function returning '{s}'", .{self.cur_ret.display});
 }
 
 pub fn emitTryExpr(self: *Emitter, node: *ast_mod.Node, t: *const ast_mod.TryExpr) ![]const u8 {

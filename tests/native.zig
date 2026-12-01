@@ -343,6 +343,169 @@ test "native execution: defer and errdefer LIFO execution" {
     try expectNativeStdout(allocator, src, "defer 2\ndefer 1\n42\n");
 }
 
+test "native execution: failing defer runs the rest of the cleanup chain" {
+    const allocator = std.testing.allocator;
+    const src =
+        \\@func boom(): void | error {
+        \\    return error("defer-failed");
+        \\}
+        \\pub @func main() {
+        \\    defer print("first-cleanup");
+        \\    defer boom()?;
+        \\    print("body");
+        \\}
+    ;
+    const res = try runNativeSource(allocator, src);
+    defer allocator.free(res.stdout);
+    defer allocator.free(res.stderr);
+    try std.testing.expectEqualStrings("body\nfirst-cleanup\n", res.stdout);
+    if (res.code == 0) return error.ExpectedFailure;
+    try std.testing.expect(std.mem.indexOf(u8, res.stderr, "defer-failed") != null);
+}
+
+test "native execution: a failing defer does not mask the original error" {
+    const allocator = std.testing.allocator;
+    const src =
+        \\@func cleanup(): void | error {
+        \\    return error("cleanup-failed");
+        \\}
+        \\@func body(): void | error {
+        \\    return error("body-failed");
+        \\}
+        \\pub @func main() {
+        \\    defer print("cleanup-ran");
+        \\    defer cleanup()?;
+        \\    body()?;
+        \\}
+    ;
+    const res = try runNativeSource(allocator, src);
+    defer allocator.free(res.stdout);
+    defer allocator.free(res.stderr);
+    try std.testing.expectEqualStrings("cleanup-ran\n", res.stdout);
+    if (res.code == 0) return error.ExpectedFailure;
+    try std.testing.expect(std.mem.indexOf(u8, res.stderr, "body-failed") != null);
+    try std.testing.expect(std.mem.indexOf(u8, res.stderr, "cleanup-failed") == null);
+}
+
+test "native execution: nested-scope defer failure still runs outer defers" {
+    const allocator = std.testing.allocator;
+    const src =
+        \\@func cleanup(): void | error {
+        \\    return error("nested-cleanup-failed");
+        \\}
+        \\pub @func main() {
+        \\    defer print("outer-cleanup");
+        \\    {
+        \\        defer cleanup()?;
+        \\        print("inner-body");
+        \\    }
+        \\    print("after");
+        \\}
+    ;
+    const res = try runNativeSource(allocator, src);
+    defer allocator.free(res.stdout);
+    defer allocator.free(res.stderr);
+    try std.testing.expectEqualStrings("inner-body\nouter-cleanup\n", res.stdout);
+    if (res.code == 0) return error.ExpectedFailure;
+    try std.testing.expect(std.mem.indexOf(u8, res.stderr, "nested-cleanup-failed") != null);
+}
+
+test "native execution: errdefer runs after a defer fails on a normal exit" {
+    const allocator = std.testing.allocator;
+    const src =
+        \\@func cleanup(): void | error {
+        \\    return error("cleanup-failed");
+        \\}
+        \\pub @func main() {
+        \\    errdefer print("errdefer-outer");
+        \\    {
+        \\        errdefer print("errdefer-inner");
+        \\        defer cleanup()?;
+        \\        print("inner-body");
+        \\    }
+        \\}
+    ;
+    const res = try runNativeSource(allocator, src);
+    defer allocator.free(res.stdout);
+    defer allocator.free(res.stderr);
+    try std.testing.expectEqualStrings("inner-body\nerrdefer-inner\nerrdefer-outer\n", res.stdout);
+    if (res.code == 0) return error.ExpectedFailure;
+    try std.testing.expect(std.mem.indexOf(u8, res.stderr, "cleanup-failed") != null);
+}
+
+test "native execution: defers declared inside a defer body run LIFO" {
+    const allocator = std.testing.allocator;
+    const src =
+        \\pub @func main() {
+        \\    defer {
+        \\        defer print("inner-defer");
+        \\        print("outer-defer");
+        \\    }
+        \\    print("body");
+        \\}
+    ;
+    try expectNativeStdout(allocator, src, "body\nouter-defer\ninner-defer\n");
+}
+
+test "native execution: a failing defer inside a defer body still runs the chain" {
+    const allocator = std.testing.allocator;
+    const src =
+        \\@func fail(): void | error {
+        \\    return error("inner-fail");
+        \\}
+        \\pub @func main() {
+        \\    defer print("outer-cleanup");
+        \\    defer {
+        \\        defer fail()?;
+        \\        print("in-body");
+        \\    }
+        \\    print("body");
+        \\}
+    ;
+    const res = try runNativeSource(allocator, src);
+    defer allocator.free(res.stdout);
+    defer allocator.free(res.stderr);
+    try std.testing.expectEqualStrings("body\nin-body\nouter-cleanup\n", res.stdout);
+    if (res.code == 0) return error.ExpectedFailure;
+    try std.testing.expect(std.mem.indexOf(u8, res.stderr, "inner-fail") != null);
+}
+
+test "native execution: error exits run errdefer and defer in reverse order" {
+    const allocator = std.testing.allocator;
+    const src =
+        \\@func cleanup(): void | error {
+        \\    return error("cleanup-failed");
+        \\}
+        \\@func body(): void | error {
+        \\    return error("body-failed");
+        \\}
+        \\pub @func main() {
+        \\    defer cleanup()?;
+        \\    errdefer print("errdefer-ran");
+        \\    body()?;
+        \\}
+    ;
+    const res = try runNativeSource(allocator, src);
+    defer allocator.free(res.stdout);
+    defer allocator.free(res.stderr);
+    try std.testing.expectEqualStrings("errdefer-ran\n", res.stdout);
+    if (res.code == 0) return error.ExpectedFailure;
+    try std.testing.expect(std.mem.indexOf(u8, res.stderr, "body-failed") != null);
+    try std.testing.expect(std.mem.indexOf(u8, res.stderr, "cleanup-failed") == null);
+}
+
+test "native execution: return with a defer does not emit unreachable cleanup" {
+    const allocator = std.testing.allocator;
+    const src =
+        \\pub @func main() {
+        \\    defer print("cleanup");
+        \\    return;
+        \\    print("after");
+        \\}
+    ;
+    try expectNativeStdout(allocator, src, "cleanup\n");
+}
+
 test "native execution: struct methods with *self mutating receiver" {
     const allocator = std.testing.allocator;
     const src =

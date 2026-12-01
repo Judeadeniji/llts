@@ -196,7 +196,10 @@ pub fn emitFunction(self: *Emitter, name: []const u8, def: state_mod.FunctionDef
     self.pushScope();
     try stmt_mod.emitStatements(self, block.statements);
     try self.emitDeferredAtScopeEnd(block.statements);
-    const terminates = block.statements.len > 0 and (self.state.terminates.get(block.statements[block.statements.len - 1]) orelse false);
+    // Emission stops at the first terminating statement, so an earlier
+    // return makes any following statements (and the implicit return)
+    // unreachable.
+    const terminates = self.statementsTerminate(block.statements);
     if (!terminates and ret.may_error) {
         if (ret.kind == .error_value) {
             self.popScope();
@@ -409,7 +412,10 @@ fn emitSingleClosure(self: *Emitter, info: state_mod.ClosureInfo) !void {
     self.pushScope();
     try stmt_mod.emitStatements(self, block.statements);
     try self.emitDeferredAtScopeEnd(block.statements);
-    const terminates = block.statements.len > 0 and (self.state.terminates.get(block.statements[block.statements.len - 1]) orelse false);
+    // Emission stops at the first terminating statement, so an earlier
+    // return makes any following statements (and the implicit return)
+    // unreachable.
+    const terminates = self.statementsTerminate(block.statements);
     if (!terminates and ret.may_error) {
         if (ret.kind == .error_value) {
             self.popScope();
@@ -687,6 +693,7 @@ pub fn emitTopLevel(self: *Emitter) !void {
             else => |e| return e,
         };
     }
+    try self.emitDeferredAtScopeEnd(self.doc.statements);
     self.popScope();
     try self.writer.writeAll("}\n\n");
 }

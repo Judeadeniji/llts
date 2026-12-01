@@ -267,6 +267,10 @@ pub const Emitter = struct {
     /// body. Without this a `defer cleanup()?` recurses until the stack
     /// overflows and expands the cleanup combinatorially.
     defer_cleanup_floor: ?usize = null,
+    /// Label of the labeled block that wraps the defer body currently being
+    /// emitted. Error propagation inside that body breaks here so the rest of
+    /// the LIFO cleanup chain still runs; a direct `return` would skip it.
+    defer_body_label: ?[]const u8 = null,
     infos: std.AutoHashMap(*ast_mod.Node, *Binding),
     params: std.ArrayList(ParamInfo) = .empty,
     break_targets: std.ArrayList(BreakTarget) = .empty,
@@ -1183,6 +1187,7 @@ pub const Emitter = struct {
         self.scopes.clearRetainingCapacity();
         self.defer_scopes.clearRetainingCapacity();
         self.defer_cleanup_floor = null;
+        self.defer_body_label = null;
         self.params.clearRetainingCapacity();
         self.break_targets.clearRetainingCapacity();
         self.loop_targets.clearRetainingCapacity();
@@ -1195,67 +1200,215 @@ pub const Emitter = struct {
         self.defer_scopes.append(self.arena.allocator(), .empty) catch unreachable;
     }
 
-    pub fn emitDeferBody(self: *Emitter, body: *ast_mod.Node) anyerror!void {
-        try self.writeIndent();
-        try self.writer.writeAll("{\n");
-        self.indent += 1;
-        self.pushScope();
-        if (body.* == .block) {
-            try stmt_mod.emitStatements(self, body.block.statements);
-        } else {
-            try stmt_mod.emitStmt(self, body);
+    pub fn statementsTerminate(self: *Emitter, statements: []*ast_mod.Node) bool {
+        for (statements) |s| {
+            if (self.state.terminates.get(s) orelse false) return true;
         }
-        self.popScope();
+        return false;
+    }
+
+    /// Lowest frame still owned by the defer body currently being emitted.
+    /// Outer frames are part of the already-running cleanup sequence.
+    fn cleanupFloorStart(self: *Emitter) usize {
+        return if (self.defer_cleanup_floor) |floor| floor + 1 else 0;
+    }
+
+    const CleanupMode = enum {
+        /// The pass starts on a non-error exit. `errdefer` entries run only
+        /// after an earlier (LIFO) defer in the same pass has failed.
+        normal,
+        /// The pass starts on an error exit, so every `errdefer` runs.
+        error_exit,
+    };
+
+    /// Declare a local slot that records the first failure of one cleanup
+    /// pass. A fresh slot per pass keeps failures inside a defer body from
+    /// being confused with an error the outer chain is already returning.
+    fn declareCleanupSlot(self: *Emitter, prefix: []const u8) ![]const u8 {
+        self.counter += 1;
+        const slot = try std.fmt.allocPrint(self.arena.allocator(), "{s}_{d}", .{ prefix, self.counter });
+        try self.writeIndent();
+        try self.writer.print("var {s}: ?rt.err.Error = null;\n", .{slot});
+        try self.writeIndent();
+        try self.writer.print("_ = &{s};\n", .{slot});
+        return slot;
+    }
+
+    fn emitCleanupFailureCheck(self: *Emitter, slot: []const u8) !void {
+        self.counter += 1;
+        const failure = try std.fmt.allocPrint(self.arena.allocator(), "lls_defer_failure_{d}", .{self.counter});
+        try self.writeIndent();
+        try self.writer.print("if ({s}) |{s}| {{\n", .{ slot, failure });
+        self.indent += 1;
+        try expr_mod.writeErrorReturn(self, null, failure);
         self.indent -= 1;
         try self.writeIndent();
         try self.writer.writeAll("}\n");
     }
 
-    fn emitDeferFrame(self: *Emitter, frame_index: usize, include_errdefer: bool) anyerror!void {
-        const frame = self.defer_scopes.items[frame_index];
-        var i = frame.items.len;
-        while (i > 0) {
-            i -= 1;
-            const entry = frame.items[i];
-            if (entry.is_errdefer and !include_errdefer) continue;
-            const saved_floor = self.defer_cleanup_floor;
-            self.defer_cleanup_floor = frame_index;
-            defer self.defer_cleanup_floor = saved_floor;
-            try self.emitDeferBody(entry.body);
+    pub fn emitDeferBody(self: *Emitter, body: *ast_mod.Node, slot: []const u8) anyerror!void {
+        const a = self.arena.allocator();
+        self.counter += 1;
+        const id = self.counter;
+        const label = try std.fmt.allocPrint(a, "lls_defer_body_{d}", .{id});
+        const result = try std.fmt.allocPrint(a, "lls_defer_result_{d}", .{id});
+        const terminates = switch (body.*) {
+            .block => |b| self.statementsTerminate(b.statements),
+            else => self.state.terminates.get(body) orelse false,
+        };
+
+        if (terminates) {
+            // A body that always exits cannot fall through, so there is no
+            // result to capture. Keep its exit semantics unchanged.
+            try self.writeIndent();
+            try self.writer.writeAll("{\n");
+        } else {
+            try self.writeIndent();
+            try self.writer.print("const {s}: ?rt.err.Error = {s}: {{\n", .{ result, label });
         }
+
+        const saved_label = self.defer_body_label;
+        if (!terminates) self.defer_body_label = label;
+        self.indent += 1;
+        self.pushScope();
+        if (body.* == .block) {
+            try stmt_mod.emitStatements(self, body.block.statements);
+            if (!terminates) try self.emitDeferredAtScopeEnd(body.block.statements);
+        } else {
+            try stmt_mod.emitStmt(self, body);
+        }
+        self.popScope();
+        if (!terminates) {
+            try self.writeIndent();
+            try self.writer.print("break :{s} null;\n", .{label});
+        }
+        self.indent -= 1;
+        self.defer_body_label = saved_label;
+        try self.writeIndent();
+        try self.writer.writeAll("};\n");
+
+        if (!terminates) {
+            const failure = try std.fmt.allocPrint(a, "lls_defer_failure_{d}", .{id});
+            try self.writeIndent();
+            try self.writer.print("if ({s}) |{s}| {{\n", .{ result, failure });
+            self.indent += 1;
+            try self.writeIndent();
+            try self.writer.print("if ({s} == null) {s} = {s};\n", .{ slot, slot, failure });
+            self.indent -= 1;
+            try self.writeIndent();
+            try self.writer.writeAll("}\n");
+        }
+    }
+
+    fn emitDeferEntry(self: *Emitter, frame_index: usize, entry: DeferEntry, slot: []const u8, mode: CleanupMode) !void {
+        if (entry.is_errdefer and mode == .normal) {
+            // This entry only runs if the exit became an error earlier in the
+            // LIFO chain; entries that already had their turn stay skipped.
+            try self.writeIndent();
+            try self.writer.print("if ({s} != null) {{\n", .{slot});
+            self.indent += 1;
+        }
+        const saved_floor = self.defer_cleanup_floor;
+        self.defer_cleanup_floor = frame_index;
+        defer self.defer_cleanup_floor = saved_floor;
+        try self.emitDeferBody(entry.body, slot);
+        if (entry.is_errdefer and mode == .normal) {
+            self.indent -= 1;
+            try self.writeIndent();
+            try self.writer.writeAll("}\n");
+        }
+    }
+
+    /// Emit frames `(start_exclusive, end_inclusive]`, newest first. Returns
+    /// the number of defer entries actually emitted.
+    fn emitDeferFrames(
+        self: *Emitter,
+        start_exclusive: usize,
+        end_inclusive: usize,
+        slot: []const u8,
+        mode: CleanupMode,
+    ) anyerror!usize {
+        var emitted: usize = 0;
+        var i = start_exclusive;
+        while (i > end_inclusive) {
+            i -= 1;
+            const frame = self.defer_scopes.items[i];
+            var j = frame.items.len;
+            while (j > 0) {
+                j -= 1;
+                emitted += 1;
+                try self.emitDeferEntry(i, frame.items[j], slot, mode);
+            }
+        }
+        return emitted;
     }
 
     pub fn emitDeferredScope(self: *Emitter) anyerror!void {
-        if (self.defer_scopes.items.len == 0) return;
-        try self.emitDeferFrame(self.defer_scopes.items.len - 1, false);
+        const len = self.defer_scopes.items.len;
+        if (len == 0) return;
+        const frame_index = len - 1;
+        if (self.defer_scopes.items[frame_index].items.len == 0) return;
+
+        const slot = try self.declareCleanupSlot("lls_scope_defer_err");
+        const emitted = try self.emitDeferFrames(len, frame_index, slot, .normal);
+        if (emitted == 0) return;
+        // A failure inside a defer body can only leave the function when the
+        // function can return an error. Otherwise the cleanup still runs, but
+        // there is nothing to propagate it to.
+        if (!self.cur_ret.may_error and self.cur_ret.kind != .error_value) return;
+        // A failing defer turns this scope exit into an error exit. Finish the
+        // outer frames (including their errdefers) before propagating the
+        // first failure, so no cleanup is skipped. Inside a defer body
+        // writeErrorReturn breaks the body label, which records the failure
+        // and still lets the enclosing LIFO chain continue.
+        self.counter += 1;
+        const failure = try std.fmt.allocPrint(self.arena.allocator(), "lls_defer_failure_{d}", .{self.counter});
+        try self.writeIndent();
+        try self.writer.print("if ({s}) |{s}| {{\n", .{ slot, failure });
+        self.indent += 1;
+        const stop = self.cleanupFloorStart();
+        if (frame_index > stop) _ = try self.emitDeferFrames(frame_index, stop, slot, .error_exit);
+        try expr_mod.writeErrorReturn(self, null, failure);
+        self.indent -= 1;
+        try self.writeIndent();
+        try self.writer.writeAll("}\n");
     }
 
     pub fn emitDeferredAtScopeEnd(self: *Emitter, statements: []*ast_mod.Node) anyerror!void {
-        if (statements.len > 0 and (self.state.terminates.get(statements[statements.len - 1]) orelse false)) return;
+        // Emission stops at the first terminating statement, so statements
+        // after it (including the scope's cleanup) are unreachable.
+        if (self.statementsTerminate(statements)) return;
         try self.emitDeferredScope();
     }
 
-    pub fn emitDeferredFromDepthMode(self: *Emitter, depth: usize, include_errdefer: bool) anyerror!void {
+    fn emitCleanupFromDepth(self: *Emitter, depth: usize, mode: CleanupMode) anyerror!void {
         // Inside a defer body the outer cleanup is already running, so only
         // scopes nested inside that body are still owed their own defers.
         var start = depth;
-        if (self.defer_cleanup_floor) |floor| {
-            if (floor + 1 > start) start = floor + 1;
-        }
-        if (self.defer_scopes.items.len <= start) return;
-        var i = self.defer_scopes.items.len;
-        while (i > start) {
-            i -= 1;
-            try self.emitDeferFrame(i, include_errdefer);
-        }
+        const floor_start = self.cleanupFloorStart();
+        if (floor_start > start) start = floor_start;
+        const len = self.defer_scopes.items.len;
+        if (len <= start) return;
+
+        const slot = try self.declareCleanupSlot(switch (mode) {
+            .normal => "lls_exit_defer_err",
+            .error_exit => "lls_error_defer_err",
+        });
+        const emitted = try self.emitDeferFrames(len, start, slot, mode);
+        if (emitted == 0 or mode == .error_exit) return;
+        // Only a function that can return an error has somewhere to send a
+        // cleanup failure; for the rest the cleanup still runs and the failure
+        // has no channel.
+        if (!self.cur_ret.may_error and self.cur_ret.kind != .error_value) return;
+        try self.emitCleanupFailureCheck(slot);
     }
 
     pub fn emitDeferredFromDepth(self: *Emitter, depth: usize) anyerror!void {
-        try self.emitDeferredFromDepthMode(depth, false);
+        try self.emitCleanupFromDepth(depth, .normal);
     }
 
     pub fn emitErrorCleanup(self: *Emitter) anyerror!void {
-        try self.emitDeferredFromDepthMode(0, true);
+        try self.emitCleanupFromDepth(0, .error_exit);
     }
 
     pub fn requireValueType(self: *Emitter, node: *ast_mod.Node, t: ValType) !void {
