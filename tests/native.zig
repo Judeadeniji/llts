@@ -1404,6 +1404,26 @@ test "native execution: @ptrFromInt round-trip and mmap backing slice" {
     try expectNativeStdout(allocator, src, "99 1\n65 90\n");
 }
 
+test "native execution: scandir_filtered with no matches returns an empty listing" {
+    const src =
+        \\@const $sys = @import("std/syscall");
+        \\@const $c = @import("std/syscall/c");
+        \\
+        \\@func never(entry: *c.Dirent): i32 {
+        \\    _ = entry;
+        \\    return 0;
+        \\}
+        \\
+        \\pub @func main() {
+        \\    $r = sys.dir.scandir_filtered(".", never, null)?;
+        \\    print(r.entries.len);
+        \\    sys.dir.release_listing(r);
+        \\    print("empty-ok");
+        \\}
+    ;
+    try expectNativeStdout(std.testing.allocator, src, "0\nempty-ok\n");
+}
+
 test "native execution: LLTS functions as C callbacks (scandir, signal)" {
     const expected =
         \\1

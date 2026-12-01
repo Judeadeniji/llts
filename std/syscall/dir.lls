@@ -351,6 +351,15 @@ pub @func scandirat(dirfd: core.Fd, path: string): Listing | core.SyscallError {
     @if (count < 0) {
         return core.last_error();
     }
+    # glibc leaves the entry array NULL when nothing was collected (an empty
+    # directory, or a filter that rejected every entry). That is a successful
+    # empty listing, not a syscall failure.
+    @if (count == 0) {
+        return Listing {
+            entries: @zeroed([]?*Dirent),
+            storage: null,
+        };
+    }
     @if (list.entries == null) {
         return core.SyscallError.Unknown;
     }

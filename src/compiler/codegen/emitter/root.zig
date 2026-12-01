@@ -261,10 +261,12 @@ pub const Emitter = struct {
     union_by_key: std.StringHashMap(*UnionType),
     scopes: std.ArrayList(std.StringHashMap(*Binding)) = .empty,
     defer_scopes: std.ArrayList(std.ArrayList(DeferEntry)) = .empty,
-    /// Defer bodies currently being emitted. A `?` inside a defer body asks
-    /// for the error cleanup, which would otherwise re-emit the very defer
-    /// that is running and recurse until the stack overflows.
-    active_defer_bodies: std.AutoHashMap(*ast_mod.Node, void),
+    /// Frame index of the defer body being emitted, if any. Error cleanup
+    /// inside a defer must not re-emit that defer (or the outer sequence it
+    /// belongs to); it only runs defers registered in scopes nested inside the
+    /// body. Without this a `defer cleanup()?` recurses until the stack
+    /// overflows and expands the cleanup combinatorially.
+    defer_cleanup_floor: ?usize = null,
     infos: std.AutoHashMap(*ast_mod.Node, *Binding),
     params: std.ArrayList(ParamInfo) = .empty,
     break_targets: std.ArrayList(BreakTarget) = .empty,
@@ -630,7 +632,6 @@ pub const Emitter = struct {
         self.struct_by_key.deinit();
         self.union_by_key.deinit();
         self.infos.deinit();
-        self.active_defer_bodies.deinit();
         self.trampolines_needed.deinit();
         self.c_callbacks_needed.deinit();
         self.arena.deinit();
@@ -1097,7 +1098,6 @@ pub const Emitter = struct {
             .struct_by_key = std.StringHashMap(*StructType).init(allocator),
             .union_by_key = std.StringHashMap(*UnionType).init(allocator),
             .infos = std.AutoHashMap(*ast_mod.Node, *Binding).init(allocator),
-            .active_defer_bodies = std.AutoHashMap(*ast_mod.Node, void).init(allocator),
             .trampolines_needed = std.StringHashMap(void).init(allocator),
             .c_callbacks_needed = std.StringHashMap(void).init(allocator),
         };
@@ -1182,7 +1182,7 @@ pub const Emitter = struct {
         self.indent = 1;
         self.scopes.clearRetainingCapacity();
         self.defer_scopes.clearRetainingCapacity();
-        self.active_defer_bodies.clearRetainingCapacity();
+        self.defer_cleanup_floor = null;
         self.params.clearRetainingCapacity();
         self.break_targets.clearRetainingCapacity();
         self.loop_targets.clearRetainingCapacity();
@@ -1211,25 +1211,23 @@ pub const Emitter = struct {
         try self.writer.writeAll("}\n");
     }
 
-    fn emitDeferFrame(self: *Emitter, frame: std.ArrayList(DeferEntry), include_errdefer: bool) anyerror!void {
+    fn emitDeferFrame(self: *Emitter, frame_index: usize, include_errdefer: bool) anyerror!void {
+        const frame = self.defer_scopes.items[frame_index];
         var i = frame.items.len;
         while (i > 0) {
             i -= 1;
             const entry = frame.items[i];
             if (entry.is_errdefer and !include_errdefer) continue;
-            // Skip a defer that is already running: its body is what asked
-            // for this cleanup in the first place.
-            if (self.active_defer_bodies.contains(entry.body)) continue;
-            try self.active_defer_bodies.put(entry.body, {});
-            defer _ = self.active_defer_bodies.remove(entry.body);
+            const saved_floor = self.defer_cleanup_floor;
+            self.defer_cleanup_floor = frame_index;
+            defer self.defer_cleanup_floor = saved_floor;
             try self.emitDeferBody(entry.body);
         }
     }
 
     pub fn emitDeferredScope(self: *Emitter) anyerror!void {
         if (self.defer_scopes.items.len == 0) return;
-        const frame = self.defer_scopes.items[self.defer_scopes.items.len - 1];
-        try self.emitDeferFrame(frame, false);
+        try self.emitDeferFrame(self.defer_scopes.items.len - 1, false);
     }
 
     pub fn emitDeferredAtScopeEnd(self: *Emitter, statements: []*ast_mod.Node) anyerror!void {
@@ -1238,12 +1236,17 @@ pub const Emitter = struct {
     }
 
     pub fn emitDeferredFromDepthMode(self: *Emitter, depth: usize, include_errdefer: bool) anyerror!void {
-        if (self.defer_scopes.items.len <= depth) return;
+        // Inside a defer body the outer cleanup is already running, so only
+        // scopes nested inside that body are still owed their own defers.
+        var start = depth;
+        if (self.defer_cleanup_floor) |floor| {
+            if (floor + 1 > start) start = floor + 1;
+        }
+        if (self.defer_scopes.items.len <= start) return;
         var i = self.defer_scopes.items.len;
-        while (i > depth) {
+        while (i > start) {
             i -= 1;
-            const frame = self.defer_scopes.items[i];
-            try self.emitDeferFrame(frame, include_errdefer);
+            try self.emitDeferFrame(i, include_errdefer);
         }
     }
 
