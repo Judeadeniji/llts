@@ -1900,6 +1900,48 @@ test "native execution: std/list typed growable list" {
     );
 }
 
+test "native execution: std/buffer List(u8) string helpers" {
+    const allocator = std.testing.allocator;
+    const src =
+        \\@const $mem = @import("std/mem");
+        \\@const $buffer = @import("std/buffer");
+        \\
+        \\pub @func main() {
+        \\    $page_alloc = mem.pages.init();
+        \\    $arn = mem.arena.init_pages(&page_alloc, 0);
+        \\    $a = arn.allocator();
+        \\
+        \\    $buf = buffer.Buffer.init(a);
+        \\    print("empty", buf.len(), buf.cap(), buf.as_str() == "");
+        \\    print(buf.append_str("hi"));
+        \\    print(buf.append(33));
+        \\    print("hi!", buf.as_str(), buf.len());
+        \\
+        \\    $from = buffer.from_str(a, "abc");
+        \\    print(from.as_str(), from.len());
+        \\    print(from.append_str(""));
+        \\    print("same", from.len());
+        \\
+        \\    @if (buf.slice()) |bytes| {
+        \\        print("slice", bytes.len, bytes[0], bytes[2]);
+        \\    } @else {
+        \\        print("slice-null");
+        \\    }
+        \\
+        \\    buf.clear();
+        \\    print("clear", buf.len(), buf.as_str() == "");
+        \\    buf.deinit();
+        \\    from.deinit();
+        \\    arn.deinit();
+        \\}
+    ;
+    try expectNativeStdout(
+        allocator,
+        src,
+        "empty 0 0 1\n1\n1\nhi! hi! 3\nabc 3\n1\nsame 3\nslice 3 104 33\nclear 0 1\n",
+    );
+}
+
 test "native execution: std/mem over-aligned map and freelist heap" {
     const allocator = std.testing.allocator;
     const src =
