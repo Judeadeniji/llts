@@ -737,6 +737,27 @@ test "native execution: borrowed slices may be returned from caller storage" {
     try expectNativeStdout(allocator, src, "2 3\n1 3\n");
 }
 
+test "native execution: int and float power via ** and ^" {
+    const allocator = std.testing.allocator;
+    const src =
+        \\pub @func main() {
+        \\    print(2 ** 3, 2 ^ 3, 10 ** 2);
+        \\    $a: i64 = 2;
+        \\    a **= 5;
+        \\    print(a);
+        \\    $x: f64 = 2.0;
+        \\    $y: f64 = 3.0;
+        \\    print(x ** y, x ^ y);
+        \\    $p: f32 = 2.0;
+        \\    $q: f32 = 3.0;
+        \\    print(p ** q, p ^ q);
+        \\    $f: f64 = 2.5;
+        \\    print(f ** 2.0);
+        \\}
+    ;
+    try expectNativeStdout(allocator, src, "8 8 100\n32\n8 8\n8 8\n6.25\n");
+}
+
 test "native execution: bitwise, float arithmetic, and value @if capture" {
     const allocator = std.testing.allocator;
     const src =

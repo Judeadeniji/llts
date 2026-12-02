@@ -1479,15 +1479,19 @@ pub fn emitFloatBinary(self: *Emitter, node: *ast_mod.Node, b: *const ast_mod.Bi
     const l = if (use_f32) try emitF32Operand(self, b.left) else try emitF64Operand(self, b.left);
     const r = if (use_f32) try emitF32Operand(self, b.right) else try emitF64Operand(self, b.right);
     const op = b.operator;
+    // Match full operator spellings: `**` must not fall through `op[0] == '*'`
+    // (that miscompiled float power as multiply).
     if (std.mem.eql(u8, op, "+") or std.mem.eql(u8, op, "-") or std.mem.eql(u8, op, "*") or
         std.mem.eql(u8, op, "^") or std.mem.eql(u8, op, "**"))
     {
-        const base = switch (op[0]) {
-            '+' => "add",
-            '-' => "sub",
-            '*' => "mul",
-            else => "pow",
-        };
+        const base: []const u8 = if (std.mem.eql(u8, op, "+"))
+            "add"
+        else if (std.mem.eql(u8, op, "-"))
+            "sub"
+        else if (std.mem.eql(u8, op, "*"))
+            "mul"
+        else
+            "pow";
         return std.fmt.allocPrint(a, "(rt.arith.{s}{s}({s}, {s}))", .{ base, suffix, l, r });
     }
     if (std.mem.eql(u8, op, "/") or std.mem.eql(u8, op, "%")) {
@@ -1538,9 +1542,10 @@ pub fn compoundOp(assign_op: []const u8) ?CompoundOp {
     if (std.mem.eql(u8, assign_op, "+=")) return .{ .op = "+", .bitwise = false };
     if (std.mem.eql(u8, assign_op, "-=")) return .{ .op = "-", .bitwise = false };
     if (std.mem.eql(u8, assign_op, "*=")) return .{ .op = "*", .bitwise = false };
+    if (std.mem.eql(u8, assign_op, "**=")) return .{ .op = "**", .bitwise = false };
     if (std.mem.eql(u8, assign_op, "/=")) return .{ .op = "/", .bitwise = false };
     if (std.mem.eql(u8, assign_op, "%=")) return .{ .op = "%", .bitwise = false };
-    // `^=` is power assignment because `^` is the power operator; `~=` is the
+    // `^=` / `**=` are power assignment (`^` and `**` are power); `~=` is the
     // bitwise-XOR compound. Logical compounds keep `&&`/`||` short-circuiting
     // through the regular binary lowering.
     if (std.mem.eql(u8, assign_op, "^=")) return .{ .op = "^", .bitwise = false };
