@@ -138,7 +138,7 @@ pub @struct PageAllocator {
 
     # The unified interface for this allocator instance. The context points at
     # the `PageAllocator` itself, so it must outlive the returned `Allocator`.
-    @func allocator(self: *PageAllocator): alloc.Allocator {
+    pub @func allocator(self: *PageAllocator): alloc.Allocator {
         return interface(self);
     }
 }

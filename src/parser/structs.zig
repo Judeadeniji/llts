@@ -34,19 +34,10 @@ pub fn parseCompilerStructWithExtern(self: *Parser, is_extern: bool, abi: ?[]con
     var methods: std.ArrayList(*Node) = .empty;
 
     while (!self.isAtEnd() and !self.checkDelim("}")) {
-        if (self.check(.compiler_keyword)) {
-            if (self.peek(0)) |t| {
-                if (std.mem.eql(u8, t.value, "func")) {
-                    _ = self.advance();
-                    const func = try decl.parseCompilerFunc(self);
-                    try methods.append(self.arena, func);
-                    continue;
-                }
-            }
-        }
-
         var is_public = false;
-        var is_readonly = false;
+        var is_static = false;
+
+        // Optional `pub` (not a field named `pub:`).
         if (self.check(.keyword)) {
             if (self.peek(0)) |t| {
                 if (std.mem.eql(u8, t.value, "pub")) {
@@ -58,6 +49,39 @@ pub fn parseCompilerStructWithExtern(self: *Parser, is_extern: bool, abi: ?[]con
                 }
             }
         }
+
+        // Optional `static` — only valid before `@func` (`pub static @func`).
+        if (self.check(.keyword)) {
+            if (self.peek(0)) |t| {
+                if (std.mem.eql(u8, t.value, "static")) {
+                    _ = self.advance();
+                    is_static = true;
+                }
+            }
+        }
+
+        // Method: `[pub] [static] @func …`
+        if (self.check(.compiler_keyword)) {
+            if (self.peek(0)) |t| {
+                if (std.mem.eql(u8, t.value, "func")) {
+                    _ = self.advance();
+                    const func = try decl.parseCompilerFunc(self);
+                    if (func.* == .function_decl) {
+                        func.function_decl.is_public = is_public;
+                        func.function_decl.is_static = is_static;
+                    }
+                    try methods.append(self.arena, func);
+                    continue;
+                }
+            }
+        }
+
+        if (is_static) {
+            const tok = self.peek(0) orelse struct_token;
+            return self.failTokRaw(tok, "'static' is only valid before @func in a struct body");
+        }
+
+        var is_readonly = false;
         if (self.check(.identifier)) {
             if (self.peek(0)) |t| {
                 if (std.mem.eql(u8, t.value, "readonly")) {

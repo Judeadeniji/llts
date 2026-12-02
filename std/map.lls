@@ -24,7 +24,7 @@ pub @struct Map(K: type, V: type) {
     vals: list.List(V);
 
     # Associated: `Map(i64, string).init(a)` — `K` and `V` come from the type.
-    @func init(a: alloc.Allocator): Map(K, V) {
+    pub static @func init(a: alloc.Allocator): Map(K, V) {
         return Map(K, V){
             keys: list.List(K).init(a),
             vals: list.List(V).init(a),
@@ -32,34 +32,34 @@ pub @struct Map(K: type, V: type) {
     }
 
     # Release both key and value lists. The map is empty afterward.
-    @func deinit(self: *Map(K, V)) {
+    pub @func deinit(self: *Map(K, V)) {
         self.keys.deinit();
         self.vals.deinit();
     }
 
     # Drop every entry without freeing capacity.
-    @func clear(self: *Map(K, V)) {
+    pub @func clear(self: *Map(K, V)) {
         self.keys.clear();
         self.vals.clear();
     }
 
     # Number of live key/value pairs.
-    @func len(self: *Map(K, V)): usize {
+    pub @func len(self: *Map(K, V)): usize {
         return self.keys.len;
     }
 
     # Allocated key-slot capacity (same as the value list's capacity).
-    @func cap(self: *Map(K, V)): usize {
+    pub @func cap(self: *Map(K, V)): usize {
         return self.keys.cap();
     }
 
     # Whether `key` is present (`==` comparison).
-    @func has(self: *Map(K, V), key: K): bool {
+    pub @func has(self: *Map(K, V), key: K): bool {
         return self.index_of(key) != null;
     }
 
     # Value for `key`, or `null` when missing.
-    @func get(self: *Map(K, V), key: K): ?V {
+    pub @func get(self: *Map(K, V), key: K): ?V {
         @if (self.index_of(key)) |i| {
             return self.vals.get(i);
         }
@@ -69,7 +69,7 @@ pub @struct Map(K: type, V: type) {
     # Insert or replace. Returns `false` only on allocation failure.
     # Replacing an existing key never grows. If the value append fails after the
     # key was appended, the key is popped so the lists stay the same length.
-    @func put(self: *Map(K, V), key: K, value: V): bool {
+    pub @func put(self: *Map(K, V), key: K, value: V): bool {
         @if (self.index_of(key)) |i| {
             return self.vals.set(i, value);
         }
@@ -85,7 +85,7 @@ pub @struct Map(K: type, V: type) {
 
     # Remove `key` and return its value, or `null` when missing.
     # Remaining entries are unordered afterward (swap-remove).
-    @func delete(self: *Map(K, V), key: K): ?V {
+    pub @func delete(self: *Map(K, V), key: K): ?V {
         @if (self.index_of(key)) |i| {
             _ = self.keys.swap_rm(i);
             return self.vals.swap_rm(i);
@@ -95,7 +95,7 @@ pub @struct Map(K: type, V: type) {
 
     # Index of `key` in the key list, or `null` when absent.
     # Useful when updating related parallel data; prefer `get` / `has` otherwise.
-    @func index_of(self: *Map(K, V), key: K): ?usize {
+    pub @func index_of(self: *Map(K, V), key: K): ?usize {
         $i: usize = 0;
         @for (true) {
             @if (i >= self.keys.len) {

@@ -47,11 +47,11 @@ pub @struct Heap {
     free: [8]?*FreeNode;
     pages: ?*PageRec;
 
-    @func allocator(self: *Heap): alloc.Allocator {
+    pub @func allocator(self: *Heap): alloc.Allocator {
         return interface(self);
     }
 
-    @func deinit(self: *Heap) {
+    pub @func deinit(self: *Heap) {
         heap_deinit(self);
     }
 }

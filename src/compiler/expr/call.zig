@@ -91,7 +91,19 @@ pub fn compileCall(state: *CompilerState, c: *const ast.Call, node: *ast.Node) !
                         if (sd.offsets.get(prop) == null) {
                             const method_name = try std.fmt.allocPrint(state.allocator, "{s}::{s}", .{ sd.name, prop });
                             try state.owned.append(state.allocator, method_name);
-                            try emitMethodCall(state, method_name, mem.object, c.args);
+                            // No `self` param → do not prepend the receiver (same as
+                            // call_targets.receiver_mode == .none after typecheck).
+                            const prepend = if (state.call_targets.get(node)) |t|
+                                t.receiver_mode != .none
+                            else
+                                methodHasSelfParam(state, method_name);
+                            if (prepend) {
+                                try emitMethodCall(state, method_name, mem.object, c.args);
+                            } else if (try emitNamedCall(state, method_name, c.args, false, null)) {
+                                // ok
+                            } else {
+                                return compile_errors.compileFailFmt(state, "Unknown method {s}", .{method_name});
+                            }
                             return;
                         }
                     }
@@ -182,6 +194,16 @@ fn emitMethodCall(state: *CompilerState, name: []const u8, self_obj: *ast.Node, 
         try scope.claimStackTemps(state);
     }
     try finishCall(state, addr, argc, state.locals.items.len - locals_before);
+}
+
+fn methodHasSelfParam(state: *CompilerState, name: []const u8) bool {
+    const def = state.functions.get(name) orelse return false;
+    if (def.node.* != .function_decl) return false;
+    const plist = switch (def.node.function_decl.params.*) {
+        .params => |p| p.params,
+        else => return false,
+    };
+    return plist.len > 0 and std.mem.eql(u8, plist[0].name, "self");
 }
 
 fn methodSelfIsByValue(state: *CompilerState, name: []const u8) !bool {

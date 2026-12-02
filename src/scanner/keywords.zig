@@ -10,6 +10,7 @@ const compiler_map = std.StaticStringMap(void).initComptime(.{
 const keyword_map = std.StaticStringMap(void).initComptime(.{
     .{ "true", {} },     .{ "false", {} }, .{ "return", {} },   .{ "pub", {} },   .{ "break", {} },
     .{ "continue", {} }, .{ "defer", {} }, .{ "errdefer", {} }, .{ "error", {} }, .{ "null", {} },
+    .{ "static", {} },
     // Expression-level literal assertion: `const "x"` → type `"x"`.
     .{ "const", {} },
 });

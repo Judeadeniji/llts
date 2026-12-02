@@ -1,0 +1,12 @@
+# expect: Method 'translate' needs a value receiver
+@struct Point {
+    x: i64;
+    y: i64;
+    pub @func translate(self: *Point, dx: i64, dy: i64) {
+        self.x = self.x + dx;
+        self.y = self.y + dy;
+    }
+}
+pub @func main() {
+    Point.translate(1, 2);
+}

@@ -1562,6 +1562,71 @@ test "native compile-fail: struct field readonly, missing nullable, non-const de
     , "Default expression must be constant");
 }
 
+test "native execution: static methods, optional self, instance calls static" {
+    const allocator = std.testing.allocator;
+    const src =
+        \\@struct Point {
+        \\    x: i64;
+        \\    y: i64;
+        \\    pub static @func origin(): Point {
+        \\        return Point { x: 0, y: 0 };
+        \\    }
+        \\    pub @func translate(self: *Point, dx: i64, dy: i64) {
+        \\        self.x = self.x + dx;
+        \\        self.y = self.y + dy;
+        \\    }
+        \\    pub @func reset(self: *Point) {
+        \\        $z = Point.origin();
+        \\        self.x = z.x;
+        \\        self.y = z.y;
+        \\    }
+        \\    pub @func tag(): string {
+        \\        return "point";
+        \\    }
+        \\}
+        \\pub @func main() {
+        \\    $p = Point.origin();
+        \\    p.translate(3, 4);
+        \\    print(p.x, p.y, p.tag());
+        \\    p.reset();
+        \\    print(p.x, p.y);
+        \\}
+    ;
+    try expectNativeStdout(allocator, src, "3 4 point\n0 0\n");
+}
+
+test "native compile-fail: method visibility and static call shape" {
+    const allocator = std.testing.allocator;
+    try expectCompileFail(allocator,
+        \\@struct Point {
+        \\    x: i64;
+        \\    pub static @func origin(): Point { return Point { x: 0 }; }
+        \\}
+        \\pub @func main() {
+        \\    $p = Point { x: 1 };
+        \\    _ = p.origin();
+        \\}
+    , "Static method 'origin' must be called on the type");
+
+    try expectCompileFail(allocator,
+        \\@struct Point {
+        \\    x: i64;
+        \\    pub @func bump(self: *Point) { self.x = self.x + 1; }
+        \\}
+        \\pub @func main() {
+        \\    Point.bump();
+        \\}
+    , "Method 'bump' needs a value receiver");
+
+    try expectCompileFail(allocator,
+        \\@const $m = @import("tests/fixtures/method_priv");
+        \\pub @func main() {
+        \\    $b = m.Box.zero();
+        \\    _ = b.secret();
+        \\}
+    , "Method 'secret' is private to module");
+}
+
 test "native execution: @ptrFromInt round-trip and mmap backing slice" {
     const allocator = std.testing.allocator;
     const src =

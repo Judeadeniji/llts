@@ -9,17 +9,17 @@ pub @struct Arena {
     next: i64;
     alive: bool;
 
-    @func alloc(self, n: int): int {
+    pub @func alloc(self, n: int): int {
         $p = self.next;
         self.next = self.next + n;
         return p + 1;
     }
 
-    @func reset(self) {
+    pub @func reset(self) {
         self.next = 0;
     }
 
-    @func deinit(self) {
+    pub @func deinit(self) {
         self.alive = false;
     }
 }

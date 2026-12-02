@@ -1,0 +1,12 @@
+# expect: Static method 'origin' must be called on the type
+@struct Point {
+    x: i64;
+    y: i64;
+    pub static @func origin(): Point {
+        return Point { x: 0, y: 0 };
+    }
+}
+pub @func main() {
+    $p = Point { x: 1, y: 2 };
+    _ = p.origin();
+}

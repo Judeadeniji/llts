@@ -30,6 +30,8 @@ pub const FunctionDecl = struct {
     body: *Node,
     return_type: ?*Node = null,
     is_public: bool = false,
+    /// Struct-body only: type-level method (`Type.method`), no value receiver.
+    is_static: bool = false,
     loc: Location,
 };
 

@@ -20,62 +20,62 @@ pub @struct Buffer {
     inner: list.List(u8);
 
     # Empty buffer using allocator `a`.
-    @func init(a: alloc.Allocator): Buffer {
+    pub static @func init(a: alloc.Allocator): Buffer {
         return Buffer{ inner: list.List(u8).init(a) };
     }
 
     # Free the backing storage. The buffer is empty afterward.
-    @func deinit(self: *Buffer) {
+    pub @func deinit(self: *Buffer) {
         self.inner.deinit();
     }
 
     # Drop every byte without freeing capacity.
-    @func clear(self: *Buffer) {
+    pub @func clear(self: *Buffer) {
         self.inner.clear();
     }
 
     # Number of live bytes.
-    @func len(self: *Buffer): usize {
+    pub @func len(self: *Buffer): usize {
         return self.inner.len;
     }
 
     # Allocated byte capacity.
-    @func cap(self: *Buffer): usize {
+    pub @func cap(self: *Buffer): usize {
         return self.inner.cap();
     }
 
     # Grow so capacity is at least `n`. Returns `false` on OOM.
-    @func ensure(self: *Buffer, n: usize): bool {
+    pub @func ensure(self: *Buffer, n: usize): bool {
         return self.inner.ensure(n);
     }
 
     # Live bytes as a slice. `null` when no storage is owned yet.
-    @func slice(self: *Buffer): ?[]u8 {
+    pub @func slice(self: *Buffer): ?[]u8 {
         return self.inner.slice();
     }
 
     # Append one byte. Returns `false` on OOM.
-    @func append(self: *Buffer, b: u8): bool {
+    pub @func append(self: *Buffer, b: u8): bool {
         return self.inner.append(b);
     }
 
     # Append every byte of `bytes`. Empty slices succeed without growing.
-    @func append_slice(self: *Buffer, bytes: []u8): bool {
+    pub @func append_slice(self: *Buffer, bytes: []u8): bool {
         return self.inner.append_slice(bytes);
     }
 
     # Byte at index `i`, or `null` when out of range.
-    @func get(self: *Buffer, i: usize): ?u8 {
+    pub @func get(self: *Buffer, i: usize): ?u8 {
         return self.inner.get(i);
     }
 
     # Replace the byte at `i`. Returns `false` when out of range.
-    @func set(self: *Buffer, i: usize, b: u8): bool {
+    pub @func set(self: *Buffer, i: usize, b: u8): bool {
         return self.inner.set(i, b);
     }
 
     # Append the bytes of `s`. Empty strings succeed without growing.
-    @func puts(self: *Buffer, s: string): bool {
+    pub @func puts(self: *Buffer, s: string): bool {
         $n: usize = @as(usize, s.len);
         @if (n == 0) {
             return true;
@@ -102,7 +102,7 @@ pub @struct Buffer {
     }
 
     # Live bytes as a string view. Empty when the buffer owns no storage yet.
-    @func str(self: *Buffer): string {
+    pub @func str(self: *Buffer): string {
         @if (self.inner.slice()) |bytes| {
             return @as(string, bytes);
         }

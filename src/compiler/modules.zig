@@ -621,12 +621,12 @@ fn qualifyNode(
                     const q = try std.fmt.allocPrint(state.allocator, "{s}::{s}", .{ st.name, method_short });
                     try state.owned.append(state.allocator, q);
                     m.function_decl.name = q;
-                    if (st.is_public) try state.chunk.exports.put(q, {});
+                    if (st.is_public and m.function_decl.is_public) try state.chunk.exports.put(q, {});
                 } else {
                     const q = try std.fmt.allocPrint(state.allocator, "{s}::{s}", .{ st.name, mn });
                     try state.owned.append(state.allocator, q);
                     m.function_decl.name = q;
-                    if (st.is_public) try state.chunk.exports.put(q, {});
+                    if (st.is_public and m.function_decl.is_public) try state.chunk.exports.put(q, {});
                 }
             }
         },

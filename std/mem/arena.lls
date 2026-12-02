@@ -61,23 +61,23 @@ pub @struct Arena {
 
     # The unified interface for this arena. The context points at the `Arena`,
     # so the arena value must outlive the returned `Allocator`.
-    @func allocator(self: *Arena): alloc.Allocator {
+    pub @func allocator(self: *Arena): alloc.Allocator {
         return interface(self);
     }
 
     # Allocate `size` bytes aligned to `align`, growing when needed.
-    @func allocate(self: *Arena, size: usize, align: usize): ?[]u8 {
+    pub @func allocate(self: *Arena, size: usize, align: usize): ?[]u8 {
         return arena_allocate(self, size, align);
     }
 
     # Abandon every block at once, keeping the chunks mapped for reuse and
     # discarding page-aligned payload tails back to the kernel.
-    @func reset(self: *Arena) {
+    pub @func reset(self: *Arena) {
         arena_reset(self);
     }
 
     # Unmap every chunk. The arena is empty afterwards and can be used again.
-    @func deinit(self: *Arena) {
+    pub @func deinit(self: *Arena) {
         arena_deinit(self);
     }
 }

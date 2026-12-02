@@ -100,34 +100,36 @@ While grammatically accepted by the parser, double typing is redundant boilerpla
 
 ### Methods & Receiver Semantics
 
-Methods are declared inside the `@struct` body with `@func` (not `pub @func` — the parser treats `pub` inside a struct body as a **field** modifier). Method visibility follows the type: if the struct is imported, its methods are callable; there is no separate per-method `pub` today.
+Methods are declared inside the `@struct` body with `@func`. Like fields, they are **module-private by default**; mark them `pub` for cross-module calls. Modifier order is `pub` then optional `static` then `@func` (`pub static @func`).
 
 1. **Value receiver (`self`):** Reads (or works with a copy of) the instance. Use when the method does not need to mutate the caller's value through `self`:
    ```lls
-   @func len(self): f64 {
+   pub @func len(self): f64 {
        return (self.x * self.x + self.y * self.y) ** 0.5;
    }
    ```
 
 2. **Pointer receiver (`self: *StructName`):** In-place mutation of non-`readonly` fields:
    ```lls
-   @func translate(self: *Point, dx: f64, dy: f64) {
+   pub @func translate(self: *Point, dx: f64, dy: f64) {
        self.x = self.x + dx;
        self.y = self.y + dy;
    }
    ```
    Assigning a `readonly` field through `self` is still a compile error.
 
-3. **Associated function (no `self`):** A type-level constructor or helper. Call it on the type, not a value — including generic instances:
+3. **Static / associated (`static @func`):** A type-level constructor or helper. Call it on the type, not a value — including generic instances. `self` is not allowed on static methods:
    ```lls
-   @func init(a: Allocator): List(T) {
+   pub static @func init(a: Allocator): List(T) {
        return List(T){ allocator: a };
    }
    # …
    $xs = List(i64).init(arena.allocator());
    ```
 
-Methods may read private fields freely. That is the usual way to expose controlled access across modules without making the field `pub`.
+`self` may be omitted from a non-static method’s parameter list when the body does not need the receiver; there is no implicit `self` binding. Instance methods may call static methods on the type (`Point.origin()`).
+
+Methods may read private fields freely. That is the usual way to expose controlled access across modules without making the field `pub`. Private helper methods (omit `pub`) stay callable only inside the defining module.
 
 ### Method Invocation
 
@@ -139,7 +141,7 @@ p.translate(5.0, 10.0); # Automatically passes &p for pointer receiver
 print(p.len());
 ```
 
-Associated functions use the same dot syntax on the **type**:
+Static methods use the same dot syntax on the **type**:
 
 ```lls
 $xs = List(i64).init(a);

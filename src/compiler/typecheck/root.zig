@@ -1822,25 +1822,60 @@ fn denotedStructName(state: *state_mod.CompilerState, node: *ast.Node) ?[]const 
     return null;
 }
 
-/// True when the method's first parameter is the `self` receiver. Methods with
-/// no parameters, or whose first parameter is not named `self`, are associated
-/// functions callable as `Type.method(args)` with no value receiver.
+/// True when the method's first parameter is the `self` receiver. Controls
+/// whether the call-site value is prepended; type vs value call shape is
+/// decided by `is_static`, not by this.
 fn methodHasSelfParam(state: *state_mod.CompilerState, method_name: []const u8) bool {
-    const def = state.functions.get(method_name) orelse {
-        const tmpl = state.templates.get(method_name) orelse return false;
-        if (tmpl.* != .function_decl) return false;
-        const plist = switch (tmpl.function_decl.params.*) {
-            .params => |p| p.params,
-            else => return false,
-        };
-        return plist.len > 0 and std.mem.eql(u8, plist[0].name, "self");
-    };
-    if (def.node.* != .function_decl) return false;
-    const plist = switch (def.node.function_decl.params.*) {
+    const decl = methodFunctionDecl(state, method_name) orelse return false;
+    const plist = switch (decl.params.*) {
         .params => |p| p.params,
         else => return false,
     };
     return plist.len > 0 and std.mem.eql(u8, plist[0].name, "self");
+}
+
+fn methodFunctionDecl(state: *state_mod.CompilerState, method_name: []const u8) ?*ast.FunctionDecl {
+    if (state.functions.getPtr(method_name)) |def| {
+        if (def.node.* != .function_decl) return null;
+        return &def.node.function_decl;
+    }
+    if (state.templates.get(method_name)) |tmpl| {
+        if (tmpl.* != .function_decl) return null;
+        return &tmpl.function_decl;
+    }
+    return null;
+}
+
+fn methodIsStatic(state: *state_mod.CompilerState, method_name: []const u8) bool {
+    const decl = methodFunctionDecl(state, method_name) orelse return false;
+    return decl.is_static;
+}
+
+fn methodIsPublic(state: *state_mod.CompilerState, method_name: []const u8) bool {
+    const decl = methodFunctionDecl(state, method_name) orelse return false;
+    return decl.is_public;
+}
+
+fn checkStructMethodVisibility(
+    state: *state_mod.CompilerState,
+    sname: []const u8,
+    method_name: []const u8,
+    prop: []const u8,
+    loc: ast.Location,
+) TypecheckError!void {
+    if (std.mem.indexOf(u8, sname, "::")) |sep| {
+        const mod_prefix = sname[0..sep];
+        const current_file = if (loc.path.len > 0) loc.path else state.chunk.file;
+        if (!std.mem.eql(u8, mod_prefix, current_file)) {
+            if (!methodIsPublic(state, method_name)) {
+                return compiler_errors.compileFailFmt(
+                    state,
+                    "Method '{s}' is private to module '{s}'",
+                    .{ prop, mod_prefix },
+                );
+            }
+        }
+    }
 }
 
 fn resolveMethodCallee(
@@ -1855,9 +1890,8 @@ fn resolveMethodCallee(
     const prop = mem.property.primary.name;
     const obj_ty = try inferExpr(state, env, ta, mem.object);
 
-    // Associated function: `List(i64).init(a)` / `Point.origin()` — the object
-    // denotes a struct type, not a value. Only methods without a `self`
-    // receiver are eligible.
+    // Static / associated: `List(i64).init(a)` / `Point.origin()` — object is a
+    // type. Only `static` methods are eligible.
     if (obj_ty == .type_) {
         const sname = denotedStructName(state, mem.object) orelse return null;
         const sd = from_ast.lookupStruct(state, sname) orelse return null;
@@ -1865,13 +1899,21 @@ fn resolveMethodCallee(
         const method_name = try std.fmt.allocPrint(state.allocator, "{s}::{s}", .{ sd.name, prop });
         try state.owned.append(state.allocator, method_name);
         if (!state.functions.contains(method_name) and !state.templates.contains(method_name)) return null;
-        if (methodHasSelfParam(state, method_name)) {
+        if (!methodIsStatic(state, method_name)) {
             return compiler_errors.compileFailFmt(
                 state,
                 "Method '{s}' needs a value receiver; call it on a {s} value, not the type",
                 .{ prop, ir.cleanTypeName(sd.name) },
             );
         }
+        if (methodHasSelfParam(state, method_name)) {
+            return compiler_errors.compileFailFmt(
+                state,
+                "Static method '{s}' cannot take a 'self' parameter",
+                .{prop},
+            );
+        }
+        try checkStructMethodVisibility(state, sd.name, method_name, prop, mem.property.loc());
         return .{ .name = method_name, .receiver = null };
     }
 
@@ -1881,7 +1923,17 @@ fn resolveMethodCallee(
     const method_name = try std.fmt.allocPrint(state.allocator, "{s}::{s}", .{ sd.name, prop });
     try state.owned.append(state.allocator, method_name);
     if (!state.functions.contains(method_name) and !state.templates.contains(method_name)) return null;
-    return .{ .name = method_name, .receiver = mem.object };
+    if (methodIsStatic(state, method_name)) {
+        return compiler_errors.compileFailFmt(
+            state,
+            "Static method '{s}' must be called on the type {s}, not a value",
+            .{ prop, ir.cleanTypeName(sd.name) },
+        );
+    }
+    try checkStructMethodVisibility(state, sd.name, method_name, prop, mem.property.loc());
+    // Prepend the value receiver only when the method declares `self`.
+    const recv: ?*ast.Node = if (methodHasSelfParam(state, method_name)) mem.object else null;
+    return .{ .name = method_name, .receiver = recv };
 }
 
 /// A generic struct instance's method is registered as a function but only
@@ -5532,9 +5584,16 @@ fn checkFunction(
         if (std.mem.lastIndexOf(u8, f.name, "::")) |idx| {
             const sname = f.name[0..idx];
             // Module-qualified free funcs use `path.lls::name`; only struct keys
-            // are methods. A first parameter named `self` is the receiver; any
-            // other first parameter marks an associated function (`Type.init`).
+            // are methods. A first parameter named `self` is the receiver.
+            // Type-level methods are marked `static` (not inferred from params).
             if (state.structs.contains(sname) and i == 0 and std.mem.eql(u8, pnode.name, "self")) {
+                if (f.is_static) {
+                    return compiler_errors.compileFailFmt(
+                        state,
+                        "Static method '{s}' cannot take a 'self' parameter",
+                        .{f.name},
+                    );
+                }
                 t = try resolveMethodSelfType(state, ta, sname, pnode.type_annotation != null, t);
             }
         }

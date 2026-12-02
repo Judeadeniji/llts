@@ -1,0 +1,21 @@
+# Helper module for private-method visibility tests.
+
+pub @struct Box {
+    pub n: i64;
+
+    @func secret(self: *Box): i64 {
+        return self.n;
+    }
+
+    pub @func get(self: *Box): i64 {
+        return self.n;
+    }
+
+    static @func hidden(): i64 {
+        return 0;
+    }
+
+    pub static @func zero(): Box {
+        return Box { n: 0 };
+    }
+}
