@@ -3130,6 +3130,35 @@ fn inferBlockExprType(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAll
     return last;
 }
 
+/// Fold an `@if` condition that is known at compile time: boolean literals,
+/// `!` / `&&` / `||`, and type comparisons already recorded in `type_eq_folds`.
+/// Returns null when the condition still depends on runtime values.
+fn foldComptimeIfCond(state: *state_mod.CompilerState, node: *ast.Node) ?bool {
+    switch (node.*) {
+        .literal => |l| {
+            if (l.literal_type != .boolean) return null;
+            return std.mem.eql(u8, l.value, "true");
+        },
+        .unary => |u| {
+            if (!std.mem.eql(u8, u.operator, "!")) return null;
+            const v = foldComptimeIfCond(state, u.arg) orelse return null;
+            return !v;
+        },
+        .binary => |b| {
+            if (std.mem.eql(u8, b.operator, "||") or std.mem.eql(u8, b.operator, "&&")) {
+                const l = foldComptimeIfCond(state, b.left) orelse return null;
+                const r = foldComptimeIfCond(state, b.right) orelse return null;
+                return if (std.mem.eql(u8, b.operator, "||")) (l or r) else (l and r);
+            }
+            if (std.mem.eql(u8, b.operator, "==") or std.mem.eql(u8, b.operator, "!=")) {
+                return state.type_eq_folds.get(b.left);
+            }
+            return null;
+        },
+        else => return null,
+    }
+}
+
 fn inferIfExprType(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAlloc, node: *ast.Node, i: ast.If) TypecheckError!ir.Type {
     const cond_t = try inferExpr(state, env, ta, i.condition);
     try env.pushScope();
@@ -3164,8 +3193,21 @@ fn inferIfExprType(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAlloc,
             return compiler_errors.compileFailFmt(state, "Condition of @if must be boolean ('bool' or 'u1'), got '{s}'; did you mean 'x != 0'?", .{disp});
         }
     }
-    _ = try inferExpr(state, env, ta, i.body);
-    if (i.else_body) |e| _ = try inferExpr(state, env, ta, e);
+
+    // Specialize on compile-time conditions (`K == i64`, etc.): only the live
+    // arm is typechecked, matching type-function `@if` folding.
+    const folded = if (i.pipe_value == null) foldComptimeIfCond(state, i.condition) else null;
+    if (folded) |go| {
+        try state.comptime_if_folds.put(node, go);
+        if (go) {
+            _ = try inferExpr(state, env, ta, i.body);
+        } else if (i.else_body) |e| {
+            _ = try inferExpr(state, env, ta, e);
+        }
+    } else {
+        _ = try inferExpr(state, env, ta, i.body);
+        if (i.else_body) |e| _ = try inferExpr(state, env, ta, e);
+    }
     // Value-producing if (has else) joins break payloads.
     if (i.else_body != null) {
         return try joinBreakTypes(state, env, ta, node);
@@ -3707,8 +3749,16 @@ fn walkBreakValues(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAlloc,
             for (b.statements) |s| try walkBreakValues(state, env, ta, s, acc, include_returns);
         },
         .if_expr => |i| {
-            try walkBreakValues(state, env, ta, i.body, acc, include_returns);
-            if (i.else_body) |e| try walkBreakValues(state, env, ta, e, acc, include_returns);
+            if (state.comptime_if_folds.get(node)) |go| {
+                if (go) {
+                    try walkBreakValues(state, env, ta, i.body, acc, include_returns);
+                } else if (i.else_body) |e| {
+                    try walkBreakValues(state, env, ta, e, acc, include_returns);
+                }
+            } else {
+                try walkBreakValues(state, env, ta, i.body, acc, include_returns);
+                if (i.else_body) |e| try walkBreakValues(state, env, ta, e, acc, include_returns);
+            }
         },
         .switch_expr => |sw| {
             for (sw.prongs) |p| try walkBreakValues(state, env, ta, p.body, acc, include_returns);
@@ -5746,7 +5796,7 @@ fn checkFunction(
             if (state.functions.get(f.name)) |def| ret_ir = def.return_ir;
         }
         if (ret_ir) |rt| {
-            if (!ir.isVoidSuccess(rt) and !ir.isNever(rt) and !nodeAlwaysReturns(f.body)) {
+            if (!ir.isVoidSuccess(rt) and !ir.isNever(rt) and !nodeAlwaysReturns(state, f.body)) {
                 // Point at the fall-through path: the last statement of the body
                 // (or the declaration when the body is empty).
                 var end_line: u32 = f.loc.line;
@@ -5766,9 +5816,9 @@ fn checkFunction(
     }
 }
 
-fn blockAlwaysReturns(block: ast.Block) bool {
+fn blockAlwaysReturns(state: *state_mod.CompilerState, block: ast.Block) bool {
     for (block.statements) |s| {
-        if (nodeAlwaysReturns(s)) return true;
+        if (nodeAlwaysReturns(state, s)) return true;
     }
     return false;
 }
@@ -5845,20 +5895,26 @@ fn nodeAlwaysNeverReturns(state: *state_mod.CompilerState, node: *ast.Node) bool
     };
 }
 
-fn nodeAlwaysReturns(node: *ast.Node) bool {
+fn nodeAlwaysReturns(state: *state_mod.CompilerState, node: *ast.Node) bool {
     return switch (node.*) {
         .return_expr => true,
-        .block => |b| blockAlwaysReturns(b),
+        .block => |b| blockAlwaysReturns(state, b),
         .if_expr => |ife| blk: {
+            // Comptime-specialized `@if`: only the live arm matters.
+            if (state.comptime_if_folds.get(node)) |go| {
+                if (go) break :blk nodeAlwaysReturns(state, ife.body);
+                if (ife.else_body) |eb| break :blk nodeAlwaysReturns(state, eb);
+                break :blk false;
+            }
             if (ife.else_body) |eb| {
-                break :blk nodeAlwaysReturns(ife.body) and nodeAlwaysReturns(eb);
+                break :blk nodeAlwaysReturns(state, ife.body) and nodeAlwaysReturns(state, eb);
             }
             break :blk false;
         },
         .switch_expr => |sw| blk: {
             if (sw.prongs.len == 0) break :blk false;
             for (sw.prongs) |p| {
-                if (!nodeAlwaysReturns(p.body)) break :blk false;
+                if (!nodeAlwaysReturns(state, p.body)) break :blk false;
             }
             break :blk true;
         },
@@ -5944,6 +6000,11 @@ pub fn computeNodeTermination(state: *state_mod.CompilerState, node: *ast.Node) 
         .if_expr => |ife| blk: {
             _ = try computeNodeTermination(state, ife.condition);
             if (ife.pipe_value) |pv| _ = try computeNodeTermination(state, pv);
+            if (state.comptime_if_folds.get(node)) |go| {
+                if (go) break :blk try computeNodeTermination(state, ife.body);
+                if (ife.else_body) |eb| break :blk try computeNodeTermination(state, eb);
+                break :blk false;
+            }
             const then_term = try computeNodeTermination(state, ife.body);
             const else_term = if (ife.else_body) |eb|
                 try computeNodeTermination(state, eb)

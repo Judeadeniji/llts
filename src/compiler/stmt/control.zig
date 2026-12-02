@@ -11,7 +11,29 @@ const CompilerState = state_mod.CompilerState;
 const from_ast = @import("../typecheck/from_ast.zig");
 const compile_errors = @import("../../errors/compile.zig");
 
-pub fn compileIf(state: *CompilerState, if_expr: *const ast.If) !void {
+pub fn compileIf(state: *CompilerState, node: *ast.Node, if_expr: *const ast.If) !void {
+    // Comptime-specialized `@if`: emit only the live arm.
+    if (state.comptime_if_folds.get(node)) |go| {
+        if (go) {
+            const body = switch (if_expr.body.*) {
+                .block => |*b| b,
+                else => return fail(state, "@if body must be a block"),
+            };
+            try scope.beginScope(state);
+            for (body.statements) |s| try stmt.compileStatement(state, s);
+            try scope.endScope(state);
+        } else if (if_expr.else_body) |else_body| {
+            if (else_body.* == .block) {
+                try scope.beginScope(state);
+                for (else_body.block.statements) |s| try stmt.compileStatement(state, s);
+                try scope.endScope(state);
+            } else if (else_body.* == .if_expr) {
+                try compileIf(state, else_body, &else_body.if_expr);
+            }
+        }
+        return;
+    }
+
     try expr.compileExpression(state, if_expr.condition);
     const then_jump = try emit.emitJump(state, .OP_JUMP_IF_FALSE);
 
@@ -49,7 +71,7 @@ pub fn compileIf(state: *CompilerState, if_expr: *const ast.If) !void {
             for (else_body.block.statements) |s| try stmt.compileStatement(state, s);
             try scope.endScope(state);
         } else if (else_body.* == .if_expr) {
-            try compileIf(state, &else_body.if_expr);
+            try compileIf(state, else_body, &else_body.if_expr);
         }
         emit.patchJump(state, else_jump);
     } else {

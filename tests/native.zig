@@ -1562,6 +1562,28 @@ test "native compile-fail: struct field readonly, missing nullable, non-const de
     , "Default expression must be constant");
 }
 
+test "native execution: value-function @if specializes on type equality" {
+    const allocator = std.testing.allocator;
+    const src =
+        \\@func describe(T: type, _x: T): string {
+        \\    @if (T == i64) {
+        \\        return "int";
+        \\    } @else @if (T == string) {
+        \\        # Dead for i64 instances: would fail if both arms typechecked.
+        \\        $s: string = _x;
+        \\        return s;
+        \\    } @else {
+        \\        return "other";
+        \\    }
+        \\}
+        \\pub @func main() {
+        \\    print(describe(i64, 7));
+        \\    print(describe(string, "hi"));
+        \\}
+    ;
+    try expectNativeStdout(allocator, src, "int\nhi\n");
+}
+
 test "native execution: static methods, optional self, instance calls static" {
     const allocator = std.testing.allocator;
     const src =

@@ -435,6 +435,10 @@ pub const CompilerState = struct {
     /// `T == U` / `T != U` between types, folded at typecheck. Keyed by the
     /// binary's left operand node.
     type_eq_folds: std.AutoHashMap(*ast.Node, bool),
+    /// `@if` whose condition folded to a compile-time bool (type comparisons,
+    /// boolean literals, and `!`/`&&`/`||` over those). Keyed by the `if_expr`
+    /// node. Live arm only is typechecked and emitted.
+    comptime_if_folds: std.AutoHashMap(*ast.Node, bool),
     /// `@sizeOf(...)` resolved statically at typecheck (call node → bytes).
     size_of_results: std.AutoHashMap(*ast.Node, i32),
     /// `@alignOf(...)` resolved statically at typecheck (call node → alignment).
@@ -625,6 +629,7 @@ pub fn create(allocator: std.mem.Allocator) !CompilerState {
         .type_call_results = std.AutoHashMap(*ast.Node, []const u8).init(allocator),
         .type_call_ir_results = std.AutoHashMap(*ast.Node, ir.Type).init(allocator),
         .type_eq_folds = std.AutoHashMap(*ast.Node, bool).init(allocator),
+        .comptime_if_folds = std.AutoHashMap(*ast.Node, bool).init(allocator),
         .size_of_results = std.AutoHashMap(*ast.Node, i32).init(allocator),
         .align_of_results = std.AutoHashMap(*ast.Node, i32).init(allocator),
         .name_of_plans = std.AutoHashMap(*ast.Node, NameOfPlan).init(allocator),
@@ -796,6 +801,7 @@ pub fn deinit(self: *CompilerState) void {
     self.type_call_results.deinit();
     self.type_call_ir_results.deinit();
     self.type_eq_folds.deinit();
+    self.comptime_if_folds.deinit();
     self.size_of_results.deinit();
     self.align_of_results.deinit();
     self.name_of_plans.deinit();

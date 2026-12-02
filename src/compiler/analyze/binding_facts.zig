@@ -1020,7 +1020,14 @@ const Ctx = struct {
             },
             .if_expr => |*i| {
                 try ctx.walkExpr(i.condition);
-                if (i.pipe_value) |pv| {
+                // Comptime-specialized `@if`: only the live arm has binding facts.
+                if (ctx.state.comptime_if_folds.get(node)) |go| {
+                    if (go) {
+                        try ctx.walkStmt(i.body);
+                    } else if (i.else_body) |e| {
+                        try ctx.walkStmt(e);
+                    }
+                } else if (i.pipe_value) |pv| {
                     if (pv.* == .primary and
                         (pv.primary.kind == .identifier or pv.primary.kind == .register))
                     {
@@ -1034,10 +1041,11 @@ const Ctx = struct {
                         try ctx.walkExpr(pv);
                         try ctx.walkStmt(i.body);
                     }
+                    if (i.else_body) |e| try ctx.walkStmt(e);
                 } else {
                     try ctx.walkStmt(i.body);
+                    if (i.else_body) |e| try ctx.walkStmt(e);
                 }
-                if (i.else_body) |e| try ctx.walkStmt(e);
             },
             .for_expr => |*f| {
                 try ctx.walkExpr(f.expr);

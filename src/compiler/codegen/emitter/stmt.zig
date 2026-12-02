@@ -756,6 +756,27 @@ pub fn emitIfBody(self: *Emitter, body: *ast_mod.Node) !void {
 pub fn emitIfChain(self: *Emitter, node: *ast_mod.Node, i: *const ast_mod.If, first: bool) anyerror!void {
     if (i.pipe_value != null) return emitCaptureIfChain(self, node, i, first);
 
+    // Comptime-specialized `@if` (type comparisons): emit only the live arm.
+    if (self.state.comptime_if_folds.get(node)) |go| {
+        if (first) try self.writeIndent();
+        try self.writer.writeAll("{\n");
+        self.indent += 1;
+        if (go) {
+            try emitIfBody(self, i.body);
+        } else if (i.else_body) |eb| {
+            switch (eb.*) {
+                .if_expr => |*nested| try emitIfChain(self, eb, nested, true),
+                .block => try emitIfBody(self, eb),
+                else => return self.failAt(eb, "native backend expects an @else block or @if", .{}),
+            }
+        }
+        self.indent -= 1;
+        try self.writeIndent();
+        try self.writer.writeAll("}");
+        if (first) try self.writer.writeAll("\n");
+        return;
+    }
+
     const cond = try emitCondition(self, i.condition);
     if (first) try self.writeIndent();
     try self.writer.print("if ({s}) {{\n", .{cond});

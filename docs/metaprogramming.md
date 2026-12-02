@@ -163,6 +163,19 @@ pub @func main() {
 Inside the function body:
 - `T` is a compile-time constant representing the caller's type argument.
 - Local variables and expressions can be annotated with `T`: `$local: T = a;`.
+- `@if (T == SomeType)` (and `!` / `&&` / `||` over such comparisons) folds at compile time per monomorphization: only the live arm is typechecked and emitted. That lets value functions specialize on the type argument the same way type functions do:
+
+```lls
+@func describe(T: type, x: T): string {
+    @if (T == i64) {
+        return "int";
+    } @else @if (T == string) {
+        return "string";
+    } @else {
+        return "other";
+    }
+}
+```
 
 ---
 
