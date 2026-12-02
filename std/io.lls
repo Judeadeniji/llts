@@ -1,0 +1,61 @@
+# std/io — stdin / stdout / stderr as `File` handles over `std/syscall`.
+#
+#   io.stdout.puts("hello\n")?;
+#   io.println("ok")?;
+#   io.eprintln("fail")?;
+#
+# Note: do not `@alias` the error set into this module and then write
+# `void | SyscallError` — that currently confuses typecheck. Spell
+# `core.SyscallError` at each signature instead.
+
+@const $core = @import("std/syscall/core");
+@const $sio = @import("std/syscall/io");
+
+pub @alias Fd = core.Fd;
+
+pub @struct File {
+    pub fd: Fd;
+
+    # Value receiver: a File is just an fd; I/O does not mutate the handle.
+    @func puts(self: File, data: string): void | core.SyscallError {
+        return sio.write_all(self.fd, data);
+    }
+
+    @func write(self: File, data: string): usize | core.SyscallError {
+        return sio.write(self.fd, data);
+    }
+
+    @func read(self: File, buf: []u8): usize | core.SyscallError {
+        return sio.read(self.fd, buf);
+    }
+
+    @func flush(self: File): void | core.SyscallError {
+        return sio.fsync(self.fd);
+    }
+}
+
+pub @const $stdin = File{ fd: core.STDIN };
+pub @const $stdout = File{ fd: core.STDOUT };
+pub @const $stderr = File{ fd: core.STDERR };
+
+pub @func of(handle: Fd): File {
+    return File{ fd: handle };
+}
+
+pub @func print(data: string): void | core.SyscallError {
+    return sio.write_all(core.STDOUT, data);
+}
+
+pub @func println(data: string): void | core.SyscallError {
+    sio.write_all(core.STDOUT, data)?;
+    return sio.write_all(core.STDOUT, "\n");
+}
+
+pub @func eprint(data: string): void | core.SyscallError {
+    return sio.write_all(core.STDERR, data);
+}
+
+pub @func eprintln(data: string): void | core.SyscallError {
+    sio.write_all(core.STDERR, data)?;
+    return sio.write_all(core.STDERR, "\n");
+}

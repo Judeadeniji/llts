@@ -1,0 +1,181 @@
+# std/string — byte-string helpers over immutable `string` (`[]u8`) views.
+#
+# No allocation: every result is a boolean, an index, an ordering, or a
+# sub-slice of the input. Growing / joining belongs in `std/buffer` + `@concat`.
+
+pub @func len(s: string): usize {
+    return @as(usize, s.len);
+}
+
+pub @func empty(s: string): bool {
+    return s.len == 0;
+}
+
+pub @func eql(a: string, b: string): bool {
+    return a == b;
+}
+
+# Lexicographic byte order: -1 if a < b, 0 if equal, 1 if a > b.
+pub @func cmp(a: string, b: string): i64 {
+    $na: i64 = a.len;
+    $nb: i64 = b.len;
+    $n = na;
+    @if (nb < n) {
+        n = nb;
+    }
+    $i: i64 = 0;
+    @for (true) {
+        @if (i >= n) {
+            break;
+        }
+        $ca: u8 = a[i];
+        $cb: u8 = b[i];
+        @if (ca < cb) {
+            return -1;
+        }
+        @if (ca > cb) {
+            return 1;
+        }
+        i = i + 1;
+    }
+    @if (na < nb) {
+        return -1;
+    }
+    @if (na > nb) {
+        return 1;
+    }
+    return 0;
+}
+
+pub @func at(s: string, i: usize): ?u8 {
+    @if (i >= @as(usize, s.len)) {
+        return null;
+    }
+    return s[@as(i64, i)];
+}
+
+# Exclusive-end slice view. Out-of-range bounds clamp to `s`.
+pub @func slice(s: string, start: usize, end: usize): string {
+    $n: usize = @as(usize, s.len);
+    $lo = start;
+    $hi = end;
+    @if (lo > n) {
+        lo = n;
+    }
+    @if (hi > n) {
+        hi = n;
+    }
+    @if (hi < lo) {
+        hi = lo;
+    }
+    return s[@as(i64, lo)..@as(i64, hi)];
+}
+
+pub @func starts(s: string, prefix: string): bool {
+    $n: usize = @as(usize, prefix.len);
+    @if (n == 0) {
+        return true;
+    }
+    @if (n > @as(usize, s.len)) {
+        return false;
+    }
+    return s[@as(i64, 0)..@as(i64, n)] == prefix;
+}
+
+pub @func ends(s: string, suffix: string): bool {
+    $n: usize = @as(usize, suffix.len);
+    @if (n == 0) {
+        return true;
+    }
+    $len: usize = @as(usize, s.len);
+    @if (n > len) {
+        return false;
+    }
+    $start = len - n;
+    return s[@as(i64, start)..@as(i64, len)] == suffix;
+}
+
+pub @func find(hay: string, needle: string): ?usize {
+    $nlen: usize = @as(usize, needle.len);
+    @if (nlen == 0) {
+        return 0;
+    }
+    $hlen: usize = @as(usize, hay.len);
+    @if (nlen > hlen) {
+        return null;
+    }
+    $last = hlen - nlen;
+    $i: usize = 0;
+    @for (true) {
+        @if (i > last) {
+            break;
+        }
+        @if (hay[@as(i64, i)..@as(i64, i + nlen)] == needle) {
+            return i;
+        }
+        i = i + 1;
+    }
+    return null;
+}
+
+pub @func rfind(hay: string, needle: string): ?usize {
+    $nlen: usize = @as(usize, needle.len);
+    $hlen: usize = @as(usize, hay.len);
+    @if (nlen == 0) {
+        return hlen;
+    }
+    @if (nlen > hlen) {
+        return null;
+    }
+    $i: usize = hlen - nlen;
+    @for (true) {
+        @if (hay[@as(i64, i)..@as(i64, i + nlen)] == needle) {
+            return i;
+        }
+        @if (i == 0) {
+            break;
+        }
+        i = i - 1;
+    }
+    return null;
+}
+
+pub @func has(hay: string, needle: string): bool {
+    return find(hay, needle) != null;
+}
+
+pub @func space(b: u8): bool {
+    @if (b == 32) { return true; }
+    @if (b == 9) { return true; }
+    @if (b == 10) { return true; }
+    @if (b == 13) { return true; }
+    @if (b == 11) { return true; }
+    @if (b == 12) { return true; }
+    return false;
+}
+
+# Leading/trailing ASCII whitespace trimmed as a view of `s`.
+pub @func trim(s: string): string {
+    $n: usize = @as(usize, s.len);
+    $lo: usize = 0;
+    @for (true) {
+        @if (lo >= n) {
+            break;
+        }
+        @if (!space(s[@as(i64, lo)])) {
+            break;
+        }
+        lo = lo + 1;
+    }
+    $hi = n;
+    @for (true) {
+        @if (hi <= lo) {
+            break;
+        }
+        @if (!space(s[@as(i64, hi - 1)])) {
+            break;
+        }
+        hi = hi - 1;
+    }
+    return s[@as(i64, lo)..@as(i64, hi)];
+}

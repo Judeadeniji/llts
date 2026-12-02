@@ -1,8 +1,8 @@
 # std/buffer — growable byte buffer over `List(u8)`.
 #
 #   $buf = buffer.Buffer.init(a);
-#   _ = buf.append_str("hello");
-#   print(buf.len(), buf.as_str());
+#   _ = buf.puts("hello");
+#   print(buf.len(), buf.str());
 #   buf.deinit();
 #
 # Thin wrapper: storage and growth live in `List(u8)`; Buffer adds
@@ -59,7 +59,7 @@ pub @struct Buffer {
     }
 
     # Append the bytes of `s`. Empty strings succeed without growing.
-    @func append_str(self: *Buffer, s: string): bool {
+    @func puts(self: *Buffer, s: string): bool {
         $n: usize = @as(usize, s.len);
         @if (n == 0) {
             return true;
@@ -86,7 +86,7 @@ pub @struct Buffer {
     }
 
     # Live bytes as a string view. Empty when the buffer owns no storage yet.
-    @func as_str(self: *Buffer): string {
+    @func str(self: *Buffer): string {
         @if (self.inner.slice()) |bytes| {
             return @as(string, bytes);
         }
@@ -95,8 +95,8 @@ pub @struct Buffer {
 }
 
 # Build a buffer that already holds `s`. On OOM the buffer is empty.
-pub @func from_str(a: alloc.Allocator, s: string): Buffer {
+pub @func from(a: alloc.Allocator, s: string): Buffer {
     $buf = Buffer.init(a);
-    _ = buf.append_str(s);
+    _ = buf.puts(s);
     return buf;
 }

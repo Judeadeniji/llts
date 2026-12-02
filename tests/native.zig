@@ -1900,6 +1900,51 @@ test "native execution: std/list typed growable list" {
     );
 }
 
+test "native execution: std/string fmt io" {
+    const allocator = std.testing.allocator;
+    const src =
+        \\@const $mem = @import("std/mem");
+        \\@const $buffer = @import("std/buffer");
+        \\@const $string = @import("std/string");
+        \\@const $fmt = @import("std/fmt");
+        \\@const $io = @import("std/io");
+        \\
+        \\pub @func main() {
+        \\    print(string.len("hi"), string.empty(""), string.eql("a", "a"));
+        \\    print(string.starts("hello", "he"), string.ends("hello", "lo"));
+        \\    print(string.has("hello", "ell"), string.cmp("a", "b"), string.cmp("b", "a"));
+        \\    @if (string.find("abab", "ba")) |i| {
+        \\        print("idx", i);
+        \\    }
+        \\    @if (string.rfind("abab", "ab")) |j| {
+        \\        print("last", j);
+        \\    }
+        \\    print(string.trim("  x\n"), string.slice("abcdef", 2, 5));
+        \\
+        \\    $page_alloc = mem.pages.init();
+        \\    $arn = mem.arena.init_pages(&page_alloc, 0);
+        \\    $buf = buffer.Buffer.init(arn.allocator());
+        \\    print(fmt.str(&buf, "n="));
+        \\    print(fmt.int(&buf, -42));
+        \\    print(fmt.str(&buf, ","));
+        \\    print(fmt.boolean(&buf, true));
+        \\    print(buf.str());
+        \\
+        \\    io.print("out:")?;
+        \\    io.println("ok")?;
+        \\    io.eprintln("err")?;
+        \\
+        \\    buf.deinit();
+        \\    arn.deinit();
+        \\}
+    ;
+    try expectNativeStdout(
+        allocator,
+        src,
+        "2 1 1\n1 1\n1 -1 1\nidx 1\nlast 2\nx cde\n1\n1\n1\n1\nn=-42,true\nout:ok\n",
+    );
+}
+
 test "native execution: std/buffer List(u8) string helpers" {
     const allocator = std.testing.allocator;
     const src =
@@ -1912,14 +1957,14 @@ test "native execution: std/buffer List(u8) string helpers" {
         \\    $a = arn.allocator();
         \\
         \\    $buf = buffer.Buffer.init(a);
-        \\    print("empty", buf.len(), buf.cap(), buf.as_str() == "");
-        \\    print(buf.append_str("hi"));
+        \\    print("empty", buf.len(), buf.cap(), buf.str() == "");
+        \\    print(buf.puts("hi"));
         \\    print(buf.append(33));
-        \\    print("hi!", buf.as_str(), buf.len());
+        \\    print("hi!", buf.str(), buf.len());
         \\
-        \\    $from = buffer.from_str(a, "abc");
-        \\    print(from.as_str(), from.len());
-        \\    print(from.append_str(""));
+        \\    $from = buffer.from(a, "abc");
+        \\    print(from.str(), from.len());
+        \\    print(from.puts(""));
         \\    print("same", from.len());
         \\
         \\    @if (buf.slice()) |bytes| {
@@ -1929,7 +1974,7 @@ test "native execution: std/buffer List(u8) string helpers" {
         \\    }
         \\
         \\    buf.clear();
-        \\    print("clear", buf.len(), buf.as_str() == "");
+        \\    print("clear", buf.len(), buf.str() == "");
         \\    buf.deinit();
         \\    from.deinit();
         \\    arn.deinit();

@@ -1,0 +1,73 @@
+# std/fmt — format values into a `Buffer`.
+#
+# Full printf-style verbs are not here yet. Callers append pieces explicitly:
+#
+#   _ = fmt.str(&buf, "count=");
+#   _ = fmt.int(&buf, n);
+#   io.println(buf.str())?;
+
+@const $buffer = @import("std/buffer");
+
+pub @func str(buf: *buffer.Buffer, s: string): bool {
+    return buf.puts(s);
+}
+
+pub @func byte(buf: *buffer.Buffer, b: u8): bool {
+    return buf.append(b);
+}
+
+pub @func boolean(buf: *buffer.Buffer, v: bool): bool {
+    @if (v) {
+        return buf.puts("true");
+    }
+    return buf.puts("false");
+}
+
+# Decimal digits for a non-negative value.
+@func digits(buf: *buffer.Buffer, n: u64): bool {
+    @if (n == 0) {
+        return buf.append(48);
+    }
+    $tmp: [20]u8 = @zeroed([20]u8);
+    $count: usize = 0;
+    $x = n;
+    @for (true) {
+        @if (x == 0) {
+            break;
+        }
+        tmp[@as(i64, count)] = @as(u8, (x % 10) + 48);
+        count = count + 1;
+        x = x / 10;
+    }
+    $i: usize = count;
+    @for (true) {
+        @if (i == 0) {
+            break;
+        }
+        i = i - 1;
+        @if (!buf.append(tmp[@as(i64, i)])) {
+            return false;
+        }
+    }
+    return true;
+}
+
+pub @func uint(buf: *buffer.Buffer, n: u64): bool {
+    return digits(buf, n);
+}
+
+pub @func int(buf: *buffer.Buffer, n: i64): bool {
+    @if (n < 0) {
+        @if (!buf.append(45)) {
+            return false;
+        }
+        # `-(n + 1) + 1` as u64 covers i64::MIN without overflow.
+        $mag: u64 = @as(u64, -(n + 1)) + 1;
+        return digits(buf, mag);
+    }
+    return digits(buf, @as(u64, n));
+}
+
+pub @func size(buf: *buffer.Buffer, n: usize): bool {
+    return digits(buf, @as(u64, n));
+}
