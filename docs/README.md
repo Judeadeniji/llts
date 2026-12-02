@@ -63,7 +63,7 @@ Welcome to the documentation for LLTS — a small systems language with a compac
   Compile-time type reflection (`@typeOf`, `@sizeOf`, `@nameOf`), explicit casting (`@as`), generic type functions (`@func Opt(T: type): type`), generic functions with monomorphization, and constant evaluation via `@comptime`.
 
 - [**Compiler Intrinsics**](intrinsics.md)  
-  Exhaustive reference of all `@`-prefixed builtins: `@import`, `@asm`, `@as`, `@typeOf`, `@sizeOf`, `@nameOf`, `@isError`, `@addrOf`, `@concat`, `@extern`, and legacy `@new`.
+  Exhaustive reference of all `@`-prefixed builtins: `@import`, `@asm`, `@as`, `@typeOf`, `@sizeOf`, `@nameOf`, `@isError`, `@addrOf`, `@concat`, `@extern` (allocation lives in `std/mem`).
 
 - [**Modules & Organization**](modules.md)  
   Multi-file project architecture, relative module resolution via `@import`, the `pub` visibility modifier, imported types/methods, circular dependency detection, and diagnostic import stacks.

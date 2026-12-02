@@ -9,12 +9,13 @@
 #   $arena: mem.Arena = mem.arena.init_pages(&pages, 4096);
 #   $heap: mem.Heap = mem.heap.init_pages(&pages);
 #   $a = arena.allocator();
-#   $block = mem.alloc.allocate(a, 64);   # ?[]u8 — null when out of memory
+#   $block = mem.alloc.alloc(a, 64)?;          # []u8 | AllocError
+#   $p = mem.alloc.create(a, Point)?;          # allocator first
 #
 # Layers:
 #
 #   * `mem.alloc` — the `Allocator` interface, alignment helpers, and the
-#     `reallocate` / `allocate_slice` convenience layer.
+#     typed `create` / `alloc_slice` convenience layer (`AllocError` on OOM).
 #   * `mem.pages` — the mmap page primitive (`map`, `unmap`, `discard`,
 #     `map_aligned`) and the `PageAllocator` reference implementation.
 #   * `mem.arena` — a bump allocator that composes on any backing `Allocator`.
@@ -30,6 +31,7 @@ pub @const $arena = @import("std/mem/arena");
 pub @const $heap = @import("std/mem/heap");
 
 pub @alias Allocator = alloc.Allocator;
+pub @alias AllocError = alloc.AllocError;
 pub @alias PageAllocator = pages.PageAllocator;
 pub @alias Arena = arena.Arena;
 pub @alias Heap = heap.Heap;

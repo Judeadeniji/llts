@@ -43,7 +43,7 @@ allocation. The first container is `std/list` (`List(T)`), which grows through
 | No pointer arithmetic; `&place` and `@sliceOf` are the only ways to reach storage | Allocators return slices; addresses are recovered with `@addrOf` and rebuilt with `@ptrFromInt` |
 | Frame-local aggregates + escape analysis | An allocator value is borrowed downward like any other pointer-carrying value; the object it points at must outlive it |
 | `s.len` is `i64` | `std/mem/alloc.length` converts to the `usize` the API speaks; internal arithmetic stays explicit |
-| Generic functions cannot be re-exported as bindings | The facade exports types/constants; generic helpers stay module-qualified (`mem.alloc.allocate_slice(i64, a, 8)`) |
+| Generic functions cannot be re-exported as bindings | The facade exports types/constants; generic helpers stay module-qualified (`mem.alloc.allocate_slice(a, i64, 8)`) |
 | No structural vtable conversion in the native backend | The interface is one named shape (`Allocator`) reused verbatim by every implementation |
 | Zig rejects unused function parameters and `_ = param;` | Fixed in the emitter: unread parameters now emit `_ = &param;` |
 
@@ -84,13 +84,15 @@ answer (released now vs. reclaimed later) is genuinely useful for arenas.
 The module also carries the pieces every consumer needs:
 
 * `length`, `base_addr`, `align_up`, `is_aligned`
-* `allocate`, `allocate_aligned`, `allocate_zeroed`
-* `allocate_slice(T, a, count)` / `release_slice(T, a, items)` — typed views
-* `try_resize`, `reallocate` — in-place first, copy-and-release fallback
+* `alloc` / `allocate`, `alloc_aligned`, `alloc_zeroed` — public wrappers take
+  the allocator first and return `[]u8 | AllocError` (never null)
+* `alloc_slice(a, T, count)` / `free_slice(a, T, items)` — typed views
+* `create(a, T)` / `destroy(a, T, ptr)` — one zeroed `T`
+* `try_resize`, `realloc` / `reallocate` — in-place first, copy-and-release fallback
 
 `reallocate` copies the shorter of the old and new lengths and releases the old
-block only after the copy succeeds. Its `null` result leaves the original block
-untouched, so an out-of-memory growth is recoverable.
+block only after the copy succeeds. Failure leaves the original block untouched,
+so an out-of-memory growth is recoverable.
 
 ### Why an opaque context pointer
 
@@ -235,12 +237,12 @@ order of policy:
 # 1. Ask the OS for exactly what you need, then grow by moving.
 $page_alloc = mem.pages.init();
 $os = page_alloc.allocator();
-$block = mem.alloc.allocate(os, 64);
-$bigger = mem.alloc.reallocate(os, block.?, 4096);
+$block = mem.alloc.allocate(os, 64)?;
+$bigger = mem.alloc.reallocate(os, block, 4096)?;
 
-# 2. Typed elements: allocate_slice + reallocate, viewed again with @fromBytes.
-$items = mem.alloc.allocate_slice(i64, arena_alloc, 8);
-$more = mem.alloc.reallocate(arena_alloc, @bytesOf(items.?), 64);
+# 2. Typed elements: allocate_slice + reallocate (allocator first).
+$items = mem.alloc.allocate_slice(arena_alloc, i64, 8)?;
+$more = mem.alloc.reallocate(arena_alloc, @bytesOf(items), 64)?;
 
 # 3. Many short-lived values: one arena, chunks as large as needed.
 $arn = mem.arena.init_pages(&page_alloc, 0);   # 0 → DEFAULT_CHUNK_SIZE

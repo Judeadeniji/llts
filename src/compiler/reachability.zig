@@ -276,6 +276,7 @@ fn collectRefs(
             for (init.fields) |field| try collectRefs(state, func_name, field.value, result, work);
         },
         .try_expr => |t| try collectRefs(state, func_name, t.expression, result, work),
+        .unwrap_expr => |u| try collectRefs(state, func_name, u.expression, result, work),
         .error_expr => |e| try collectRefs(state, func_name, e.args[0], result, work),
         .primary => |p| {
             if (p.kind == .identifier) {

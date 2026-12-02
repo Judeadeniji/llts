@@ -1,9 +1,7 @@
-# Pointers: *T / ?*T, address-of (&), @new → *T, field access through pointers.
+# Pointers: *T / ?*T, address-of (&), alloc.create → *T, field access through pointers.
 # Methods: unannotated self defaults to *T; call sites auto-& / auto-deref.
 #
 #   zig-out/bin/llts run examples/pointers.lls
-#
-# See also examples/linked_list.lls for a fuller ?*Node / *LinkedList demo.
 
 @const $mem = @import("std/mem");
 
@@ -25,48 +23,44 @@
     }
 }
 
-# Frame-local struct; &p is *Point (same packed handle, type-level).
-$p = Point{ x: 3, y: 4 };
-$q: *Point = &p;
-print(q.x);
-print(q.y);
-print(@typeOf(q));
-print(@sizeOf(*Point));
+pub @func main() {
+    # Frame-local struct; &p is *Point.
+    $p = Point{ x: 3, y: 4 };
+    $q: *Point = &p;
+    print(q.x, q.y, @typeOf(q), @sizeOf(*Point));
 
-# Method on value receiver auto-takes address (self is *Point).
-p.move(1, 1);
-print(p.x);
-print(p.y);
-print(p.manhattan());
+    p.move(1, 1);
+    print(p.x, p.y, p.manhattan());
 
-# Arena-backed @new yields *Point.
-$arena = mem.create(0);
-defer arena.deinit();
-$r = @new(arena, Point);
-r.x = 10;
-r.y = 20;
-print(@typeOf(r));
-r.move(5, 0);
-print(r.x);
+    # Heap-backed create yields *Point.
+    $page_alloc = mem.pages.init();
+    $arn = mem.arena.init_pages(&page_alloc, 0);
+    defer arn.deinit();
+    $a = arn.allocator();
 
-# Optional pointer
-$maybe: ?*Point = r;
-print(maybe.x);
-maybe = null;
-print(maybe == null);
+    @if (mem.alloc.create(a, Point)) |r| {
+        r.x = 10;
+        r.y = 20;
+        print(@typeOf(r));
+        r.move(5, 0);
+        print(r.x);
 
-# Arrays / []byte: & yields *T; index through the pointer aliases storage.
-$arr = [1, 2, 3];
-$ap = &arr;
-ap[0] = 99;
-print(arr[0]);
-print(@typeOf(ap));
+        $maybe: ?*Point = r;
+        print(maybe.x);
+        maybe = null;
+        print(maybe == null);
+    }
 
-$bytes = @new(arena, []byte, 4);
-print(@typeOf(bytes));
-bytes[0] = 65;
-$bp = bytes;
-bp[0] = 66;
-print(bytes[0]);
+    $arr = [1, 2, 3];
+    $ap = &arr;
+    ap[0] = 99;
+    print(arr[0], @typeOf(ap));
 
-pub @func main() {}
+    @if (mem.alloc.alloc_slice(a, u8, 4)) |bytes| {
+        print(@typeOf(bytes));
+        bytes[0] = 65;
+        $bp = bytes;
+        bp[0] = 66;
+        print(bytes[0]);
+    }
+}

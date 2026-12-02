@@ -1698,7 +1698,7 @@ test "native execution: std/mem allocator interface, arena, and reallocate" {
         \\        print("aligned-failed");
         \\    }
         \\
-        \\    $ints = mem.alloc.allocate_slice(i64, arena_alloc, 4);
+        \\    $ints = mem.alloc.allocate_slice(arena_alloc, i64, 4);
         \\    @if (ints) |v| {
         \\        v[0] = 10;
         \\        v[3] = 40;
@@ -1897,6 +1897,64 @@ test "native execution: std/list typed growable list" {
         allocator,
         src,
         "empty 0 0 1\n1\n1\n1\nlen 3 1\n10 20 30 1\n1\nins 10 15 20 30\nrm 15 3 20\n1\npop 30 2\n1\n11\nswap 3\n1\nresize 6 7\n1\nshrink 2 1\nslice 2 50 20\nclear 0 1\n",
+    );
+}
+
+test "native execution: optional .? unwrap after call and index" {
+    const allocator = std.testing.allocator;
+    const src =
+        \\@func some(): ?i64 {
+        \\    return 7;
+        \\}
+        \\
+        \\pub @func main() {
+        \\    $o: ?i64 = 3;
+        \\    print(o.?);
+        \\    print(some().?);
+        \\}
+    ;
+    try expectNativeStdout(allocator, src, "3\n7\n");
+}
+
+test "native execution: alloc.create and @new rejected" {
+    const allocator = std.testing.allocator;
+    const src =
+        \\@const $mem = @import("std/mem");
+        \\
+        \\@struct Point {
+        \\    x: i64;
+        \\    y: i64;
+        \\}
+        \\
+        \\pub @func main() {
+        \\    $page_alloc = mem.pages.init();
+        \\    $arn = mem.arena.init_pages(&page_alloc, 0);
+        \\    $a = arn.allocator();
+        \\    @if (mem.alloc.create(a, Point)) |p| {
+        \\        p.x = 3;
+        \\        p.y = 4;
+        \\        print(p.x, p.y, @typeOf(p));
+        \\        print(mem.alloc.destroy(a, Point, p));
+        \\    } @else {
+        \\        print("oom");
+        \\    }
+        \\    arn.deinit();
+        \\}
+    ;
+    try expectNativeStdout(allocator, src, "3 4 *Point\n1\n");
+
+    try expectCompileFail(
+        allocator,
+        \\@const $mem = @import("std/mem");
+        \\@struct Point { x: i64; }
+        \\pub @func main() {
+        \\    $page_alloc = mem.pages.init();
+        \\    $arn = mem.arena.init_pages(&page_alloc, 0);
+        \\    $p = @new(arn.allocator(), Point);
+        \\    _ = p;
+        \\}
+    ,
+        "@new is removed",
     );
 }
 

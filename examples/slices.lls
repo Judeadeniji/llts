@@ -1,42 +1,35 @@
 # Slice views: arr[i..j], arr[i..], arr[..j], arr[..] (exclusive end).
-# Works on strings and []byte / [N]byte. Views are not assignable.
+# Works on strings and []u8 / [N]u8. Views are not assignable.
 #
 #   zig-out/bin/llts run examples/slices.lls
 
 @const $mem = @import("std/mem");
 
-# --- strings ---
-$s = "hello";
-print(s[1..4]);
-print(s[1..]);
-print(s[..3]);
-print(s[..]);
-print(len(s[2..]));
+pub @func main() {
+    $s = "hello";
+    print(s[1..4]);
+    print(s[1..]);
+    print(s[..3]);
+    print(s[..]);
+    print(s[2..].len);
 
-# --- []byte via arena ---
-$a = mem.create(0);
-defer a.deinit();
+    $page_alloc = mem.pages.init();
+    $arn = mem.arena.init_pages(&page_alloc, 0);
+    defer arn.deinit();
 
-$buf = @new(a, [5]byte);
-buf[0] = 10;
-buf[1] = 20;
-buf[2] = 30;
-buf[3] = 40;
-buf[4] = 50;
+    @if (mem.alloc.alloc_slice(arn.allocator(), u8, 5)) |buf| {
+        buf[0] = 10;
+        buf[1] = 20;
+        buf[2] = 30;
+        buf[3] = 40;
+        buf[4] = 50;
 
-$mid = buf[1..4];
-print(len(mid));
-print(mid[0]);
-print(mid[2]);
-print(@typeOf(mid));
+        $mid = buf[1..4];
+        print(mid.len, mid[0], mid[2], @typeOf(mid));
 
-$tail = buf[2..];
-$head = buf[..3];
-$all = buf[..];
-print(len(tail));
-print(tail[0]);
-print(len(head));
-print(head[2]);
-print(len(all));
-
-pub @func main() {}
+        $tail = buf[2..];
+        $head = buf[..3];
+        $all = buf[..];
+        print(tail.len, tail[0], head.len, head[2], all.len);
+    }
+}

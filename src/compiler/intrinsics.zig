@@ -9,7 +9,6 @@ const from_ast = @import("typecheck/from_ast.zig");
 
 const emit = @import("emit.zig");
 const expr = @import("expr/root.zig");
-const aggregate = @import("expr/aggregate.zig");
 const path = @import("expr/path.zig");
 const modules = @import("modules.zig");
 const compile_errors = @import("../errors/compile.zig");
@@ -57,8 +56,8 @@ const intrinsics = std.StaticStringMap(Intrinsic).initComptime(.{
     .{ "@fieldType", .fieldType },
     .{ "@fieldOffset", .fieldOffset },
     .{ "@as", .as },
-    // Legacy bytecode/VM compatibility only. The native emitter rejects
-    // `@new`; allocation will return as an ordinary standard-library facility.
+    // Removed: both backends reject `@new`. Kept registered so the diagnostic
+    // can point at `std/mem` instead of "unknown intrinsic".
     .{ "@new", .new },
     .{ "@addrOf", .addrOf },
     .{ "@concat", .concat },
@@ -370,49 +369,11 @@ pub fn typecheck(state: *CompilerState, env: *typecheck_root.Env, ta: ir.TypeAll
             return ir.TVoid;
         },
         .new => {
-            _ = try typecheck_root.inferExpr(state, env, ta, c.args[0]);
-            const v = c.args[1];
-            if (c.args.len == 3) _ = try typecheck_root.inferExpr(state, env, ta, c.args[2]);
-            const base: ir.Type = switch (v.*) {
-                .array_type, .union_type, .intersection_type, .pointer_type, .func_type, .tuple_type, .shape_type => blk: {
-                    try resolveTypeExprs(state, env, ta, v);
-                    break :blk try from_ast.typeFromAst(v, state, ta);
-                },
-                .call => blk: {
-                    if (!from_ast.isTypeCall(state, v)) break :blk try typecheck_root.inferExpr(state, env, ta, v);
-                    try resolveTypeExprs(state, env, ta, v);
-                    break :blk try from_ast.typeFromAst(v, state, ta);
-                },
-                .primary => |p| blk: {
-                    if (p.kind == .identifier) {
-                        if (std.mem.eql(u8, p.name, "string") or std.mem.eql(u8, p.name, "[]byte")) {
-                            break :blk ir.TString;
-                        }
-                        if (state.structs.contains(p.name) or state.enums.contains(p.name) or state.typedefs.contains(p.name)) {
-                            break :blk try from_ast.typeFromAst(v, state, ta);
-                        }
-                        const named = ir.namedType(p.name);
-                        if (named != .struct_) break :blk named;
-                    }
-                    break :blk try typecheck_root.inferExpr(state, env, ta, v);
-                },
-                .member => blk: {
-                    // Qualified struct type (`mod.Type`).
-                    if (from_ast.resolveStructName(state, v)) |sn| {
-                        if (state.structs.contains(sn) or state.typedefs.contains(sn)) {
-                            break :blk ir.namedType(sn);
-                        }
-                    }
-                    break :blk try typecheck_root.inferExpr(state, env, ta, v);
-                },
-                else => try typecheck_root.inferExpr(state, env, ta, v),
-            };
-            // Arena/heap allocation always yields a pointer handle (`*T`), matching
-            // `@new(a, Point)` → `*Point`. Arrays / `[]T` / `[]byte` / shapes too.
-            if (base == .struct_ or base == .defined or base == .array or base == .tuple or base == .shape)
-                return try ta.ptrType(base);
-            if (base == .ptr) return base;
-            return base;
+            return compile_errors.compileFailFmt(
+                state,
+                "@new is removed; allocate with std/mem (`alloc.create(a, T)`, `alloc_slice`, `Buffer`)",
+                .{},
+            );
         },
         .addrOf => {
             const t = try typecheck_root.inferExpr(state, env, ta, c.args[0]);
@@ -573,7 +534,11 @@ pub fn compile(state: *CompilerState, intr: Intrinsic, node: *ast.Node, c: *cons
             try emit.emitOp(state, .OP_STRING_ADD);
         },
         .new => {
-            try aggregate.compileNew(state, c);
+            return compile_errors.compileFailFmt(
+                state,
+                "@new is removed; allocate with std/mem (`alloc.create(a, T)`, `alloc_slice`, `Buffer`)",
+                .{},
+            );
         },
         .addrOf => {
             try expr.compileExpression(state, c.args[0]);

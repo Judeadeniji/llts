@@ -28,7 +28,7 @@ Compiler intrinsics are built-in hooks recognized directly by the LLTS compiler 
 | [`@memset`](#memset) | 2 | Native | Fill a buffer with one element value |
 | [`@concat`](#concat) | 3 | VM & Native | String and byte span concatenation |
 | [`@extern`](#extern) | — | Native Only | External C symbol binding declaration |
-| [`@new`](#new) | 2–3 | VM Only (Legacy) | Heap/arena allocation hook |
+| [`@new`](#new) | — | Removed | Use `std/mem` (`alloc.create` / `alloc_slice`) |
 
 ---
 
@@ -422,12 +422,16 @@ Fixed arguments are checked against the declared C type. For variadic calls, tra
 
 ## 8. Legacy Allocations
 
-### `@new` *(VM Only - Deprecated)*
-Legacy heap and arena allocator hook retained for backwards compatibility with the bytecode VM:
+### `@new` *(Removed)*
+Former heap/arena allocation hook. Both backends **reject** `@new`. Allocate through the standard library instead:
 
 ```lls
-$ptr = @new(allocator, StructType);
+@const $mem = @import("std/mem");
+$ptr = mem.alloc.create(a, Point)?;
+$bytes = mem.alloc.alloc_slice(a, u8, n)?;
 ```
 
-- **Backend:** Bytecode VM only.
-- **Native Status:** The native backend **rejects** `@new`. Native allocation goes through the standard library instead: `std/mem` provides the unified `Allocator` interface, the `std/mem/pages` mmap page primitive, and a `std/mem/arena` bump allocator (see `docs/design/allocators.md`).
+`create` / `alloc_slice` return `T | AllocError`, so propagate with `?` (or
+branch with `@if`). `.?` is only for optionals (`?T`).
+
+See `docs/design/allocators.md` and `std/mem`.

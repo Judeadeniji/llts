@@ -167,13 +167,11 @@ fn recordClosureParams(state: *state_mod.CompilerState) !void {
                 // A method's receiver leads the instance's parameters but is not
                 // among the call's value arguments.
                 const offset: usize = if (gc.receiver) 1 else 0;
-                const value_args = @min(gc.value_args, call_node.call.args.len);
-                const lead = call_node.call.args.len - value_args;
-                if (pi < offset or pi - offset >= value_args) {
+                if (pi < offset or pi - offset >= gc.value_args.len) {
                     agreed = false;
                     break;
                 }
-                const cid = closureIdOf(state, call_node.call.args[lead + pi - offset]) orelse {
+                const cid = closureIdOf(state, gc.value_args[pi - offset]) orelse {
                     agreed = false;
                     break;
                 };
@@ -705,18 +703,21 @@ const Ctx = struct {
         const f = &def.node.function_decl;
         if (f.params.* != .params) return true;
         const params = f.params.params.params;
-        // A generic call leads with compile-time type arguments that bind no
-        // value slot; the instance's copy of the template has already dropped
-        // its own type parameters, so align on the value arguments.
-        const lead: usize = if (ctx.state.generic_calls.get(call_node)) |gc|
-            c.args.len - @min(gc.value_args, c.args.len)
-        else
-            0;
-        // A type argument is compile-time: it cannot outlive the frame.
-        if (index < lead) return false;
-        // A method's receiver occupies params[0] and is not in `args`.
+        // A generic call's type arguments bind no value slot (they may lead or
+        // sit between value args). Align on the recorded value-argument list.
         const offset: usize = if (target.receiver_mode == .none) 0 else 1;
-        const slot = index - lead + offset;
+        const slot: usize = if (ctx.state.generic_calls.get(call_node)) |gc| blk: {
+            var value_i: ?usize = null;
+            for (gc.value_args, 0..) |va, i| {
+                if (va == c.args[index]) {
+                    value_i = i;
+                    break;
+                }
+            }
+            // A type argument is compile-time: it cannot outlive the frame.
+            const vi = value_i orelse return false;
+            break :blk vi + offset;
+        } else index + offset;
         if (slot >= params.len) return true;
         return ctx.state.escaping_params.contains(&params[slot]);
     }

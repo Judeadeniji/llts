@@ -4608,16 +4608,25 @@ fn inferGenericCall(
             }
         }
     }
-    var value_count: usize = 0;
-    for (generics.params(&template.function_decl)) |p| {
-        if (!generics.isTypeParam(p)) value_count += 1;
+    // Collect the call's *value* arguments. Type params may sit anywhere in the
+    // template signature (`create(a, T)` or `create(T, a)`); when the call
+    // lists every parameter (explicit type args), skip those positions. When
+    // type args are inferred (`max(3, 9)`), every call arg is a value.
+    const all_ps = generics.params(&template.function_decl);
+    const tmpl_ps = if (receiver != null and all_ps.len > 0) all_ps[1..] else all_ps;
+    var value_arg_nodes: std.ArrayList(*ast.Node) = .empty;
+    if (c.args.len == tmpl_ps.len) {
+        for (tmpl_ps, c.args) |p, a| {
+            if (!generics.isTypeParam(p)) try value_arg_nodes.append(ta.allocator, a);
+        }
+    } else {
+        for (c.args) |a| try value_arg_nodes.append(ta.allocator, a);
     }
-    // A method's receiver is not among the call's arguments.
-    if (receiver != null and value_count > 0) value_count -= 1;
+    const value_args = try value_arg_nodes.toOwnedSlice(ta.allocator);
     try state.generic_calls.put(call_node, .{
         .instance = inst,
         .template = template,
-        .value_args = value_count,
+        .value_args = value_args,
         .receiver = receiver != null,
     });
     const target: state_mod.CallTarget = .{
@@ -4653,29 +4662,19 @@ fn inferGenericCall(
             _ = try requireMethodReceiver(state, recv_ty, params.items[0], inst, recv);
         }
     }
-    // Type args may be implicit, so arguments line up with the instance's
-    // value params (its type params are not parameters of the copy). When they
-    // are explicit they lead the argument list and bind no value slot.
-    const ps_len = generics.params(&template.function_decl).len - (if (receiver != null) @as(usize, 1) else 0);
-    var type_arg_count: usize = 0;
-    if (c.args.len == ps_len) {
-        for (generics.params(&template.function_decl)) |p| {
-            if (generics.isTypeParam(p)) type_arg_count += 1;
-        }
-    }
     // Arguments are checked independently, like a non-generic call: two bad
     // arguments report two diagnostics instead of only the first.
     var arg_failed = false;
-    for (c.args[type_arg_count..], type_arg_count..) |a, i| {
+    for (value_args, 0..) |a, i| {
         const at = try inferExprRec(state, env, ta, a);
         if (!at.ok) {
             arg_failed = true;
             continue;
         }
-        if (i - type_arg_count + offset < params.items.len) {
+        if (i + offset < params.items.len) {
             var ctx_buf: [96]u8 = undefined;
-            const ctx = std.fmt.bufPrint(&ctx_buf, "argument {d} of '{s}'", .{ i - type_arg_count + 1, ir.cleanTypeName(name) }) catch "argument";
-            if (!try assignRec(state, at.ty, params.items[i - type_arg_count + offset], ctx, a)) {
+            const ctx = std.fmt.bufPrint(&ctx_buf, "argument {d} of '{s}'", .{ i + 1, ir.cleanTypeName(name) }) catch "argument";
+            if (!try assignRec(state, at.ty, params.items[i + offset], ctx, a)) {
                 arg_failed = true;
                 noteFnDecl(state, inst, "'{s}' is declared here", .{ir.cleanTypeName(name)});
             }

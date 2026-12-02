@@ -350,6 +350,7 @@ fn walkNode(ctx: *Context, node: *ast.Node, worklist: ?*std.ArrayList(usize)) vo
             for (si.fields) |f| walkNode(ctx, f.value, worklist);
         },
         .try_expr => |te| walkNode(ctx, te.expression, worklist),
+        .unwrap_expr => |ue| walkNode(ctx, ue.expression, worklist),
         .error_expr => |ee| {
             for (ee.args) |arg| walkNode(ctx, arg, worklist);
         },

@@ -1,12 +1,14 @@
 # Singly-linked list as a data structure.
 #
-# Nodes live on the list's Arena (`@new`). There is no per-node free —
-# `defer arena.deinit()` drops the whole chain.
+# Nodes live on an Arena via `alloc.create`. There is no per-node free —
+# `arn.deinit()` drops the whole chain.
 #
 #   zig-out/bin/llts run examples/linked_list.lls
 
 @const $mem = @import("std/mem");
+@const $io = @import("std/io");
 @const $fmt = @import("std/fmt");
+@const $buffer = @import("std/buffer");
 
 @struct Node {
     value: i64;
@@ -14,33 +16,35 @@
 }
 
 @struct LinkedList {
-    arena: mem.Arena;
+    alloc: mem.Allocator;
     head: ?*Node;
 
-    @func pushFront(self: *LinkedList, value: i64) {
-        $n = @new(self.arena, Node);
-        n.value = value;
-        n.next = self.head;
-        self.head = n;
-    }
-
-    @func pushBack(self: *LinkedList, value: i64) {
-        $n = @new(self.arena, Node);
-        n.value = value;
-        n.next = null;
-        @if (self.head == null) {
+    @func push_front(self: *LinkedList, value: i64) {
+        @if (mem.alloc.create(self.alloc, Node)) |n| {
+            n.value = value;
+            n.next = self.head;
             self.head = n;
-            return;
         }
-        $curr = self.head;
-        @for (curr.next != null) {
-            curr = curr.next;
-        }
-        curr.next = n;
     }
 
-    @func len(self: *LinkedList) {
-        $n = 0;
+    @func push_back(self: *LinkedList, value: i64) {
+        @if (mem.alloc.create(self.alloc, Node)) |n| {
+            n.value = value;
+            n.next = null;
+            @if (self.head == null) {
+                self.head = n;
+                return;
+            }
+            $curr = self.head;
+            @for (curr.next != null) {
+                curr = curr.next;
+            }
+            curr.next = n;
+        }
+    }
+
+    @func len(self: *LinkedList): i64 {
+        $n: i64 = 0;
         $curr = self.head;
         @for (curr != null) {
             n = n + 1;
@@ -49,8 +53,8 @@
         return n;
     }
 
-    @func sum(self: *LinkedList) {
-        $total = 0;
+    @func sum(self: *LinkedList): i64 {
+        $total: i64 = 0;
         $curr = self.head;
         @for (curr != null) {
             total = total + curr.value;
@@ -59,7 +63,7 @@
         return total;
     }
 
-    @func contains(self: *LinkedList, value: i64) {
+    @func has(self: *LinkedList, value: i64): bool {
         $curr = self.head;
         @for (curr != null) {
             @if (curr.value == value) {
@@ -82,45 +86,52 @@
         self.head = prev;
     }
 
-    @func print(self: *LinkedList) {
+    @func dump(self: *LinkedList) {
         $curr = self.head;
+        $buf = buffer.Buffer.init(self.alloc);
+        defer buf.deinit();
         @for (curr != null) {
-            fmt.printf("  %d\n", curr.value);
+            buf.clear();
+            _ = fmt.str(&buf, "  ");
+            _ = fmt.int(&buf, curr.value);
+            io.println(buf.str())?;
             curr = curr.next;
         }
     }
 }
 
-@func create(arena: mem.Arena): *LinkedList {
-    $list = @new(arena, LinkedList);
-    list.arena = arena;
-    list.head = null;
-    return list;
-}
-
 pub @func main() {
-    $arena = mem.create(0);
-    defer arena.deinit();
+    $page_alloc = mem.pages.init();
+    $arn = mem.arena.init_pages(&page_alloc, 0);
+    defer arn.deinit();
+    $a = arn.allocator();
 
-    $list = create(arena);
+    $list = LinkedList{ alloc: a, head: null };
 
     @for (1..6) |i| {
-        list.pushFront(i);
+        list.push_front(i);
     }
 
-    fmt.println("after pushFront 1..5 (head is 5):");
-    list.print();
-    fmt.printf("len = %d\n", list.len());
-    fmt.printf("sum = %d\n", list.sum());
-    fmt.printf("contains 3 = %v\n", list.contains(3));
-    fmt.printf("contains 9 = %v\n", list.contains(9));
+    io.println("after push_front 1..5 (head is 5):")?;
+    list.dump();
+
+    $buf = buffer.Buffer.init(a);
+    defer buf.deinit();
+    _ = fmt.str(&buf, "len = ");
+    _ = fmt.int(&buf, list.len());
+    io.println(buf.str())?;
+
+    buf.clear();
+    _ = fmt.str(&buf, "sum = ");
+    _ = fmt.int(&buf, list.sum());
+    io.println(buf.str())?;
+
+    buf.clear();
+    _ = fmt.str(&buf, "has 3 = ");
+    _ = fmt.boolean(&buf, list.has(3));
+    io.println(buf.str())?;
 
     list.reverse();
-    fmt.println("after reverse (head is 1):");
-    list.print();
-
-    list.pushBack(6);
-    fmt.println("after pushBack 6:");
-    list.print();
-    fmt.printf("sum = %d\n", list.sum());
+    io.println("after reverse (head is 1):")?;
+    list.dump();
 }

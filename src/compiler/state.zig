@@ -134,9 +134,10 @@ pub const GenericCall = struct {
     instance: []const u8,
     /// The template's `function_decl` node.
     template: *ast.Node,
-    /// Number of trailing call arguments that are values; the leading ones are
-    /// type arguments (explicit or inferred) and are dropped at codegen.
-    value_args: usize,
+    /// Call arguments that exist at runtime. Type arguments may sit anywhere
+    /// in the template (`create(a, T)` or `max(T, a, b)`); only the value
+    /// positions are kept. Owned by `type_arena`.
+    value_args: []*ast.Node,
     /// `obj.method(…)`: the receiver is an implicit leading argument of the
     /// instance, so the emitter passes `obj` before the value arguments.
     receiver: bool = false,

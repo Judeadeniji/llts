@@ -6,7 +6,7 @@
 #   xs.deinit();
 #
 # `len` is a field. `cap` is the capacity. Growth uses `alloc.realloc` /
-# `alloc.alloc_slice`. OOM leaves the list unchanged and returns `false` / `null`.
+# `alloc.alloc_slice`. OOM (`AllocError`) leaves the list unchanged and returns `false`.
 
 @const $alloc = @import("std/mem/alloc");
 @const $std = @import("std/core");
@@ -25,7 +25,7 @@ pub @struct List(T: type) {
 
     @func deinit(self: *List(T)) {
         @if (self.items) |buf| {
-            _ = alloc.free_slice(T, self.allocator, buf);
+            _ = alloc.free_slice(self.allocator, T, buf);
         }
         self.items = null;
         self.len = 0;
@@ -87,7 +87,7 @@ pub @struct List(T: type) {
             }
             return false;
         }
-        $fresh = alloc.alloc_slice(T, self.allocator, want);
+        $fresh = alloc.alloc_slice(self.allocator, T, want);
         @if (fresh) |buf| {
             self.items = buf;
             return true;

@@ -97,7 +97,7 @@ Directives handled intrinsically by the compiler front end:
 | `@isError` | Runtime error check |
 | `@addrOf` | Explicit memory address intrinsic |
 | `@concat` | Byte and string concatenation intrinsic |
-| `@new` | Legacy heap allocation (VM only) |
+| `@new` | Removed — use `std/mem` |
 
 ---
 

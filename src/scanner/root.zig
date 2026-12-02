@@ -127,6 +127,19 @@ fn scanNext(self: *ctx.Scanner) ScanError!void {
         return;
     }
 
+    // `.?` assertion-unwrap after any postfix (calls, indexes, …). Identifier /
+    // register chains already emit this in `scanMemberExpression`; without this
+    // branch, `.` and `?` tokenize separately and the parser reports
+    // "Expected property name".
+    if (ch == '.' and self.peek(1) == '?') {
+        const col = self.column;
+        const line = self.line;
+        _ = self.advance();
+        _ = self.advance();
+        try self.pushToken(.delimiter, ".?", col, line);
+        return;
+    }
+
     if (self.peek(1)) |c2| {
         // Prefer 3-char assign ops (`<<=`, `>>=`) before 2-char (`<<`, `>>`, `<=`, …).
         if (self.peek(2)) |c3| {
@@ -263,6 +276,19 @@ test "scan integers and registers" {
     try std.testing.expect(result.tokens.items.len >= 4);
     try std.testing.expect(result.tokens.items[0].type == .v_register);
     try std.testing.expectEqualStrings("x", result.tokens.items[0].value);
+}
+
+test "scan .? after call and identifier" {
+    var after_id = try scan(std.testing.allocator, "o.?", "t.lls");
+    defer deinitScanResult(&after_id);
+    try std.testing.expectEqualStrings(".?", after_id.tokens.items[1].value);
+
+    var after_call = try scan(std.testing.allocator, "opt().?", "t.lls");
+    defer deinitScanResult(&after_call);
+    const toks = after_call.tokens.items;
+    try std.testing.expectEqualStrings("(", toks[1].value);
+    try std.testing.expectEqualStrings(")", toks[2].value);
+    try std.testing.expectEqualStrings(".?", toks[3].value);
 }
 
 test "scan hex binary octal" {

@@ -957,13 +957,11 @@ pub const Emitter = struct {
         };
     }
 
-    /// The call's arguments that exist at runtime. A generic call's leading
-    /// arguments are compile-time type arguments, so they are not passed.
+    /// The call's arguments that exist at runtime. A generic call's type
+    /// arguments are compile-time only, so they are not passed — regardless of
+    /// whether they lead the list or sit between value args.
     pub fn runtimeArgs(self: *Emitter, node: *ast_mod.Node, c: *const ast_mod.Call) []*ast_mod.Node {
-        if (self.state.generic_calls.get(node)) |gc| {
-            const n = @min(gc.value_args, c.args.len);
-            return c.args[c.args.len - n ..];
-        }
+        if (self.state.generic_calls.get(node)) |gc| return gc.value_args;
         return c.args;
     }
 

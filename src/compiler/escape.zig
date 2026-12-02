@@ -24,7 +24,7 @@ pub fn checkReturnValue(state: *CompilerState, value: *ast.Node) !void {
     switch (regionOf(state, value)) {
         .frame => {
             if (canAutoCloneReturn(state, value)) return;
-            return failEscape(state, value, "value escapes its frame region; deep-cloneable structs clone automatically on return — pointer/slice fields need @new(allocator, T) in an arena that outlives the call");
+            return failEscape(state, value, "value escapes its frame region; deep-cloneable structs clone automatically on return — pointer/slice fields need std/mem alloc.create(a, T) in an allocator that outlives the call");
         },
         .arena_local => return failEscape(state, value, "value escapes its arena region; the arena is local to this function — pass the arena in as a parameter or use an allocator that outlives the call"),
         .pass, .unknown => {},

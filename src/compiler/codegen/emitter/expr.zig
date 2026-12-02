@@ -505,7 +505,7 @@ pub fn emitCall(self: *Emitter, node: *ast_mod.Node, c: *const ast_mod.Call) any
         if (std.mem.eql(u8, intrinsic, "@new")) {
             return self.failAt(
                 node,
-                "@new is not part of the native core language; native allocation will move to the standard library",
+                "@new is removed; allocate with std/mem (`alloc.create(a, T)`, `alloc_slice`, `Buffer`)",
                 .{},
             );
         }
