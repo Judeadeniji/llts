@@ -11,9 +11,10 @@
 #   * `map` / `unmap` / `discard` — page-granular mapping primitives, reporting
 #     `SyscallError` to callers that want to know why a mapping failed.
 #   * `PageAllocator` — the same primitive behind the unified `Allocator`
-#     interface, one mapping per request. It is the reference implementation:
-#     correct, predictable, and wasteful, and the thing an arena or a free-list
-#     allocator asks for backing when it needs more room.
+#     interface, one mapping per request. `allocator()` is the shared
+#     instance; `init` still builds a caller-owned one. It is the reference
+#     implementation: correct, predictable, and wasteful, and the thing an
+#     arena or a free-list allocator asks for backing when it needs more room.
 #
 # `mmap` returns page-aligned memory, so any alignment up to the page size is
 # free. Larger power-of-two alignments over-map and trim the head/tail so the
@@ -156,6 +157,19 @@ pub @func interface(self: *PageAllocator): alloc.Allocator {
         free: page_free,
         resize: page_resize,
     };
+}
+
+# One process-wide page allocator. `ctx` points here; the thunks do not read it.
+# `page_size` is filled the first time `allocator` runs.
+$page_state: PageAllocator = PageAllocator { page_size: 0 };
+
+# The page `Allocator` with no caller-owned instance. The global lives for the
+# whole process, so the returned value does not borrow a local.
+pub @func allocator(): alloc.Allocator {
+    @if (page_state.page_size == 0) {
+        page_state.page_size = page_size();
+    }
+    return interface(&page_state);
 }
 
 @func page_alloc(ctx: *u8, size: usize, align: usize): ?[]u8 {

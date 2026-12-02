@@ -30,8 +30,7 @@ pub @func main() {
     print("scalar n=", n, "n2=", n2);
 
     # Heap []u8: assign shares the same slice header / storage.
-    $page_alloc = mem.pages.init();
-    $arn = mem.arena.init_pages(&page_alloc, 0);
+    $arn = mem.arena.init();
     defer arn.deinit();
     @if (mem.alloc.alloc_slice(arn.allocator(), u8, 4)) |buf| {
         print("slice type=", @typeOf(buf));

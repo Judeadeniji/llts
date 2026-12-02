@@ -13,8 +13,7 @@ pub @func main() {
     print(s[..]);
     print(s[2..].len);
 
-    $page_alloc = mem.pages.init();
-    $arn = mem.arena.init_pages(&page_alloc, 0);
+    $arn = mem.arena.init();
     defer arn.deinit();
 
     @if (mem.alloc.alloc_slice(arn.allocator(), u8, 5)) |buf| {

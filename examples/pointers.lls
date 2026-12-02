@@ -33,8 +33,7 @@ pub @func main() {
     print(p.x, p.y, p.manhattan());
 
     # Heap-backed create yields *Point.
-    $page_alloc = mem.pages.init();
-    $arn = mem.arena.init_pages(&page_alloc, 0);
+    $arn = mem.arena.init();
     defer arn.deinit();
     $a = arn.allocator();
 

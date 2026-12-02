@@ -101,8 +101,7 @@
 }
 
 pub @func main() {
-    $page_alloc = mem.pages.init();
-    $arn = mem.arena.init_pages(&page_alloc, 0);
+    $arn = mem.arena.init();
     defer arn.deinit();
     $a = arn.allocator();
 

@@ -145,10 +145,13 @@ Notes:
 ### Reference implementation: `PageAllocator`
 
 ```llts
-$page_alloc = mem.pages.init();
-$os = page_alloc.allocator();
+$os = mem.pages.allocator();
 $block = mem.alloc.allocate(os, 100);   // one mapping, page-rounded
 ```
+
+`allocator()` is one process-wide `PageAllocator`. `init()` still builds a
+caller-owned instance when something must point at that exact value; the
+vtable thunks do not read `ctx`.
 
 It is correct, predictable and wasteful: one mapping per request. Its job is to
 be the thing other allocators ask for backing, and to be the simplest possible
@@ -204,12 +207,14 @@ Composing a new allocator follows the same shape:
 ## 6. General-purpose freelist (`std/mem/heap`)
 
 ```llts
-$page_alloc = mem.pages.init();
-$hp = mem.heap.init_pages(&page_alloc);
+$hp = mem.heap.init();
 $a = hp.allocator();
 $block = mem.alloc.allocate(a, 24);   # size class 32
 _ = mem.alloc.release(a, block.?);    # returns to that class's freelist
 ```
+
+`init()` uses the shared page allocator. `init(backing)` and `init_pages` keep
+an explicit backing store.
 
 * **Small path.** Eight size classes: `16 << i` for `i` in `0..8` (16…2048).
   An empty class maps one backing page, plants a `PageRec` at the base, and
@@ -235,8 +240,7 @@ order of policy:
 
 ```llts
 # 1. Ask the OS for exactly what you need, then grow by moving.
-$page_alloc = mem.pages.init();
-$os = page_alloc.allocator();
+$os = mem.pages.allocator();
 $block = mem.alloc.allocate(os, 64)?;
 $bigger = mem.alloc.reallocate(os, block, 4096)?;
 
@@ -244,8 +248,10 @@ $bigger = mem.alloc.reallocate(os, block, 4096)?;
 $items = mem.alloc.allocate_slice(arena_alloc, i64, 8)?;
 $more = mem.alloc.reallocate(arena_alloc, @bytesOf(items), 64)?;
 
-# 3. Many short-lived values: one arena, chunks as large as needed.
-$arn = mem.arena.init_pages(&page_alloc, 0);   # 0 → DEFAULT_CHUNK_SIZE
+# 3. Many short-lived values: one arena. `init()` uses the shared page
+#    allocator and `DEFAULT_CHUNK_SIZE`. Pass a chunk size when you need one:
+#    `mem.arena.init(os, 4096)`.
+$arn = mem.arena.init();
 ```
 
 `reallocate` is the growth primitive: it first asks the allocator to resize

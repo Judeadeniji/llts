@@ -56,15 +56,22 @@ pub @struct Heap {
     }
 }
 
-pub @func init(backing: alloc.Allocator): Heap {
+# A heap over `backing`. Omit `backing` to use the shared page allocator.
+pub @func init(backing?: alloc.Allocator): Heap {
+    $store = pages.allocator();
+    @if (backing) |b| {
+        store = b;
+    }
     return Heap {
-        backing: backing,
+        backing: store,
         page_size: pages.page_size(),
         free: @zeroed([8]?*FreeNode),
         pages: null,
     };
 }
 
+# A heap over a caller-owned page allocator. Prefer `init()` when the shared
+# page allocator is enough.
 pub @func init_pages(page_alloc: *pages.PageAllocator): Heap {
     return init(pages.interface(page_alloc));
 }

@@ -82,22 +82,31 @@ pub @struct Arena {
     }
 }
 
-# An arena over `backing` that grows in `chunk_size`-byte chunks. A zero
-# `chunk_size` selects `DEFAULT_CHUNK_SIZE`.
-pub @func init(backing: alloc.Allocator, chunk_size: usize): Arena {
-    $size = chunk_size;
+# An arena over `backing` that grows in `chunk_size`-byte chunks. Omit
+# `backing` to use the shared page allocator. Omit `chunk_size`, or pass 0,
+# to select `DEFAULT_CHUNK_SIZE`.
+pub @func init(backing?: alloc.Allocator, chunk_size?: usize): Arena {
+    $store = pages.allocator();
+    @if (backing) |b| {
+        store = b;
+    }
+    $size: usize = 0;
+    @if (chunk_size) |n| {
+        size = n;
+    }
     @if (size == 0) {
         size = DEFAULT_CHUNK_SIZE;
     }
     return Arena {
-        backing: backing,
+        backing: store,
         chunk_size: size,
         next_chunk_size: size,
         head: null,
     };
 }
 
-# An arena over the page primitive.
+# An arena over a caller-owned page allocator. `chunk_size` 0 selects
+# `DEFAULT_CHUNK_SIZE`. Prefer `init()` when the shared page allocator is enough.
 pub @func init_pages(page_alloc: *pages.PageAllocator, chunk_size: usize): Arena {
     return init(pages.interface(page_alloc), chunk_size);
 }

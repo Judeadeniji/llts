@@ -2323,3 +2323,67 @@ test "native execution: std/mem over-aligned map and freelist heap" {
         "aligned 1 1\n42\nsmall 1 1 1 2\n1\nreuse 1 32\n1\n1\nlarge 1 9 8\nlarge-grow 9 1\n1\n",
     );
 }
+
+test "native execution: std/mem short allocator init" {
+    const allocator = std.testing.allocator;
+    const src =
+        \\@const $mem = @import("std/mem");
+        \\
+        \\pub @func main() {
+        \\    $os = mem.pages.allocator();
+        \\    $page = mem.alloc.alloc(os, 32);
+        \\    @if (page) |b| {
+        \\        b[0] = 7;
+        \\        print("page", b[0], mem.alloc.release(os, b));
+        \\    } @else {
+        \\        print("page-failed");
+        \\    }
+        \\
+        \\    $arn = mem.arena.init();
+        \\    defer arn.deinit();
+        \\    $a = arn.allocator();
+        \\    $bytes = mem.alloc.alloc(a, 16);
+        \\    @if (bytes) |b| {
+        \\        b[0] = 9;
+        \\        print("arena", b[0]);
+        \\    } @else {
+        \\        print("arena-failed");
+        \\    }
+        \\
+        \\    $sized = mem.arena.init(os, 4096);
+        \\    defer sized.deinit();
+        \\    $chunk = mem.alloc.alloc(sized.allocator(), 8);
+        \\    @if (chunk) |b| {
+        \\        b[0] = 4;
+        \\        print("sized", b[0]);
+        \\    } @else {
+        \\        print("sized-failed");
+        \\    }
+        \\
+        \\    $hp = mem.heap.init();
+        \\    defer hp.deinit();
+        \\    $slot = mem.alloc.alloc(hp.allocator(), 24);
+        \\    @if (slot) |b| {
+        \\        b[0] = 3;
+        \\        print("heap", b[0], mem.alloc.release(hp.allocator(), b));
+        \\    } @else {
+        \\        print("heap-failed");
+        \\    }
+        \\
+        \\    $backed = mem.heap.init(os);
+        \\    defer backed.deinit();
+        \\    $again = mem.alloc.alloc(backed.allocator(), 24);
+        \\    @if (again) |b| {
+        \\        b[0] = 5;
+        \\        print("backed", b[0], mem.alloc.release(backed.allocator(), b));
+        \\    } @else {
+        \\        print("backed-failed");
+        \\    }
+        \\}
+    ;
+    try expectNativeStdout(
+        allocator,
+        src,
+        "page 7 1\narena 9\nsized 4\nheap 3 1\nbacked 5 1\n",
+    );
+}

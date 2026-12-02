@@ -5,12 +5,14 @@
 # interface:
 #
 #   @const $mem = @import("std/mem");
-#   $pages: mem.PageAllocator = mem.pages.init();
-#   $arena: mem.Arena = mem.arena.init_pages(&pages, 4096);
-#   $heap: mem.Heap = mem.heap.init_pages(&pages);
+#   $arena: mem.Arena = mem.arena.init();      # shared pages, default chunk
+#   $heap: mem.Heap = mem.heap.init();
 #   $a = arena.allocator();
+#   $os = mem.pages.allocator();
 #   $block = mem.alloc.alloc(a, 64)?;          # []u8 | AllocError
 #   $p = mem.alloc.create(a, Point)?;          # allocator first
+#   # Explicit backing: mem.arena.init(os, 4096) / mem.heap.init(os).
+#   # A caller-owned PageAllocator still uses init_pages.
 #
 # Layers:
 #
