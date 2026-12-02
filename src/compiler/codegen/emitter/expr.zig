@@ -1908,35 +1908,17 @@ fn emitValueCoercedFrom(self: *Emitter, node: *ast_mod.Node, src_override: ?ValT
     if (target.kind == .func) {
         if (std.mem.indexOf(u8, target.zig, "callconv(.c)") != null) {
             if (isNullLiteral(node)) return "null";
-            if (node.* == .primary and (node.primary.kind == .identifier or node.primary.kind == .register)) {
-                const raw_name = node.primary.name;
-                const target_fn: ?[]const u8 = if (self.state.functions.contains(raw_name))
-                    raw_name
-                else if (self.state.fn_aliases.get(raw_name)) |aliased|
-                    aliased
-                else
-                    null;
-                if (target_fn) |fn_name| {
-                    try self.c_callbacks_needed.put(fn_name, {});
-                    const zig_fn = try self.fnName(fn_name);
-                    return std.fmt.allocPrint(a, "lls_c_thunk_{s}", .{zig_fn});
-                }
+            if (self.resolveStaticFunctionKey(node)) |fn_name| {
+                try self.c_callbacks_needed.put(fn_name, {});
+                const zig_fn = try self.fnName(fn_name);
+                return std.fmt.allocPrint(a, "lls_c_thunk_{s}", .{zig_fn});
             }
             return emitExpr(self, node);
         }
-        if (node.* == .primary and (node.primary.kind == .identifier or node.primary.kind == .register)) {
-            const raw_name = node.primary.name;
-            const target_fn: ?[]const u8 = if (self.state.functions.contains(raw_name))
-                raw_name
-            else if (self.state.fn_aliases.get(raw_name)) |aliased|
-                aliased
-            else
-                null;
-            if (target_fn) |fn_name| {
-                try self.trampolines_needed.put(fn_name, {});
-                const zig_fn = try self.fnName(fn_name);
-                return std.fmt.allocPrint(a, "{s}{{ .env = null, .call = lls_trampoline_{s} }}", .{ target.zig, zig_fn });
-            }
+        if (self.resolveStaticFunctionKey(node)) |fn_name| {
+            try self.trampolines_needed.put(fn_name, {});
+            const zig_fn = try self.fnName(fn_name);
+            return std.fmt.allocPrint(a, "{s}{{ .env = null, .call = lls_trampoline_{s} }}", .{ target.zig, zig_fn });
         }
         return emitExpr(self, node);
     }
@@ -2370,6 +2352,17 @@ pub fn emitMember(self: *Emitter, node: *ast_mod.Node, m: *const ast_mod.Member)
                 if (ext.kind == .data) return self.zigIdentifier(ext.symbol);
             }
             if (self.globals.get(import_key)) |g| return g.zig_name;
+            // Module function value: `mod.add` as a first-class `@func` handle.
+            if (self.state.functions.contains(import_key)) {
+                if (self.recordedType(node)) |rec_ir| {
+                    if (ir.peelDefined(rec_ir) == .func) {
+                        try self.trampolines_needed.put(import_key, {});
+                        const vt = try self.valueType(node);
+                        const zname = try self.fnName(import_key);
+                        return std.fmt.allocPrint(a, "{s}{{ .env = null, .call = lls_trampoline_{s} }}", .{ vt.zig, zname });
+                    }
+                }
+            }
         }
         const obj_t = try self.storageValueType(m.object);
         if (obj_t.kind == .error_value or obj_t.may_error) {

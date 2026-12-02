@@ -971,12 +971,7 @@ pub fn emitLocalDeclaration(self: *Emitter, node: *ast_mod.Node, d: *const ast_m
     const a = self.arena.allocator();
     const info = if (self.infos.get(node)) |b| b else blk: {
         const b = try a.create(Binding);
-        const fn_key: ?[]const u8 = blk_fn: {
-            if (d.value.* == .primary and (d.value.primary.kind == .identifier or d.value.primary.kind == .register)) {
-                if (self.state.functions.contains(d.value.primary.name)) break :blk_fn d.value.primary.name;
-            }
-            break :blk_fn null;
-        };
+        const fn_key: ?[]const u8 = self.resolveStaticFunctionKey(d.value);
         const module_path = if (fn_key == null) self.resolveModuleValue(d.value) else null;
         const facts = self.state.binding_facts.get(node) orelse state_mod.BindingFacts{};
         b.* = .{

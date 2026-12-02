@@ -1017,6 +1017,21 @@ pub const Emitter = struct {
         return sd.name;
     }
 
+    /// Qualified function key for a static path (`add`, `mod.add`, alias).
+    /// Used to materialize / coerce first-class function values from modules.
+    pub fn resolveStaticFunctionKey(self: *Emitter, node: *ast_mod.Node) ?[]const u8 {
+        if (node.* == .primary and (node.primary.kind == .identifier or node.primary.kind == .register)) {
+            const n = node.primary.name;
+            if (self.state.functions.contains(n)) return n;
+            if (self.state.fn_aliases.get(n)) |aliased| return aliased;
+            return null;
+        }
+        if ((path_mod.tryResolveStaticPath(self.state, node) catch null)) |key| {
+            if (self.state.functions.contains(key)) return key;
+        }
+        return null;
+    }
+
     pub fn fnName(self: *Emitter, name: []const u8) ![]const u8 {
         return std.fmt.allocPrint(self.arena.allocator(), "lls_fn_{s}", .{try self.mangle(name)});
     }

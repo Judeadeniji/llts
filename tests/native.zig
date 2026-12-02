@@ -241,6 +241,22 @@ test "emitter: first-class function alias devirtualizes to direct call" {
     try expectNativeEmitContains(allocator, src, "try lls_fn_add");
 }
 
+test "native execution: module function value assign and call" {
+    const allocator = std.testing.allocator;
+    const src =
+        \\@const $math = @import("tests/fixtures/math");
+        \\@func apply(f: @func(i64, i64): i64, a: i64, b: i64): i64 {
+        \\    return f(a, b);
+        \\}
+        \\pub @func main() {
+        \\    $g = math.add;
+        \\    print(g(2, 3));
+        \\    print(apply(math.add, 10, 20));
+        \\}
+    ;
+    try expectNativeStdout(allocator, src, "5\n30\n");
+}
+
 test "emitter: rest parameter packs slice and receives view" {
     const allocator = std.testing.allocator;
     const src =

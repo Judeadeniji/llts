@@ -23,12 +23,7 @@ pub fn collectGlobals(self: *Emitter) !void {
             if (!r.shouldEmitTopLevel(self.doc, s)) continue;
         }
         if (self.globals.contains(d.name)) continue;
-        const fn_key: ?[]const u8 = blk: {
-            if (d.value.* == .primary and (d.value.primary.kind == .identifier or d.value.primary.kind == .register)) {
-                if (self.state.functions.contains(d.value.primary.name)) break :blk d.value.primary.name;
-            }
-            break :blk null;
-        };
+        const fn_key: ?[]const u8 = self.resolveStaticFunctionKey(d.value);
         const module_path = if (fn_key == null) self.resolveModuleValue(d.value) else null;
         const display = if (fn_key != null)
             "func"
