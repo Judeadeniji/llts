@@ -21,21 +21,48 @@ A struct declaration is nominal and is not terminated by a semicolon. Fields are
 
 ### Field Modifiers & Defaults
 
-Struct fields support optional `pub` visibility, `readonly` immutability, and explicit compile-time default values:
+Struct fields support optional `pub` visibility, `readonly` immutability, and explicit compile-time default values. Modifiers may combine (`pub readonly stamp: i64`).
 
 ```lls
-@struct Account {
-    pub id: i64;              # accessible across modules
-    balance: f64 = 0.0;       # module-private, explicit default
-    readonly created_at: i64; # module-private, set once at construction
-    email: ?string = null;    # nullable with explicit null default
-    tag: ?string;             # nullable, required (no implicit null)
+pub @struct Account {
+    pub id: i64;                 # readable/writable from other modules
+    balance: f64 = 0.0;          # module-private; default applies when omitted
+    readonly created_at: i64;    # set in the initializer; never reassigned
+    pub readonly stamp: i64;     # public to read, still not reassignable
+    email: ?string = null;       # nullable with explicit null default
+    tag: ?string;                # nullable, required (no implicit null)
 }
 ```
 
-- **Visibility (`pub`):** Fields are module-private by default. Adding `pub` exposes the field to other modules.
-- **`readonly`:** A `readonly` field is initialized at construction and cannot be reassigned afterward.
-- **Defaults (`= expr`):** Omitted fields with a compile-time constant default are initialized to that value. Nullable fields (`?T`) do **not** imply a `null` default; omit them only if they have an explicit `= null` (or other) default.
+#### `pub` on the type vs on a field
+
+- **`pub @struct Name`** exports the type from the module so importers can name it (`m.Account`).
+- **Field `pub`** controls cross-module **field access** (read and assign through `.field`). Fields are module-private by default.
+- Inside the defining module, every field is fully accessible regardless of `pub`.
+
+#### Cross-module field behavior
+
+For an imported type `m.Account`:
+
+| Action | `pub` field | private field |
+| --- | --- | --- |
+| Read `a.id` / `a.secret` | allowed | error: `Field 'secret' is private to module '…'` |
+| Assign `a.id = …` / `a.secret = …` | allowed (unless also `readonly`) | error (same private diagnostic) |
+| Set in a literal `m.Account { secret: 9 }` | allowed | **allowed** — privacy does not apply to initializer fields |
+| Call a method that reads a private field | allowed | allowed — methods run in the defining module |
+
+So privacy gates **dot access** from outside, not construction. Encapsulation of private state is by omitting `pub` and exposing methods; it is not a sealed constructor.
+
+#### `readonly`
+
+- A `readonly` field must be set in the struct initializer (or via a default).
+- After construction, **any** assignment is rejected — including from methods of the same struct (`Cannot assign to readonly field '…'`). There is no “writable from methods” escape hatch.
+- `pub readonly` is readable across modules but still not assignable after init.
+
+#### Defaults (`= expr`)
+
+- Omitted fields with a compile-time constant default are filled in. The default expression must be constant (`Default expression must be constant`).
+- Nullable fields (`?T`) do **not** imply a `null` default. Omit them only with an explicit `= null` (or other) default; otherwise the initializer must supply the field (`Missing required field '…'`).
 
 LLTS provides two idiomatic ways to instantiate a struct:
 
@@ -72,22 +99,24 @@ While grammatically accepted by the parser, double typing is redundant boilerpla
 > **Target-Typing vs. Assigning a Shape:** Writing `$b: Point = { x: 3.0, y: 4.0 };` is **not** assigning a structural shape to a nominal struct. The bare literal `{ ... }` has no independent type; the compiler uses contextual target typing to instantiate `Point` directly. In contrast, assigning an already-inferred shape value to a struct (`$s = { x: 3.0, y: 4.0 }; $p: Point = s;`) is strictly forbidden and rejected at compile time. See [Structs vs. Shapes](structs-vs-shapes.md#target-typed-literals-vs-shape-value-assignment) for details.
 
 ### Methods & Receiver Semantics
-Methods are declared inside the `@struct` body using `@func`:
 
-1. **Value Receiver (`self`):** Operates on a copy of the struct or reads fields without modifying the caller's instance:
+Methods are declared inside the `@struct` body with `@func` (not `pub @func` — the parser treats `pub` inside a struct body as a **field** modifier). Method visibility follows the type: if the struct is imported, its methods are callable; there is no separate per-method `pub` today.
+
+1. **Value receiver (`self`):** Reads (or works with a copy of) the instance. Use when the method does not need to mutate the caller's value through `self`:
    ```lls
    @func len(self): f64 {
        return (self.x * self.x + self.y * self.y) ** 0.5;
    }
    ```
 
-2. **Pointer Receiver (`self: *StructName`):** Operates directly on the struct by reference, allowing in-place mutations:
+2. **Pointer receiver (`self: *StructName`):** In-place mutation of non-`readonly` fields:
    ```lls
    @func translate(self: *Point, dx: f64, dy: f64) {
        self.x = self.x + dx;
        self.y = self.y + dy;
    }
    ```
+   Assigning a `readonly` field through `self` is still a compile error.
 
 3. **Associated function (no `self`):** A type-level constructor or helper. Call it on the type, not a value — including generic instances:
    ```lls
@@ -98,7 +127,10 @@ Methods are declared inside the `@struct` body using `@func`:
    $xs = List(i64).init(arena.allocator());
    ```
 
+Methods may read private fields freely. That is the usual way to expose controlled access across modules without making the field `pub`.
+
 ### Method Invocation
+
 Value and pointer methods use identical dot syntax on a value (`.`):
 
 ```lls
