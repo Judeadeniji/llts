@@ -1,0 +1,6 @@
+# Helper for sealed private-field literal tests.
+
+pub @struct Acc {
+    pub id: i64;
+    secret: i64 = 0;
+}

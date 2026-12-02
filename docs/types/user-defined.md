@@ -48,10 +48,10 @@ For an imported type `m.Account`:
 | --- | --- | --- |
 | Read `a.id` / `a.secret` | allowed | error: `Field 'secret' is private to module '…'` |
 | Assign `a.id = …` / `a.secret = …` | allowed (unless also `readonly`) | error (same private diagnostic) |
-| Set in a literal `m.Account { secret: 9 }` | allowed | **allowed** — privacy does not apply to initializer fields |
+| Set in a literal `m.Account { secret: 9 }` | allowed | error (same private diagnostic) |
 | Call a method that reads a private field | allowed | allowed — methods run in the defining module |
 
-So privacy gates **dot access** from outside, not construction. Encapsulation of private state is by omitting `pub` and exposing methods; it is not a sealed constructor.
+Privacy gates both **dot access** and **cross-module initializer keys**. Encapsulation: omit field `pub`, expose `pub` methods / factories, and construct private state only inside the defining module.
 
 #### `readonly`
 

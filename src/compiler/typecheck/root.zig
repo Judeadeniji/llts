@@ -5036,6 +5036,16 @@ fn checkInitAgainstStruct(
                 }
             }
         }
+        // Cross-module literals may only set `pub` fields (same rule as `.` access).
+        if (from_ast.lookupStruct(state, struct_name)) |def| {
+            checkStructFieldVisibility(state, struct_name, &def, field.name, field.value.loc()) catch |err| switch (err) {
+                error.CompileError => {
+                    failed = true;
+                    continue;
+                },
+                else => |e| return e,
+            };
+        }
         // A nested `{ … }` takes the field's declared type instead of
         // inferring a structural shape of its own.
         const errors_before = collectedErrorCount();

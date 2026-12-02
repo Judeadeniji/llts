@@ -1633,6 +1633,25 @@ test "native execution: static methods, optional self, instance calls static" {
     try expectNativeStdout(allocator, src, "3 4 point\n0 0\n");
 }
 
+test "native compile-fail: private field sealed in cross-module literal" {
+    const allocator = std.testing.allocator;
+    try expectCompileFail(allocator,
+        \\@const $m = @import("tests/fixtures/field_priv");
+        \\pub @func main() {
+        \\    $a = m.Acc { id: 1, secret: 9 };
+        \\    print(a.id);
+        \\}
+    , "Field 'secret' is private to module");
+
+    try expectNativeStdout(allocator,
+        \\@const $m = @import("tests/fixtures/field_priv");
+        \\pub @func main() {
+        \\    $a = m.Acc { id: 7 };
+        \\    print(a.id);
+        \\}
+    , "7\n");
+}
+
 test "native compile-fail: method visibility and static call shape" {
     const allocator = std.testing.allocator;
     try expectCompileFail(allocator,

@@ -72,13 +72,12 @@ Everything inside a module is strictly private by default. To make an item acces
 # Public constant
 pub @const $ORIGIN = Point { x: 0.0, y: 0.0 };
 
-# Public struct
+# Public struct — fields/methods need their own `pub` for importers
 pub @struct Point {
-    x: f64;
-    y: f64;
+    pub x: f64;
+    pub y: f64;
 
-    # Methods on a pub struct are automatically accessible
-    @func distance_sq(self: Point, other: Point): f64 {
+    pub @func distance_sq(self: Point, other: Point): f64 {
         $dx = self.x - other.x;
         $dy = self.y - other.y;
         return square(dx) + square(dy);
@@ -124,7 +123,7 @@ pub @func main() {
 ```
 
 > [!NOTE]
-> Within a struct body, methods do not require the `pub` keyword. If the `@struct` declaration itself is marked `pub`, its methods and fields are accessible to importers.
+> `pub @struct` exports the type. Fields and methods are still private by default — mark them `pub` (and factories `pub static`) for cross-module use.
 
 ---
 
@@ -137,8 +136,8 @@ Imported structs, enums, and error sets integrate fully with LLTS's type system:
 ```llts
 # --- file: buffer.lls ---
 pub @struct Buffer {
-    capacity: usize;
-    len: usize;
+    pub capacity: usize;
+    pub len: usize;
 }
 
 # --- file: consumer.lls ---
@@ -150,7 +149,7 @@ pub @func process(b: *buf.Buffer) {
 }
 
 pub @func main() {
-    # Constructing an imported struct
+    # Constructing an imported struct (only pub fields may appear in the literal)
     $b: buf.Buffer = buf.Buffer { capacity: 1024, len: 0 };
     process(&b);
 }

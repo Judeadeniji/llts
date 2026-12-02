@@ -1,0 +1,6 @@
+# expect: Field 'secret' is private to module
+@const $m = @import("tests/fixtures/field_priv");
+pub @func main() {
+    $a = m.Acc { id: 1, secret: 9 };
+    print(a.id);
+}
