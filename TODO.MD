@@ -39,12 +39,14 @@ Zig implementation. The TypeScript prototype/reference is [`llts-js`](../llts-js
 ### Standard Library (`std/`) — in progress, not language core
 
 - Imports use explicit paths (e.g. `@import("std/syscall")`); no short-name aliases in the compiler.
-- `std/core`, `std/syscall`, and `std/mem` exist on this branch. The earlier `std/math`, `std/string`, `std/fmt`, `std/log`, `std/slog`, and `std/io` modules were removed in `16874e6`; do not treat them as available.
 - [x] `std/core`: generic `len`.
 - [x] `std/syscall`: raw `call` + typed POSIX wrappers (`read`/`write`/`open`/…) and host `SYS_*` / `O_*` constants. Area modules live under `std/syscall/` and are re-exported by the facade.
 - [x] `std/mem`: unified `Allocator` interface over byte blocks, the mmap page primitive (`map`/`unmap`/`discard`/`map_aligned` + `PageAllocator`), an arena (bump + chunk doubling + discard-on-reset), and a size-class freelist heap. Design note: `docs/design/allocators.md`.
 - [x] `std/list`: growable typed `List(T)` over any `Allocator` (ensure/append/insert/remove/resize, OOM-safe).
-- [ ] `std/string`, `std/fmt`, `std/io`, `std/math`, `std/log`, `std/slog`: removed with the old standard library; to be rebuilt on the syscall/base layer.
+- [x] `std/buffer`: thin `List(u8)` wrapper with string helpers.
+- [x] `std/map`: growable `Map(K, V)` over parallel `List`s; linear `==` lookup (hashed map later).
+- [x] `std/string`, `std/fmt`, `std/io`: rebuilt on syscall + alloc with short APIs.
+- [ ] `std/math`, `std/log`, `std/slog`: still to rebuild on the syscall/base layer.
 
 ### Tooling
 
@@ -268,7 +270,8 @@ Forcing function: keep writing the self-hosted compiler. Whatever that parser ca
 - [x] **Allocator without generics** — the `std/mem` `Allocator` shape: opaque context pointer + three top-level function pointers, implemented by the page primitive, the arena, and the freelist heap (`docs/design/allocators.md`).
 - [ ] **Reader / Writer without generics** — either small interface shapes, or stay concrete.
 - [x] **`std/list`** — growable `List(T)` over the unified `Allocator` (`std/list.lls`).
-- [ ] **`std/map` / `std/buffer`** — next containers; buffer may thin-wrap `List(u8)`.
+- [x] **`std/buffer`** — thin `List(u8)` wrapper (`std/buffer.lls`).
+- [x] **`std/map`** — growable `Map(K, V)` via parallel `List`s and `==` lookup (`std/map.lls`); hashed open addressing can follow once module function values are easier to pass.
 
 #### Tagged data (done — enums + struct unions)
 

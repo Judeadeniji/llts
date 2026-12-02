@@ -6,54 +6,70 @@
 #   buf.deinit();
 #
 # Thin wrapper: storage and growth live in `List(u8)`; Buffer adds
-# string-oriented helpers and a stable byte-buffer surface.
+# string-oriented helpers and a stable byte-buffer surface. `str` is a view of
+# the live bytes — further mutation changes what that view observes. `from`
+# swallows OOM and returns an empty buffer on failure (check `len`).
 
 @const $list = @import("std/list");
 @const $alloc = @import("std/mem/alloc");
 
+# Byte buffer. Prefer `Buffer.init(a)` / `buffer.from(a, s)` over building
+# `inner` by hand.
 pub @struct Buffer {
+    # Underlying `List(u8)`. Treat as private unless extending the type.
     inner: list.List(u8);
 
+    # Empty buffer using allocator `a`.
     @func init(a: alloc.Allocator): Buffer {
         return Buffer{ inner: list.List(u8).init(a) };
     }
 
+    # Free the backing storage. The buffer is empty afterward.
     @func deinit(self: *Buffer) {
         self.inner.deinit();
     }
 
+    # Drop every byte without freeing capacity.
     @func clear(self: *Buffer) {
         self.inner.clear();
     }
 
+    # Number of live bytes.
     @func len(self: *Buffer): usize {
         return self.inner.len;
     }
 
+    # Allocated byte capacity.
     @func cap(self: *Buffer): usize {
         return self.inner.cap();
     }
 
+    # Grow so capacity is at least `n`. Returns `false` on OOM.
     @func ensure(self: *Buffer, n: usize): bool {
         return self.inner.ensure(n);
     }
 
+    # Live bytes as a slice. `null` when no storage is owned yet.
     @func slice(self: *Buffer): ?[]u8 {
         return self.inner.slice();
     }
 
+    # Append one byte. Returns `false` on OOM.
     @func append(self: *Buffer, b: u8): bool {
         return self.inner.append(b);
     }
 
+    # Append every byte of `bytes`. Empty slices succeed without growing.
     @func append_slice(self: *Buffer, bytes: []u8): bool {
         return self.inner.append_slice(bytes);
     }
 
+    # Byte at index `i`, or `null` when out of range.
     @func get(self: *Buffer, i: usize): ?u8 {
         return self.inner.get(i);
     }
 
+    # Replace the byte at `i`. Returns `false` when out of range.
     @func set(self: *Buffer, i: usize, b: u8): bool {
         return self.inner.set(i, b);
     }
@@ -94,7 +110,7 @@ pub @struct Buffer {
     }
 }
 
-# Build a buffer that already holds `s`. On OOM the buffer is empty.
+# Build a buffer that already holds `s`. On OOM the buffer is empty — check `len`.
 pub @func from(a: alloc.Allocator, s: string): Buffer {
     $buf = Buffer.init(a);
     _ = buf.puts(s);

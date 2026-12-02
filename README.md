@@ -152,7 +152,7 @@ zig build test
 
 ## Status and limitations
 
-- Standard-library coverage is `std/core`, `std/syscall`, `std/mem` (allocators), and `std/list` (typed growable list); the rest of `std/*` is roadmap work.
+- Standard-library coverage is `std/core`, `std/syscall`, `std/mem`, `std/list`, `std/buffer`, `std/map`, `std/string`, `std/fmt`, and `std/io`; remaining `std/*` is roadmap work.
 - The bytecode VM is deprecated.
 
 See [`TODO.MD`](./TODO.MD) for the detailed capability list and roadmap.

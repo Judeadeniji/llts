@@ -82,7 +82,7 @@ pub @func main() {
 }
 ```
 
-Native allocation is not a core-language operation: allocation lives in the standard library. This branch ships `std/core`, `std/syscall`, `std/mem`, `std/list`, `std/buffer`, `std/string`, `std/fmt`, and `std/io`. `std/mem` provides a unified `Allocator` interface (`alloc` / `free` / `resize` / `create` / `alloc_slice`) over `mmap` pages, arenas, and a freelist heap. The legacy `@new` intrinsic is rejected by every backend. `defer` and `errdefer` run cleanup on scope exit and on the error path respectively.
+Native allocation is not a core-language operation: allocation lives in the standard library. This branch ships `std/core`, `std/syscall`, `std/mem`, `std/list`, `std/buffer`, `std/map`, `std/string`, `std/fmt`, and `std/io`. `std/mem` provides a unified `Allocator` interface (`alloc` / `free` / `resize` / `create` / `alloc_slice`) over `mmap` pages, arenas, and a freelist heap. Containers (`List`, `Buffer`, `Map`) sit on that interface. The legacy `@new` intrinsic is rejected by every backend. `defer` and `errdefer` run cleanup on scope exit and on the error path respectively.
 
 ## Errors
 

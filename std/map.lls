@@ -1,0 +1,113 @@
+# std/map — growable key/value map over an `Allocator`.
+#
+#   $m = map.Map(i64, string).init(a);
+#   _ = m.put(1, "one");
+#   @if (m.get(1)) |v| { print(v); }
+#   m.deinit();
+#
+# Linear scan with `==` on keys (integers, bools, enums, strings, pointers) —
+# O(n), fine for small/medium maps; not hashed yet. Struct keys without `==`
+# are unsupported. Storage is a pair of `List`s so string keys work despite the
+# current `alloc_slice` limitation on structs that contain `string`. OOM leaves
+# the map unchanged and returns `false` from mutating helpers.
+
+@const $alloc = @import("std/mem/alloc");
+@const $list = @import("std/list");
+
+# Associative map from `K` to `V`. Prefer `Map(K, V).init(a)` over constructing
+# the fields by hand so both lists share the same allocator.
+pub @struct Map(K: type, V: type) {
+    # Parallel key storage. Length always matches `vals.len` after a successful
+    # `put` / `delete` / `clear`. Treat as private unless extending the type.
+    keys: list.List(K);
+    # Parallel value storage, indexed identically to `keys`.
+    vals: list.List(V);
+
+    # Associated: `Map(i64, string).init(a)` — `K` and `V` come from the type.
+    @func init(a: alloc.Allocator): Map(K, V) {
+        return Map(K, V){
+            keys: list.List(K).init(a),
+            vals: list.List(V).init(a),
+        };
+    }
+
+    # Release both key and value lists. The map is empty afterward.
+    @func deinit(self: *Map(K, V)) {
+        self.keys.deinit();
+        self.vals.deinit();
+    }
+
+    # Drop every entry without freeing capacity.
+    @func clear(self: *Map(K, V)) {
+        self.keys.clear();
+        self.vals.clear();
+    }
+
+    # Number of live key/value pairs.
+    @func len(self: *Map(K, V)): usize {
+        return self.keys.len;
+    }
+
+    # Allocated key-slot capacity (same as the value list's capacity).
+    @func cap(self: *Map(K, V)): usize {
+        return self.keys.cap();
+    }
+
+    # Whether `key` is present (`==` comparison).
+    @func has(self: *Map(K, V), key: K): bool {
+        return self.index_of(key) != null;
+    }
+
+    # Value for `key`, or `null` when missing.
+    @func get(self: *Map(K, V), key: K): ?V {
+        @if (self.index_of(key)) |i| {
+            return self.vals.get(i);
+        }
+        return null;
+    }
+
+    # Insert or replace. Returns `false` only on allocation failure.
+    # Replacing an existing key never grows. If the value append fails after the
+    # key was appended, the key is popped so the lists stay the same length.
+    @func put(self: *Map(K, V), key: K, value: V): bool {
+        @if (self.index_of(key)) |i| {
+            return self.vals.set(i, value);
+        }
+        @if (!self.keys.append(key)) {
+            return false;
+        }
+        @if (!self.vals.append(value)) {
+            _ = self.keys.pop();
+            return false;
+        }
+        return true;
+    }
+
+    # Remove `key` and return its value, or `null` when missing.
+    # Remaining entries are unordered afterward (swap-remove).
+    @func delete(self: *Map(K, V), key: K): ?V {
+        @if (self.index_of(key)) |i| {
+            _ = self.keys.swap_rm(i);
+            return self.vals.swap_rm(i);
+        }
+        return null;
+    }
+
+    # Index of `key` in the key list, or `null` when absent.
+    # Useful when updating related parallel data; prefer `get` / `has` otherwise.
+    @func index_of(self: *Map(K, V), key: K): ?usize {
+        $i: usize = 0;
+        @for (true) {
+            @if (i >= self.keys.len) {
+                break;
+            }
+            @if (self.keys.get(i)) |k| {
+                @if (k == key) {
+                    return i;
+                }
+            }
+            i = i + 1;
+        }
+        return null;
+    }
+}

@@ -6,16 +6,25 @@
 #   xs.deinit();
 #
 # `len` is a field. `cap` is the capacity. Growth uses `alloc.realloc` /
-# `alloc.alloc_slice`. OOM (`AllocError`) leaves the list unchanged and returns `false`.
+# `alloc.alloc_slice`. OOM leaves the list unchanged and returns `false`.
+# Zero-sized `T` cannot be stored (`ensure` / `append` return `false`).
+# `slice` is `null` only before the first allocation; afterward an empty list
+# still yields a zero-length slice over the owned buffer.
 
 @const $alloc = @import("std/mem/alloc");
 @const $std = @import("std/core");
 
+# Capacity used on the first growth when the caller asks for fewer slots.
 @const $INITIAL_CAP: usize = 8;
 
+# Growable sequence of `T`. Prefer `List(T).init(a)` so the allocator is set.
 pub @struct List(T: type) {
+    # Owned buffer, or `null` before the first successful `ensure` / `append`.
+    # Length of this slice is capacity; live length is `len`.
     items: ?[]T = null;
+    # Number of live elements. Public so callers can read it without a method.
     pub len: usize = 0;
+    # Allocator that owns `items`. Must outlive the list.
     allocator: alloc.Allocator;
 
     # Associated: `List(i64).init(a)` — `T` comes from the type, not the call.
@@ -23,6 +32,7 @@ pub @struct List(T: type) {
         return List(T){ allocator: a };
     }
 
+    # Free the backing buffer. The list is empty afterward.
     @func deinit(self: *List(T)) {
         @if (self.items) |buf| {
             _ = alloc.free_slice(self.allocator, T, buf);
@@ -31,10 +41,12 @@ pub @struct List(T: type) {
         self.len = 0;
     }
 
+    # Drop every element without freeing capacity.
     @func clear(self: *List(T)) {
         self.len = 0;
     }
 
+    # Allocated element capacity (`0` before the first growth).
     @func cap(self: *List(T)): usize {
         @if (self.items) |buf| {
             return std.len(buf);
@@ -42,7 +54,7 @@ pub @struct List(T: type) {
         return 0;
     }
 
-    # Live prefix. `null` when no buffer is owned yet (so `len` is 0).
+    # Live prefix as a slice. `null` when no buffer is owned yet (`len` is 0).
     @func slice(self: *List(T)): ?[]T {
         @if (self.items) |buf| {
             @if (self.len == 0) {
@@ -53,6 +65,7 @@ pub @struct List(T: type) {
         return null;
     }
 
+    # Grow so capacity is at least `n`. Returns `false` on OOM or overflow.
     @func ensure(self: *List(T), n: usize): bool {
         $elem: usize = @as(usize, @sizeOf(T));
         @if (elem == 0) {
@@ -95,6 +108,7 @@ pub @struct List(T: type) {
         return false;
     }
 
+    # Append one element. Returns `false` on OOM or length overflow.
     @func append(self: *List(T), value: T): bool {
         $need = self.len + 1;
         @if (need < self.len) {
@@ -111,6 +125,7 @@ pub @struct List(T: type) {
         return false;
     }
 
+    # Append every element of `values`. Empty slices succeed without growing.
     @func append_slice(self: *List(T), values: []T): bool {
         $n: usize = std.len(values);
         @if (n == 0) {
@@ -138,6 +153,7 @@ pub @struct List(T: type) {
         return false;
     }
 
+    # Remove and return the last element, or `null` when empty.
     @func pop(self: *List(T)): ?T {
         @if (self.len == 0) {
             return null;
@@ -149,6 +165,7 @@ pub @struct List(T: type) {
         return null;
     }
 
+    # Element at index `i`, or `null` when out of range.
     @func get(self: *List(T), i: usize): ?T {
         @if (i >= self.len) {
             return null;
@@ -159,6 +176,7 @@ pub @struct List(T: type) {
         return null;
     }
 
+    # Replace the element at `i`. Returns `false` when out of range.
     @func set(self: *List(T), i: usize, value: T): bool {
         @if (i >= self.len) {
             return false;
@@ -170,6 +188,7 @@ pub @struct List(T: type) {
         return false;
     }
 
+    # Insert `value` at index `i`, shifting the tail up. `i == len` appends.
     @func insert(self: *List(T), i: usize, value: T): bool {
         @if (i > self.len) {
             return false;
@@ -197,6 +216,7 @@ pub @struct List(T: type) {
         return false;
     }
 
+    # Remove index `i` and return it, shifting the tail down. Order preserved.
     @func remove(self: *List(T), i: usize): ?T {
         @if (i >= self.len) {
             return null;
@@ -234,6 +254,7 @@ pub @struct List(T: type) {
         return null;
     }
 
+    # Shrink or grow to length `n`. New slots are filled with `fill`.
     @func resize(self: *List(T), n: usize, fill: T): bool {
         @if (n <= self.len) {
             self.len = n;

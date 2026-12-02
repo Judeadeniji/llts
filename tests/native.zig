@@ -1900,6 +1900,68 @@ test "native execution: std/list typed growable list" {
     );
 }
 
+test "native execution: std/map typed key/value map" {
+    const allocator = std.testing.allocator;
+    const src =
+        \\@const $mem = @import("std/mem");
+        \\@const $map = @import("std/map");
+        \\
+        \\pub @func main() {
+        \\    $page_alloc = mem.pages.init();
+        \\    $arn = mem.arena.init_pages(&page_alloc, 0);
+        \\    $a = arn.allocator();
+        \\
+        \\    $m = map.Map(i64, i64).init(a);
+        \\    print("empty", m.len(), m.cap(), m.has(1));
+        \\    print(m.put(1, 10));
+        \\    print(m.put(2, 20));
+        \\    print(m.put(1, 11));
+        \\    print("len", m.len(), m.has(1), m.has(3));
+        \\    @if (m.get(1)) |v| {
+        \\        @if (m.get(2)) |w| {
+        \\            print(v, w);
+        \\        }
+        \\    }
+        \\    @if (m.delete(2)) |r| {
+        \\        print("del", r, m.len(), m.has(2));
+        \\    }
+        \\    print(m.put(3, 30));
+        \\    print(m.put(4, 40));
+        \\    print(m.put(5, 50));
+        \\    print(m.put(6, 60));
+        \\    print(m.put(7, 70));
+        \\    print(m.put(8, 80));
+        \\    print(m.put(9, 90));
+        \\    print("grown", m.len(), m.cap() >= 8);
+        \\    @if (m.get(9)) |v| {
+        \\        print("nine", v);
+        \\    }
+        \\
+        \\    $s = map.Map(string, i64).init(a);
+        \\    print(s.put("a", 1));
+        \\    print(s.put("b", 2));
+        \\    print(s.put("a", 3));
+        \\    @if (s.get("a")) |v| {
+        \\        print("sa", v, s.len());
+        \\    }
+        \\    @if (s.delete("b")) |v| {
+        \\        print("sb", v, s.has("b"));
+        \\    }
+        \\
+        \\    m.clear();
+        \\    print("clear", m.len(), m.has(1));
+        \\    m.deinit();
+        \\    s.deinit();
+        \\    arn.deinit();
+        \\}
+    ;
+    try expectNativeStdout(
+        allocator,
+        src,
+        "empty 0 0 0\n1\n1\n1\nlen 2 1 0\n11 20\ndel 20 1 0\n1\n1\n1\n1\n1\n1\n1\ngrown 8 1\nnine 90\n1\n1\n1\nsa 3 2\nsb 2 0\nclear 0 0\n",
+    );
+}
+
 test "native execution: optional .? unwrap after call and index" {
     const allocator = std.testing.allocator;
     const src =
