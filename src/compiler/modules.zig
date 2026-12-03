@@ -390,8 +390,14 @@ fn loadModule(
         try state.owned.append(state.allocator, mod_val);
         const owned_key = try std.fmt.allocPrint(state.allocator, "${s}", .{name});
         try state.owned.append(state.allocator, owned_key);
-        try state.global_types.put(owned_key, mod_val);
-        try state.global_type_irs.put(owned_key, .{ .struct_ = mod_val });
+        // Root-document imports always own the bare `$alias`. Nested imports
+        // still register a bare key when free (modules resolve `core.Fd` etc.
+        // through it) but must not clobber a binding the root already set —
+        // e.g. `$io = @import("std/io")` vs `std/syscall`'s `pub $io = …`.
+        if (current_module == null or !state.global_type_irs.contains(owned_key)) {
+            try state.global_types.put(owned_key, mod_val);
+            try state.global_type_irs.put(owned_key, .{ .struct_ = mod_val });
+        }
 
         if (current_module) |parent| {
             const owned_pkey = try std.fmt.allocPrint(state.allocator, "${s}::{s}", .{ parent, name });

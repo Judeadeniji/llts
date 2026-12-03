@@ -225,8 +225,17 @@ fn collectRefs(
         .defer_stmt => |d| try collectRefs(state, func_name, d.body, result, work),
         .if_expr => |i| {
             try collectRefs(state, func_name, i.condition, result, work);
-            try collectRefs(state, func_name, i.body, result, work);
-            if (i.else_body) |e| try collectRefs(state, func_name, e, result, work);
+            // Comptime-specialized `@if`: only the live arm is reachable.
+            if (state.comptime_if_folds.get(node)) |go| {
+                if (go) {
+                    try collectRefs(state, func_name, i.body, result, work);
+                } else if (i.else_body) |e| {
+                    try collectRefs(state, func_name, e, result, work);
+                }
+            } else {
+                try collectRefs(state, func_name, i.body, result, work);
+                if (i.else_body) |e| try collectRefs(state, func_name, e, result, work);
+            }
         },
         .switch_expr => |sw| {
             try collectRefs(state, func_name, sw.condition, result, work);

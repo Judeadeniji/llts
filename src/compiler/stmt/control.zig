@@ -83,14 +83,28 @@ pub fn compileIf(state: *CompilerState, node: *ast.Node, if_expr: *const ast.If)
 }
 
 /// Value-producing `@if`: every arm must `break <value>`; result left on the stack.
-pub fn compileIfValue(state: *CompilerState, if_expr: *const ast.If) !void {
+pub fn compileIfValue(state: *CompilerState, node: *ast.Node, if_expr: *const ast.If) !void {
     if (if_expr.else_body == null) return fail(state, "A value-producing @if requires @else");
     try beginExprFrame(state, if_expr.label);
-    try compileIfValueBody(state, if_expr);
+    try compileIfValueBody(state, node, if_expr);
     try finishExprFrame(state);
 }
 
-fn compileIfValueBody(state: *CompilerState, if_expr: *const ast.If) !void {
+fn compileIfValueBody(state: *CompilerState, node: *ast.Node, if_expr: *const ast.If) !void {
+    // Comptime-specialized `@if`: emit only the live arm (no condition on stack).
+    if (state.comptime_if_folds.get(node)) |go| {
+        if (go) {
+            try compileValueArmCapture(state, if_expr.body, "then", if_expr.pipe_value, false);
+        } else if (if_expr.else_body) |else_body| {
+            if (else_body.* == .if_expr) {
+                try compileIfValueBody(state, else_body, &else_body.if_expr);
+            } else {
+                try compileValueArmCapture(state, else_body, "else", null, false);
+            }
+        }
+        return;
+    }
+
     try expr.compileExpression(state, if_expr.condition);
     const then_jump = try emit.emitJump(state, .OP_JUMP_IF_FALSE);
 
@@ -103,7 +117,7 @@ fn compileIfValueBody(state: *CompilerState, if_expr: *const ast.If) !void {
 
     const else_body = if_expr.else_body orelse return fail(state, "A value-producing @if requires @else");
     if (else_body.* == .if_expr) {
-        try compileIfValueBody(state, &else_body.if_expr);
+        try compileIfValueBody(state, else_body, &else_body.if_expr);
     } else {
         try compileValueArmCapture(state, else_body, "else", null, false);
     }

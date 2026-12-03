@@ -252,7 +252,7 @@ pub const Env = struct {
     /// True when `name` is bound in a *local* scope (function body / block),
     /// not a module-level global. Locals shadow same-named module consts —
     /// including consts of other modules merged into this compilation unit.
-    fn isLocalBinding(self: *const Env, name: []const u8) bool {
+    pub fn isLocalBinding(self: *const Env, name: []const u8) bool {
         var i = self.locals.items.len;
         while (i > 0) {
             i -= 1;
@@ -2521,7 +2521,16 @@ fn inferExprInner(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAlloc, 
 
 fn inferPrimaryExpr(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAlloc, p: ast.Primary) TypecheckError!ir.Type {
     if (p.kind == .identifier or p.kind == .register) {
-        if (env.lookup(p.name)) |t| return t;
+        // Locals shadow module aliases. For globals, prefer the alias scoped to
+        // the file being checked (`$mod::io`) over a bare `$io` from another
+        // module's nested import.
+        if (env.isLocalBinding(p.name)) {
+            if (env.lookup(p.name)) |t| return t;
+        } else if (path.aliasModuleType(state, p.name)) |mod| {
+            return .{ .struct_ = mod };
+        } else if (env.lookup(p.name)) |t| {
+            return t;
+        }
         if (state.externs.get(p.name)) |ext| {
             return switch (ext.kind) {
                 .data => try externCTypeToIr(ta, ext.data_type.?),
@@ -5076,8 +5085,33 @@ fn checkInitAgainstStruct(
         }
     }
     if (failed) return false;
-    if (state.strict) {
-        if (from_ast.lookupStruct(state, struct_name)) |def| {
+    if (from_ast.lookupStruct(state, struct_name)) |def| {
+        // Cross-module construction may not populate private fields — neither by
+        // naming them nor by relying on defaults / omission. Use a pub factory.
+        if (foreignStructModule(state, struct_name, init.loc)) |mod_prefix| {
+            var mit = def.field_metadata.iterator();
+            while (mit.next()) |entry| {
+                if (entry.value_ptr.is_public) continue;
+                const fname = entry.key_ptr.*;
+                var provided = false;
+                for (init.fields) |f| {
+                    if (std.mem.eql(u8, f.name, fname)) {
+                        provided = true;
+                        break;
+                    }
+                }
+                if (provided) continue; // already diagnosed as private key above
+                compiler_errors.compileFailFmt(
+                    state,
+                    "Cannot initialize '{s}' across modules: field '{s}' is private to module '{s}'; construct it in the defining module (e.g. a pub factory)",
+                    .{ ir.cleanTypeName(struct_name), fname, mod_prefix },
+                ) catch {};
+                noteStructDecl(state, struct_name, "struct '{s}' is declared here", .{ir.cleanTypeName(struct_name)});
+                failed = true;
+            }
+            if (failed) return false;
+        }
+        if (state.strict) {
             var it = def.types.iterator();
             while (it.next()) |entry| {
                 const required_name = entry.key_ptr.*;
@@ -5895,6 +5929,12 @@ fn nodeAlwaysNeverReturns(state: *state_mod.CompilerState, node: *ast.Node) bool
             break :blk nodeAlwaysNeverReturns(state, b.statements[b.statements.len - 1]);
         },
         .if_expr => |ife| blk: {
+            // Comptime-specialized `@if`: only the live arm matters.
+            if (state.comptime_if_folds.get(node)) |go| {
+                if (go) break :blk nodeAlwaysNeverReturns(state, ife.body);
+                if (ife.else_body) |eb| break :blk nodeAlwaysNeverReturns(state, eb);
+                break :blk false;
+            }
             if (ife.else_body) |eb| {
                 break :blk nodeAlwaysNeverReturns(state, ife.body) and nodeAlwaysNeverReturns(state, eb);
             }
@@ -6219,6 +6259,16 @@ fn checkStructFieldTypes(state: *state_mod.CompilerState, env: *Env, ta: ir.Type
     def.alignment = laid.alignment;
 }
 
+/// When `sname` is a qualified foreign struct relative to `loc`, returns the
+/// defining module path; otherwise null (same module or unqualified).
+pub fn foreignStructModule(state: *state_mod.CompilerState, sname: []const u8, loc: ast.Location) ?[]const u8 {
+    const sep = std.mem.indexOf(u8, sname, "::") orelse return null;
+    const mod_prefix = sname[0..sep];
+    const current_file = if (loc.path.len > 0) loc.path else state.chunk.file;
+    if (std.mem.eql(u8, mod_prefix, current_file)) return null;
+    return mod_prefix;
+}
+
 fn checkStructFieldVisibility(
     state: *state_mod.CompilerState,
     sname: []const u8,
@@ -6226,18 +6276,14 @@ fn checkStructFieldVisibility(
     field_name: []const u8,
     loc: ast.Location,
 ) TypecheckError!void {
-    if (std.mem.indexOf(u8, sname, "::")) |sep| {
-        const mod_prefix = sname[0..sep];
-        const current_file = if (loc.path.len > 0) loc.path else state.chunk.file;
-        if (!std.mem.eql(u8, mod_prefix, current_file)) {
-            if (def.field_metadata.get(field_name)) |meta| {
-                if (!meta.is_public) {
-                    return compiler_errors.compileFailFmt(
-                        state,
-                        "Field '{s}' is private to module '{s}'",
-                        .{ field_name, mod_prefix },
-                    );
-                }
+    if (foreignStructModule(state, sname, loc)) |mod_prefix| {
+        if (def.field_metadata.get(field_name)) |meta| {
+            if (!meta.is_public) {
+                return compiler_errors.compileFailFmt(
+                    state,
+                    "Field '{s}' is private to module '{s}'",
+                    .{ field_name, mod_prefix },
+                );
             }
         }
     }

@@ -34,7 +34,7 @@ pub fn compileExpression(state: *CompilerState, node: *ast.Node) anyerror!void {
         .try_expr => |*t| try aggregate.compileTry(state, t),
         .unwrap_expr => |*u| try compileUnwrap(state, u),
         .error_expr => |*e| try aggregate.compileError(state, e),
-        .if_expr => |*i| try control.compileIfValue(state, i),
+        .if_expr => |*i| try control.compileIfValue(state, node, i),
         .switch_expr => |*s| try control.compileSwitchValue(state, s),
         .block => |*b| try control.compileBlockValue(state, b),
         .comptime_expr => |*ce| try compileComptime(state, ce),

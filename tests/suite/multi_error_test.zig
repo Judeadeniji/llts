@@ -367,7 +367,7 @@ test "diagnostics: a note from an imported module names that file" {
     {
         const f = try std.fs.createFileAbsolute(mod_path, .{});
         defer f.close();
-        try f.writeAll("pub @struct Thing { n: int; }\n");
+        try f.writeAll("pub @struct Thing { pub n: int; }\n");
     }
     defer std.fs.deleteFileAbsolute(mod_path) catch {};
 

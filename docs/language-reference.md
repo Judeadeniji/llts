@@ -61,7 +61,7 @@ pub @func main() {
 
 `@type` creates a distinct nominal type; `@alias` is transparent. Structs, enums, and typed error sets compose with unions and `@switch` narrowing.
 
-Struct fields may be `pub`, `readonly`, or both. Fields and methods are module-private by default; `pub` gates cross-module field **dot** access, initializer keys, and method calls. `readonly` fields are set at construction only — methods cannot reassign them either. Methods use `@func` inside the struct (`pub @func` / `pub static @func`); `static` marks type-level methods. Details: [User-Defined Types](./types/user-defined.md#field-modifiers--defaults).
+Struct fields may be `pub`, `readonly`, or both. Fields and methods are module-private by default; `pub` gates cross-module field **dot** access, initializer keys, method calls, and construction that would populate private state (omitted defaults or `@zeroed` — use a `pub` factory). `readonly` fields are set at construction only — methods cannot reassign them either. Methods use `@func` inside the struct (`pub @func` / `pub static @func`); `static` marks type-level methods. Details: [User-Defined Types](./types/user-defined.md#field-modifiers--defaults).
 
 ## Memory
 

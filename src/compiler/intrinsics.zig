@@ -207,7 +207,7 @@ pub fn typecheck(state: *CompilerState, env: *typecheck_root.Env, ta: ir.TypeAll
                 return compile_errors.compileFailFmt(state, "@zeroed expects a type argument", .{});
             }
             const t = try denotedType(state, env, ta, arg);
-            try checkZeroable(state, t);
+            try checkZeroable(state, t, call_node.loc());
             try ensureZeroLayout(state, t);
             try state.zeroed_results.put(call_node, t);
             return t;
@@ -950,7 +950,11 @@ fn isBareTypeNode(state: *CompilerState, env: *typecheck_root.Env, node: *ast.No
         .member => |m| {
             // A member chain rooted at a value (`rec.field.sub`) is an
             // expression, never a type; only module/type paths qualify.
+            // Locals shadow a same-named module alias (`$list = c.DirentList{…}`
+            // must not become `std/list.entries`), but `@const $c = @import(…)`
+            // is both a const and a module — keep treating it as a type root.
             if (memberChainRoot(m.object)) |root| {
+                if (env.isLocalBinding(root)) return false;
                 const is_module = path.aliasModuleType(state, root) != null;
                 if (!is_module) {
                     if (env.lookup(root) != null) return false;
@@ -1320,6 +1324,8 @@ const ZeroCheck = struct {
     state: *CompilerState,
     /// Spelling of the type the user asked to zero, for the diagnostic header.
     root: []const u8,
+    /// Call site — used to seal foreign private fields.
+    call_loc: ast.Location,
     /// Aggregates already being expanded, so recursive types terminate.
     visited: std.StringHashMap(void),
     /// Arena for IR parsed from legacy display-only field types.
@@ -1338,12 +1344,13 @@ fn ensureZeroLayout(state: *CompilerState, t: ir.Type) !void {
     }
 }
 
-fn checkZeroable(state: *CompilerState, t: ir.Type) !void {
+fn checkZeroable(state: *CompilerState, t: ir.Type, call_loc: ast.Location) !void {
     var arena = std.heap.ArenaAllocator.init(state.allocator);
     defer arena.deinit();
     var ctx = ZeroCheck{
         .state = state,
         .root = try typecheck_root.ownDisplay(state, t),
+        .call_loc = call_loc,
         .visited = std.StringHashMap(void).init(state.allocator),
         .ta = .{ .allocator = arena.allocator() },
     };
@@ -1461,6 +1468,20 @@ fn zeroCheck(ctx: *ZeroCheck, t: ir.Type, part: []const u8) anyerror!void {
             if (ctx.state.enums.contains(name)) return checkZeroableEnum(ctx, t, name, null, part);
             const sd = ctx.state.structs.get(name) orelse
                 return zeroFail(ctx, t, part, "an opaque or foreign type with no known layout", null);
+            // Cross-module `@zeroed` must not populate private fields.
+            if (typecheck_root.foreignStructModule(ctx.state, name, ctx.call_loc)) |mod_prefix| {
+                var mit = sd.field_metadata.iterator();
+                while (mit.next()) |entry| {
+                    if (entry.value_ptr.is_public) continue;
+                    const fname = entry.key_ptr.*;
+                    const field_path = try zeroFieldPath(ctx, part, fname);
+                    return compile_errors.compileFailFmt(
+                        ctx.state,
+                        "@zeroed({s}) cannot zero private field '{s}' of module '{s}'; construct '{s}' in the defining module (e.g. a pub factory)",
+                        .{ ir.cleanTypeName(ctx.root), field_path, mod_prefix, ir.cleanTypeName(name) },
+                    );
+                }
+            }
             if (ctx.visited.contains(name)) return;
             try ctx.visited.put(name, {});
             defer _ = ctx.visited.remove(name);

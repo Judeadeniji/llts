@@ -860,9 +860,17 @@ pub @extern "c" @func mkostemp(template: *u8, flags: i32): i32;
 # These are opaque to callers; only the library functions touch them.
 pub @struct SpawnFileActions {
     bytes: [80]u8;
+
+    pub static @func zeroed(): SpawnFileActions {
+        return @zeroed(SpawnFileActions);
+    }
 }
 pub @struct SpawnAttr {
     bytes: [336]u8;
+
+    pub static @func zeroed(): SpawnAttr {
+        return @zeroed(SpawnAttr);
+    }
 }
 
 pub @extern "c" @func posix_spawn_file_actions_init(actions: *SpawnFileActions): i32;

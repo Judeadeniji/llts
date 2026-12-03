@@ -86,6 +86,8 @@ const Scope = struct {
 const Context = struct {
     allocator: std.mem.Allocator,
     doc_path: []const u8,
+    /// Optional folds from typecheck; when set, dead `@if` arms are skipped.
+    comptime_if_folds: ?*const std.AutoHashMap(*ast.Node, bool) = null,
     top_decls: std.ArrayList(TopDecl) = .empty,
     top_map: std.StringHashMap(usize),
     scopes: std.ArrayList(Scope) = .empty,
@@ -93,10 +95,11 @@ const Context = struct {
     shadow_list: std.ArrayList(ShadowDecl) = .empty,
     collect_unused: bool = false,
 
-    fn init(allocator: std.mem.Allocator, doc_path: []const u8) Context {
+    fn init(allocator: std.mem.Allocator, doc_path: []const u8, folds: ?*const std.AutoHashMap(*ast.Node, bool)) Context {
         return .{
             .allocator = allocator,
             .doc_path = doc_path,
+            .comptime_if_folds = folds,
             .top_decls = .empty,
             .top_map = std.StringHashMap(usize).init(allocator),
             .scopes = .empty,
@@ -378,6 +381,17 @@ fn walkNode(ctx: *Context, node: *ast.Node, worklist: ?*std.ArrayList(usize)) vo
         .if_expr => |i| {
             walkNode(ctx, i.condition, worklist);
             if (i.pipe_value) |pv| walkNode(ctx, pv, worklist);
+            // Comptime-specialized `@if`: only the live arm can use bindings.
+            if (ctx.comptime_if_folds) |folds| {
+                if (folds.get(node)) |go| {
+                    if (go) {
+                        walkNode(ctx, i.body, worklist);
+                    } else if (i.else_body) |eb| {
+                        walkNode(ctx, eb, worklist);
+                    }
+                    return;
+                }
+            }
             walkNode(ctx, i.body, worklist);
             if (i.else_body) |eb| walkNode(ctx, eb, worklist);
         },
@@ -464,7 +478,15 @@ pub const DetectResult = struct {
 };
 
 pub fn detect(allocator: std.mem.Allocator, doc: *const ast.Document) !DetectResult {
-    var ctx = Context.init(allocator, doc.path);
+    return detectWithFolds(allocator, doc, null);
+}
+
+pub fn detectWithFolds(
+    allocator: std.mem.Allocator,
+    doc: *const ast.Document,
+    folds: ?*const std.AutoHashMap(*ast.Node, bool),
+) !DetectResult {
+    var ctx = Context.init(allocator, doc.path, folds);
     defer ctx.deinit();
 
     // 1. Collect all top-level declarations that belong to this document
@@ -599,7 +621,7 @@ pub fn detect(allocator: std.mem.Allocator, doc: *const ast.Document) !DetectRes
 }
 
 pub fn detectAndWarn(state: *state_mod.CompilerState, doc: *const ast.Document) void {
-    const result = detect(state.allocator, doc) catch return;
+    const result = detectWithFolds(state.allocator, doc, &state.comptime_if_folds) catch return;
     defer state.allocator.free(result.unused);
     defer state.allocator.free(result.shadows);
 

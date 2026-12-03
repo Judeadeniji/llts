@@ -49,9 +49,10 @@ For an imported type `m.Account`:
 | Read `a.id` / `a.secret` | allowed | error: `Field 'secret' is private to module '…'` |
 | Assign `a.id = …` / `a.secret = …` | allowed (unless also `readonly`) | error (same private diagnostic) |
 | Set in a literal `m.Account { secret: 9 }` | allowed | error (same private diagnostic) |
+| Omit in a literal (even with a default) / `@zeroed(m.Account)` | allowed | error: construct via a `pub` factory in the defining module |
 | Call a method that reads a private field | allowed | allowed — methods run in the defining module |
 
-Privacy gates both **dot access** and **cross-module initializer keys**. Encapsulation: omit field `pub`, expose `pub` methods / factories, and construct private state only inside the defining module.
+Privacy gates **dot access**, **cross-module initializer keys**, and **cross-module construction** that would populate private state (omitted defaults or `@zeroed`). Encapsulation: omit field `pub`, expose `pub` methods / factories, and construct private state only inside the defining module.
 
 #### `readonly`
 

@@ -1,0 +1,6 @@
+# expect: @zeroed(Acc) cannot zero private field 'secret'
+@const $m = @import("tests/fixtures/field_priv");
+pub @func main() {
+    $a: m.Acc = @zeroed(m.Acc);
+    print(a.id);
+}

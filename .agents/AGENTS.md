@@ -28,8 +28,8 @@ This is where language design gets tricky. Some features look like standard libr
 ## 4. Coding Guidelines
 
 * **Zig Imports:** NEVER inline Zig imports (e.g., do not write `@import("some/module.zig").func()`). Always declare imports as top-level constants at the beginning of the file (e.g., `const module = @import("some/module.zig");`) and use the constant.
-* **Temporary Directory:** Use `./.tmpdir` over tmpfs in this project (including overriding it for Zig when running commands, e.g. via `TMPDIR=./.tmpdir` or Zig's equivalent cache/temp settings). Do not rely on system `/tmp` or tmpfs-backed temp locations.
-* **Log Expensive Commands:** Always redirect the full output of long-running commands (builds, test suites, full-suite runs) to a log file under `./.tmpdir` (e.g. `zig build test > ./.tmpdir/test.log 2>&1`) and inspect the log afterwards. Do not pipe expensive commands through `tail`/`head`/`grep` in a way that loses the full output, and never rerun an expensive command just to see a different slice of its output.
+* **Temporary Directory:** On the GitHub Codespace, use system `/tmp` for Zig (`TMPDIR=/tmp`). The Codespace `/tmp` is a large real disk (`/dev/sdb1`), while `./.tmpdir` on the workspace loop device fills quickly and slows builds. Keep agent-side log captures under the local checkout's `./.tmpdir/` (that path is only for logs synced back to the machine running `gh cs ssh`, not for Zig temps on the Codespace).
+* **Log Expensive Commands:** Always redirect the full output of long-running commands (builds, test suites, full-suite runs) to a log file under the local `./.tmpdir` (e.g. `gh cs ssh … > ./.tmpdir/test.log 2>&1`) and inspect the log afterwards. Do not pipe expensive commands through `tail`/`head`/`grep` in a way that loses the full output, and never rerun an expensive command just to see a different slice of its output.
 
 ## 5. Compiler Authority (Non-Negotiable)
 
@@ -51,7 +51,7 @@ The compiler front end (scanner → parser → typecheck → analysis) is the si
 * **Codespace Name:** Default is `llts-dev-p5w5jgg4g94f9wvq` (repo `Judeadeniji/llts`, workspace `/workspaces/llts`). If it is missing or deleted, check `gh cs list` or recreate one using `.devcontainer/devcontainer.json`.
 * **Sync Before Running:** Before running tests on the Codespace, sync local modified/untracked files to `/workspaces/llts`:
   `git ls-files -m -o --exclude-standard | tar -czf - -T - | gh cs ssh -c llts-dev-p5w5jgg4g94f9wvq -- 'cd /workspaces/llts && tar -xzf -'`
-* **Run & Log:** Execute the build/test command via `gh cs ssh` (outside sandbox so `gh` can access keyring and network) and redirect full output to `./.tmpdir/*.log`:
-  `gh cs ssh -c llts-dev-p5w5jgg4g94f9wvq -- 'cd /workspaces/llts && zig build test' > ./.tmpdir/test.log 2>&1`
+* **Run & Log:** Execute the build/test command via `gh cs ssh` (outside sandbox so `gh` can access keyring and network) with `TMPDIR=/tmp` on the Codespace, and redirect full output to the local `./.tmpdir/*.log`:
+  `gh cs ssh -c llts-dev-p5w5jgg4g94f9wvq -- 'cd /workspaces/llts && TMPDIR=/tmp zig build test' > ./.tmpdir/test.log 2>&1`
 
 

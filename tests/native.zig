@@ -1600,6 +1600,25 @@ test "native execution: value-function @if specializes on type equality" {
     try expectNativeStdout(allocator, src, "int\nhi\n");
 }
 
+test "native execution: value-producing @if specializes on type equality" {
+    const allocator = std.testing.allocator;
+    const src =
+        \\@func pick(T: type, _x: T): i64 {
+        \\    return @if (T == i64) {
+        \\        break 1;
+        \\    } @else {
+        \\        # Dead for i64: would fail if both arms typechecked.
+        \\        $s: string = _x;
+        \\        break 2;
+        \\    };
+        \\}
+        \\pub @func main() {
+        \\    print(pick(i64, 7));
+        \\}
+    ;
+    try expectNativeStdout(allocator, src, "1\n");
+}
+
 test "native execution: static methods, optional self, instance calls static" {
     const allocator = std.testing.allocator;
     const src =
@@ -1643,13 +1662,57 @@ test "native compile-fail: private field sealed in cross-module literal" {
         \\}
     , "Field 'secret' is private to module");
 
+    try expectCompileFail(allocator,
+        \\@const $m = @import("tests/fixtures/field_priv");
+        \\pub @func main() {
+        \\    $a = m.Acc { id: 1 };
+        \\    print(a.id);
+        \\}
+    , "Cannot initialize 'Acc' across modules: field 'secret' is private");
+
+    try expectCompileFail(allocator,
+        \\@const $m = @import("tests/fixtures/field_priv");
+        \\pub @func main() {
+        \\    $a: m.Acc = @zeroed(m.Acc);
+        \\    print(a.id);
+        \\}
+    , "@zeroed(Acc) cannot zero private field 'secret'");
+
     try expectNativeStdout(allocator,
         \\@const $m = @import("tests/fixtures/field_priv");
         \\pub @func main() {
-        \\    $a = m.Acc { id: 7 };
+        \\    $a = m.Acc.init(7);
         \\    print(a.id);
         \\}
     , "7\n");
+}
+
+test "native execution: root import alias beats nested same-name import" {
+    const allocator = std.testing.allocator;
+    // Root `$io` must keep `std/io` even when `std/syscall` also binds `$io`.
+    try expectNativeStdout(allocator,
+        \\@const $io = @import("std/io");
+        \\@const $sys = @import("std/syscall");
+        \\pub @func main() {
+        \\    print(@typeOf(io));
+        \\    io.println("hi")?;
+        \\}
+    , "module:std/io.lls\nhi\n");
+}
+
+test "native execution: local binding shadows nested module alias member path" {
+    const allocator = std.testing.allocator;
+    // `std/buffer` registers bare `$list`; a local `$list` must still own `.entries`.
+    try expectNativeStdout(allocator,
+        \\@const $buffer = @import("std/buffer");
+        \\@const $sys = @import("std/syscall");
+        \\pub @func main() {
+        \\    $list = sys.c.DirentList { entries: null };
+        \\    @if (list.entries == null) {
+        \\        print("null");
+        \\    }
+        \\}
+    , "null\n");
 }
 
 test "native compile-fail: method visibility and static call shape" {

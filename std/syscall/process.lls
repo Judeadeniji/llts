@@ -540,7 +540,7 @@ pub @const $POSIX_SPAWN_SETSCHEDULER: i16 = 0x20;
 
 # Create an empty descriptor-action list for `posix_spawn_with`.
 pub @func spawn_file_actions_init(): SpawnFileActions | core.SyscallError {
-    $actions = @zeroed(SpawnFileActions);
+    $actions = c.SpawnFileActions.zeroed();
     $rc = c.posix_spawn_file_actions_init(&actions);
     @if (rc != 0) {
         return core.error_from_errno(rc);
@@ -602,7 +602,7 @@ pub @func spawn_file_actions_addfchdir(actions: *SpawnFileActions, fd: core.Fd):
 
 # Create empty spawn attributes.
 pub @func spawn_attr_init(): SpawnAttr | core.SyscallError {
-    $attr = @zeroed(SpawnAttr);
+    $attr = c.SpawnAttr.zeroed();
     $rc = c.posix_spawnattr_init(&attr);
     @if (rc != 0) {
         return core.error_from_errno(rc);

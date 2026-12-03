@@ -3,6 +3,7 @@ const ast = @import("../../ast/root.zig");
 const state_mod = @import("../state.zig");
 const modules = @import("../modules.zig");
 const scope = @import("../scope.zig");
+const ir = @import("../typecheck/ir.zig");
 const CompilerState = state_mod.CompilerState;
 
 /// Path of the module whose code is currently being compiled.
@@ -136,6 +137,14 @@ pub fn tryResolveStaticPath(state: *CompilerState, node: *ast.Node) !?[]const u8
         .primary => |p| {
             if (p.kind != .identifier) return null;
             if (scope.resolveLocal(state, p.name) != -1) return null;
+            // Native emit never fills `state.locals`. A value that shadows a
+            // module alias still has a non-module IR on this node from typecheck
+            // (`$list = c.DirentList{…}` vs nested `@import("std/list")`).
+            if (state.type_ir_of_results.get(node)) |t| {
+                const peeled = ir.peelDefined(t);
+                const is_module = peeled == .struct_ and std.mem.startsWith(u8, peeled.struct_, "module:");
+                if (!is_module) return null;
+            }
             if (aliasModuleType(state, p.name)) |mod| {
                 if (std.mem.startsWith(u8, mod, "module:")) return mod["module:".len..];
             }
