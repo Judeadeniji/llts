@@ -43,10 +43,55 @@ pub @func page_size(): usize {
     return memory.getpagesize();
 }
 
-# How many pages are needed to hold `bytes`.
+# How many pages are needed to hold `bytes`. `0` when `bytes` is `0` or the
+# page size is unknown. The count itself always fits; `map` checks the byte
+# length separately.
+#
+# Checked `/` is a signed division, so a size at or above `2^63` is split on
+# that bit and the halves are divided separately.
 pub @func pages_for(bytes: usize): usize {
     $ps = page_size();
-    return (bytes + ps - 1) / ps;
+    @if (ps == 0 || bytes == 0) {
+        return 0;
+    }
+    $sign: usize = 1 << 63;
+    $bytes_hi = (bytes & sign) != 0;
+    @if ((ps & sign) != 0) {
+        @if (!bytes_hi || bytes <= ps) {
+            return 1;
+        }
+        return 2;
+    }
+    @if (!bytes_hi) {
+        $q = bytes / ps;
+        @if (bytes == q *% ps) {
+            return q;
+        }
+        return q +% 1;
+    }
+    $half: usize = 1 << 62;
+    @if (ps > half) {
+        $two = ps +% ps;
+        @if (bytes <= two) {
+            return 2;
+        }
+        return 3;
+    }
+    $low = bytes -% sign;
+    $base_q = half / ps;
+    $base_r = half % ps;
+    $sign_q = (base_q *% 2) +% ((base_r *% 2) / ps);
+    $sign_r = (base_r *% 2) % ps;
+    $q = sign_q +% (low / ps);
+    $r = sign_r +% (low % ps);
+    @if (r >= ps) {
+        q = q +% 1;
+        r = r -% ps;
+    }
+    @if (r != 0) {
+        q = q +% 1;
+    }
+    return q;
 }
 
 # Map `bytes` of zero-filled, read-write, anonymous memory, rounded up to a
@@ -55,9 +100,15 @@ pub @func map(bytes: usize): Mapping | core.SyscallError {
     @if (bytes == 0) {
         return core.SyscallError.InvalidArgument;
     }
-    $len = pages_for(bytes) * page_size();
-    $raw = memory.mmap(0, len, PROT, FLAGS, -1, 0)?;
-    return Mapping { bytes: @sliceOf(@ptrFromInt(*u8, @as(usize, raw)), len) };
+    $pages = pages_for(bytes);
+    @if (pages == 0) {
+        return core.SyscallError.InvalidArgument;
+    }
+    @if (alloc.prod(pages, page_size())) |len| {
+        $raw = memory.mmap(0, len, PROT, FLAGS, -1, 0)?;
+        return Mapping { bytes: @sliceOf(@ptrFromInt(*u8, @as(usize, raw)), len) };
+    }
+    return core.SyscallError.InvalidArgument;
 }
 
 # Map at least `bytes` starting on an `align`-byte boundary. `align` must be a
@@ -75,21 +126,56 @@ pub @func map_aligned(bytes: usize, align: usize): Mapping | core.SyscallError {
         return map(bytes);
     }
     # Guarantee an `align`-aligned window of `need` bytes inside the reservation.
-    $need = pages_for(bytes) * ps;
-    $reserve = need + align;
-    $raw = memory.mmap(0, reserve, PROT, FLAGS, -1, 0)?;
-    $base: usize = @as(usize, raw);
-    $aligned = alloc.align_up(base, align);
-    $head = aligned - base;
-    $tail_start = aligned + need;
-    $tail = (base + reserve) - tail_start;
-    @if (head > 0) {
-        memory.munmap(@as(memory.Address, base), head)?;
+    # A size that does not fit is rejected before mmap. A failed trim unmaps
+    # whatever is still reserved so the call does not leak the over-map.
+    $pages = pages_for(bytes);
+    @if (pages == 0) {
+        return core.SyscallError.InvalidArgument;
     }
-    @if (tail > 0) {
-        memory.munmap(@as(memory.Address, tail_start), tail)?;
+    @if (alloc.prod(pages, ps)) |need| {
+        @if (alloc.sum(need, align)) |reserve| {
+            $raw = memory.mmap(0, reserve, PROT, FLAGS, -1, 0)?;
+            $base: usize = @as(usize, raw);
+            $aligned = alloc.align_up(base, align);
+            @if (aligned < base) {
+                _ = memory.munmap(@as(memory.Address, base), reserve);
+                return core.SyscallError.InvalidArgument;
+            }
+            $head = aligned - base;
+            @if (alloc.sum(head, need)) |covered| {
+                @if (covered <= reserve) {
+                    $tail = reserve - covered;
+                    @if (head > 0) {
+                        # `?` propagates the munmap error after the leftover
+                        # reservation is released. Returning the narrowed error
+                        # value is not assignable to `Mapping | SyscallError`.
+                        $trim_head = memory.munmap(@as(memory.Address, base), head);
+                        @if (@isError(trim_head)) {
+                            _ = memory.munmap(@as(memory.Address, base), reserve);
+                        }
+                        trim_head?;
+                    }
+                    @if (tail > 0) {
+                        @if (alloc.sum(aligned, need)) |tail_start| {
+                            $trim_tail = memory.munmap(@as(memory.Address, tail_start), tail);
+                            @if (@isError(trim_tail)) {
+                                $rest = reserve - head;
+                                _ = memory.munmap(@as(memory.Address, aligned), rest);
+                            }
+                            trim_tail?;
+                        } @else {
+                            $rest = reserve - head;
+                            _ = memory.munmap(@as(memory.Address, aligned), rest);
+                            return core.SyscallError.InvalidArgument;
+                        }
+                    }
+                    return Mapping { bytes: @sliceOf(@ptrFromInt(*u8, aligned), need) };
+                }
+            }
+            _ = memory.munmap(@as(memory.Address, base), reserve);
+        }
     }
-    return Mapping { bytes: @sliceOf(@ptrFromInt(*u8, aligned), need) };
+    return core.SyscallError.InvalidArgument;
 }
 
 # `map_aligned` with the error collapsed to `null`.
@@ -215,30 +301,42 @@ pub @func allocator(): alloc.Allocator {
         return null;
     }
     $ps = page_size();
+    @if (ps == 0) {
+        return null;
+    }
     # Refuse to resize a slice that is not a whole number of pages — that is
     # not something `map` / `map_aligned` would have returned.
-    @if (len / ps * ps != len) {
+    @if (!alloc.is_aligned(len, ps)) {
         return null;
     }
-    $old_pages = len / ps;
+    $old_pages = pages_for(len);
     $new_pages = pages_for(new_size);
-    @if (new_pages == old_pages) {
-        return block;
+    @if (new_pages == 0 || new_pages == old_pages) {
+        @if (new_pages == old_pages) {
+            return block;
+        }
+        return null;
     }
     @if (new_pages > old_pages) {
-        $want = new_pages * ps;
-        $remapped = memory.mremap(@as(memory.Address, addr), len, want, memory.MREMAP_MAYMOVE);
-        @if (remapped) |moved| {
-            return @sliceOf(@ptrFromInt(*u8, @as(usize, moved)), want);
-        } @else {
-            return null;
+        @if (alloc.prod(new_pages, ps)) |want| {
+            $remapped = memory.mremap(@as(memory.Address, addr), len, want, memory.MREMAP_MAYMOVE);
+            @if (remapped) |moved| {
+                return @sliceOf(@ptrFromInt(*u8, @as(usize, moved)), want);
+            }
         }
-    }
-    $keep = new_pages * ps;
-    $tail = @as(memory.Address, addr + keep);
-    $released = memory.munmap(tail, len - keep);
-    @if (@isError(released)) {
         return null;
     }
-    return @sliceOf(@ptrFromInt(*u8, addr), keep);
+    @if (alloc.prod(new_pages, ps)) |keep| {
+        @if (keep < len) {
+            @if (alloc.sum(addr, keep)) |tail_addr| {
+                $tail = @as(memory.Address, tail_addr);
+                $released = memory.munmap(tail, len - keep);
+                @if (@isError(released)) {
+                    return null;
+                }
+                return @sliceOf(@ptrFromInt(*u8, addr), keep);
+            }
+        }
+    }
+    return null;
 }

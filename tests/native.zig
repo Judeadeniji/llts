@@ -2450,3 +2450,29 @@ test "native execution: std/mem short allocator init" {
         "page 7 1\narena 9\nsized 4\nheap 3 1\nbacked 5 1\n",
     );
 }
+
+test "native execution: std size arithmetic fails closed" {
+    const allocator = std.testing.allocator;
+    const src =
+        \\@const $mem = @import("std/mem");
+        \\@const $buffer = @import("std/buffer");
+        \\@const $fmt = @import("std/fmt");
+        \\
+        \\pub @func main() {
+        \\    $max: usize = 0 -% 1;
+        \\    print(mem.alloc.align_up(0, 8), mem.alloc.align_up(16, 8), mem.alloc.align_up(17, 8), mem.alloc.align_up(max, 8));
+        \\    print(mem.alloc.sum(max, 1) == null, mem.alloc.prod(max, 2) == null, mem.alloc.sum(3, 4).?);
+        \\    print(mem.pages.pages_for(1), mem.pages.pages_for(max) > 0);
+        \\    $arn = mem.arena.init();
+        \\    defer arn.deinit();
+        \\    $buf = buffer.Buffer.init(arn.allocator());
+        \\    print(fmt.int(&buf, -42), buf.str());
+        \\    print(fmt.uint(&buf, 0), buf.str());
+        \\}
+    ;
+    try expectNativeStdout(
+        allocator,
+        src,
+        "0 16 24 0\n1 1 7\n1 1\n1 -42\n1 -420\n",
+    );
+}

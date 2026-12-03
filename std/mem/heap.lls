@@ -120,33 +120,50 @@ pub @func interface(self: *Heap): alloc.Allocator {
 @func refill(self: *Heap, index: usize): bool {
     $cs = class_size(index);
     $hs = page_header_size();
-    @if (hs + cs > self.page_size) {
+    @if (alloc.sum(hs, cs)) |header_and_slot| {
+        @if (header_and_slot > self.page_size) {
+            return false;
+        }
+    } @else {
         return false;
     }
     $block = alloc.allocate_aligned(self.backing, self.page_size, self.page_size);
     @if (block) |bytes| {
         $base = alloc.base_addr(bytes);
         $len = std.len(bytes);
-        $rec: *PageRec = @ptrFromInt(*PageRec, base);
-        rec.next = self.pages;
-        rec.base = base;
-        rec.len = len;
-        self.pages = rec;
-
-        $slot = alloc.align_up(base + hs, cs);
-        $end = base + len;
-        $head: ?*FreeNode = free_slot(self, index);
-        @for (true) {
-            @if (slot + cs > end) {
-                break;
+        @if (alloc.sum(base, hs)) |origin| {
+            $slot = alloc.align_up(origin, cs);
+            @if (slot < origin) {
+                _ = self.backing.free(self.backing.ctx, bytes);
+                return false;
             }
-            $node: *FreeNode = @ptrFromInt(*FreeNode, slot);
-            node.next = head;
-            head = node;
-            slot = slot + cs;
+            @if (alloc.sum(base, len)) |end| {
+                $rec: *PageRec = @ptrFromInt(*PageRec, base);
+                rec.next = self.pages;
+                rec.base = base;
+                rec.len = len;
+                self.pages = rec;
+
+                $head: ?*FreeNode = free_slot(self, index);
+                @for (true) {
+                    @if (alloc.sum(slot, cs)) |next| {
+                        @if (next > end) {
+                            break;
+                        }
+                        $node: *FreeNode = @ptrFromInt(*FreeNode, slot);
+                        node.next = head;
+                        head = node;
+                        slot = next;
+                    } @else {
+                        break;
+                    }
+                }
+                set_free_slot(self, index, head);
+                return head != null;
+            }
         }
-        set_free_slot(self, index, head);
-        return head != null;
+        _ = self.backing.free(self.backing.ctx, bytes);
+        return false;
     } @else {
         return false;
     }
@@ -175,24 +192,33 @@ pub @func interface(self: *Heap): alloc.Allocator {
     }
     # Reserve enough that an aligned user region of `size` bytes exists after
     # the header: `hs` plus up to `need_align - 1` bytes of padding.
-    $want = hs + need_align + size;
-    $block = alloc.allocate_aligned(self.backing, want, self.page_size);
-    @if (block) |bytes| {
-        $base = alloc.base_addr(bytes);
-        $len = std.len(bytes);
-        $user = alloc.align_up(base + hs, need_align);
-        @if (user + size > base + len || user < base + hs) {
-            _ = self.backing.free(self.backing.ctx, bytes);
-            return null;
+    @if (alloc.sum(hs, need_align)) |with_header| {
+        @if (alloc.sum(with_header, size)) |want| {
+            $block = alloc.allocate_aligned(self.backing, want, self.page_size);
+            @if (block) |bytes| {
+                $base = alloc.base_addr(bytes);
+                $len = std.len(bytes);
+                @if (alloc.sum(base, hs)) |origin| {
+                    $user = alloc.align_up(origin, need_align);
+                    @if (alloc.sum(base, len)) |end| {
+                        @if (alloc.sum(user, size)) |user_end| {
+                            @if (user < origin || user_end > end) {
+                                _ = self.backing.free(self.backing.ctx, bytes);
+                                return null;
+                            }
+                            $head: *LargeHead = @ptrFromInt(*LargeHead, user - hs);
+                            head.base = base;
+                            head.total_len = len;
+                            $usable = end - user;
+                            return @sliceOf(@ptrFromInt(*u8, user), usable);
+                        }
+                    }
+                }
+                _ = self.backing.free(self.backing.ctx, bytes);
+            }
         }
-        $head: *LargeHead = @ptrFromInt(*LargeHead, user - hs);
-        head.base = base;
-        head.total_len = len;
-        $usable = (base + len) - user;
-        return @sliceOf(@ptrFromInt(*u8, user), usable);
-    } @else {
-        return null;
     }
+    return null;
 }
 
 @func free_large(self: *Heap, block: []u8): bool {
@@ -204,7 +230,18 @@ pub @func interface(self: *Heap): alloc.Allocator {
     $head: *LargeHead = @ptrFromInt(*LargeHead, addr - hs);
     $base = head.base;
     $total = head.total_len;
-    @if (total < hs || base > addr - hs || base + total < addr + alloc.length(block)) {
+    @if (total < hs || base > addr - hs) {
+        return false;
+    }
+    @if (alloc.sum(base, total)) |end| {
+        @if (alloc.sum(addr, alloc.length(block))) |block_end| {
+            @if (end < block_end) {
+                return false;
+            }
+        } @else {
+            return false;
+        }
+    } @else {
         return false;
     }
     $full: []u8 = @sliceOf(@ptrFromInt(*u8, base), total);
@@ -292,19 +329,23 @@ pub @func heap_deinit(self: *Heap) {
         $base = head.base;
         $total = head.total_len;
         $user_off = addr - base;
-        $want = user_off + new_size;
-        $old: []u8 = @sliceOf(@ptrFromInt(*u8, base), total);
-        $grown = self.backing.resize(self.backing.ctx, old, want, self.page_size);
-        @if (grown) |nb| {
-            $new_base = alloc.base_addr(nb);
-            $new_len = std.len(nb);
-            $new_addr = new_base + user_off;
-            $new_head: *LargeHead = @ptrFromInt(*LargeHead, new_addr - hs);
-            new_head.base = new_base;
-            new_head.total_len = new_len;
-            $usable = new_len - user_off;
-            @if (usable >= new_size) {
-                return @sliceOf(@ptrFromInt(*u8, new_addr), usable);
+        @if (alloc.sum(user_off, new_size)) |want| {
+            $old: []u8 = @sliceOf(@ptrFromInt(*u8, base), total);
+            $grown = self.backing.resize(self.backing.ctx, old, want, self.page_size);
+            @if (grown) |nb| {
+                $new_base = alloc.base_addr(nb);
+                $new_len = std.len(nb);
+                @if (new_len >= user_off) {
+                    @if (alloc.sum(new_base, user_off)) |new_addr| {
+                        $new_head: *LargeHead = @ptrFromInt(*LargeHead, new_addr - hs);
+                        new_head.base = new_base;
+                        new_head.total_len = new_len;
+                        $usable = new_len - user_off;
+                        @if (usable >= new_size) {
+                            return @sliceOf(@ptrFromInt(*u8, new_addr), usable);
+                        }
+                    }
+                }
             }
         }
         return null;

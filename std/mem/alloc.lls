@@ -66,17 +66,132 @@ pub @func length(block: []u8): usize {
     return std.len(block);
 }
 
-# Address of the first byte of a writable slice, as an integer.
+# Address of the first byte of a writable slice, as an integer. An empty slice
+# has no first byte; the result is `0`.
 pub @func base_addr(block: []u8): usize {
+    @if (block.len == 0) {
+        return 0;
+    }
     return @as(usize, @addrOf(&block[0]));
 }
 
-# Round `value` up to the next multiple of `align` (a power of two).
+# `a + b`, or `null` when the sum does not fit in `usize`.
+#
+# Checked `+` / `-` / `/` treat a `usize` at or above `2^63` as a negative
+# `i64`, so `max - a` traps and `max / b` is not the unsigned quotient.
+# Wrapping `+%` / `-%` / `*%` keep the low 64 bits, which is the unsigned
+# result. Comparisons are signed too, so this only compares values that are
+# both below `2^63`, or both at or above it.
+pub @func sum(a: usize, b: usize): ?usize {
+    @if (a == 0) {
+        return b;
+    }
+    @if (b == 0) {
+        return a;
+    }
+    $sign: usize = 1 << 63;
+    $a_hi = (a & sign) != 0;
+    $b_hi = (b & sign) != 0;
+    @if (a_hi && b_hi) {
+        return null;
+    }
+    @if (!a_hi && !b_hi) {
+        return a +% b;
+    }
+    $large = a;
+    $small = b;
+    @if (b_hi) {
+        large = b;
+        small = a;
+    }
+    $max: usize = 0 -% 1;
+    $room = max -% large;
+    @if (small > room) {
+        return null;
+    }
+    return a +% b;
+}
+
+# `a * b`, or `null` when the product does not fit in `usize`.
+pub @func prod(a: usize, b: usize): ?usize {
+    @if (a == 0 || b == 0) {
+        return 0;
+    }
+    @if (a == 1) {
+        return b;
+    }
+    @if (b == 1) {
+        return a;
+    }
+    $sign: usize = 1 << 63;
+    @if ((a & sign) != 0 || (b & sign) != 0) {
+        return null;
+    }
+    $mask: usize = (1 << 32) - 1;
+    $ahi = a >> 32;
+    $bhi = b >> 32;
+    @if (ahi != 0 && bhi != 0) {
+        return null;
+    }
+    $mid = (ahi *% (b & mask)) +% ((a & mask) *% bhi);
+    @if ((mid & sign) != 0 || mid >= (1 << 32)) {
+        return null;
+    }
+    return a *% b;
+}
+
+# `value % m` for any `usize`. `m` must be non-zero. Checked `%` is a signed
+# remainder, so a value at or above `2^63` cannot use it directly.
+@func urem(value: usize, m: usize): usize {
+    $sign: usize = 1 << 63;
+    $half: usize = 1 << 62;
+    @if ((m & sign) != 0) {
+        @if ((value & sign) == 0) {
+            return value;
+        }
+        @if (value < m) {
+            return value;
+        }
+        return value -% m;
+    }
+    @if ((value & sign) == 0) {
+        return value % m;
+    }
+    @if (m > half) {
+        $two = m +% m;
+        @if (value < two) {
+            return value -% m;
+        }
+        $rest = value -% two;
+        @if ((rest & sign) != 0 || rest >= m) {
+            return rest -% m;
+        }
+        return rest;
+    }
+    $low = value -% sign;
+    $twice = (half % m) *% 2;
+    $r = (twice % m) +% (low % m);
+    @if ((r & sign) != 0 || r >= m) {
+        return r -% m;
+    }
+    return r;
+}
+
+# Round `value` up to the next multiple of `align`. `align` <= 1 returns
+# `value`. A non-zero `value` that rounds to `0` did not fit in `usize`.
 pub @func align_up(value: usize, align: usize): usize {
     @if (align <= 1) {
         return value;
     }
-    return (value + align - 1) / align * align;
+    $rest = urem(value, align);
+    @if (rest == 0) {
+        return value;
+    }
+    $pad = align +% (0 -% rest);
+    @if (sum(value, pad)) |rounded| {
+        return rounded;
+    }
+    return 0;
 }
 
 # Whether `value` is already a multiple of `align`.
@@ -84,7 +199,7 @@ pub @func is_aligned(value: usize, align: usize): bool {
     @if (align <= 1) {
         return true;
     }
-    return value / align * align == value;
+    return urem(value, align) == 0;
 }
 
 # Map a vtable optional block to the public error union.
@@ -172,11 +287,20 @@ pub @func realloc(a: Allocator, block: []u8, new_size: usize): []u8 | AllocError
         return grown;
     }
     $dst = alloc(a, new_size)?;
-    $keep: i64 = block.len;
-    @if (@as(i64, new_size) < keep) {
-        keep = @as(i64, new_size);
+    $old = length(block);
+    $keep = old;
+    @if (new_size < old) {
+        keep = new_size;
     }
-    @memcpy(dst[0..keep], block[0..keep]);
+    # Slice indexes are `i64`. A length past that is not copied; the new block
+    # is released and the original stays valid.
+    $limit: usize = 9223372036854775807;
+    @if (keep > limit) {
+        _ = free(a, dst);
+        return AllocError.OutOfMemory;
+    }
+    $n: i64 = @as(i64, keep);
+    @memcpy(dst[0..n], block[0..n]);
     _ = free(a, block);
     return dst;
 }

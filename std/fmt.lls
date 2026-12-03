@@ -23,51 +23,56 @@ pub @func boolean(buf: *buffer.Buffer, v: bool): bool {
     return buf.puts("false");
 }
 
-# Decimal digits for a non-negative value.
-@func digits(buf: *buffer.Buffer, n: u64): bool {
-    @if (n == 0) {
-        return buf.append(48);
+# Decimal digits of `n`, most significant first, with an optional leading '-'.
+# One `puts` so a failure leaves `buf` unchanged.
+@func write_uint(buf: *buffer.Buffer, n: u64, sign: bool): bool {
+    $tmp: [21]u8 = @zeroed([21]u8);
+    $start: usize = 0;
+    @if (sign) {
+        tmp[0] = 45;
+        start = 1;
     }
-    $tmp: [20]u8 = @zeroed([20]u8);
+    @if (n == 0) {
+        tmp[@as(i64, start)] = 48;
+        $end = start + 1;
+        return buf.puts(@as(string, tmp[0..@as(i64, end)]));
+    }
+    $rev: [20]u8 = @zeroed([20]u8);
     $count: usize = 0;
     $x = n;
     @for (true) {
         @if (x == 0) {
             break;
         }
-        tmp[@as(i64, count)] = @as(u8, (x % 10) + 48);
+        rev[@as(i64, count)] = @as(u8, (x % 10) + 48);
         count = count + 1;
         x = x / 10;
     }
-    $i: usize = count;
+    $i: usize = 0;
     @for (true) {
-        @if (i == 0) {
+        @if (i >= count) {
             break;
         }
-        i = i - 1;
-        @if (!buf.append(tmp[@as(i64, i)])) {
-            return false;
-        }
+        tmp[@as(i64, start + i)] = rev[@as(i64, count - 1 - i)];
+        i = i + 1;
     }
-    return true;
+    $end = start + count;
+    return buf.puts(@as(string, tmp[0..@as(i64, end)]));
 }
 
 pub @func uint(buf: *buffer.Buffer, n: u64): bool {
-    return digits(buf, n);
+    return write_uint(buf, n, false);
 }
 
 pub @func int(buf: *buffer.Buffer, n: i64): bool {
     @if (n < 0) {
-        @if (!buf.append(45)) {
-            return false;
-        }
         # `-(n + 1) + 1` as u64 covers i64::MIN without overflow.
         $mag: u64 = @as(u64, -(n + 1)) + 1;
-        return digits(buf, mag);
+        return write_uint(buf, mag, true);
     }
-    return digits(buf, @as(u64, n));
+    return write_uint(buf, @as(u64, n), false);
 }
 
 pub @func size(buf: *buffer.Buffer, n: usize): bool {
-    return digits(buf, @as(u64, n));
+    return write_uint(buf, @as(u64, n), false);
 }

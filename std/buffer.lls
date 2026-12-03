@@ -74,31 +74,40 @@ pub @struct Buffer {
         return self.inner.set(i, b);
     }
 
-    # Append the bytes of `s`. Empty strings succeed without growing.
+    # Append the bytes of `s`. Empty strings succeed without growing. Overflow
+# and OOM return `false` with the previous bytes left in place.
     pub @func puts(self: *Buffer, s: string): bool {
         $n: usize = @as(usize, s.len);
         @if (n == 0) {
             return true;
         }
         $old = self.inner.len;
-        $need = old + n;
-        @if (need < old) {
-            return false;
-        }
-        @if (!self.inner.resize(need, 0)) {
-            return false;
-        }
-        $i: usize = 0;
-        @for (true) {
-            @if (i >= n) {
-                break;
-            }
-            @if (!self.inner.set(old + i, s[@as(i64, i)])) {
+        @if (alloc.sum(old, n)) |need| {
+            @if (!self.inner.ensure(need)) {
                 return false;
             }
-            i = i + 1;
+            @if (!self.inner.resize(need, 0)) {
+                return false;
+            }
+            $i: usize = 0;
+            @for (true) {
+                @if (i >= n) {
+                    break;
+                }
+                @if (alloc.sum(old, i)) |at| {
+                    @if (!self.inner.set(at, s[@as(i64, i)])) {
+                        _ = self.inner.resize(old, 0);
+                        return false;
+                    }
+                } @else {
+                    _ = self.inner.resize(old, 0);
+                    return false;
+                }
+                i = i + 1;
+            }
+            return true;
         }
-        return true;
+        return false;
     }
 
     # Live bytes as a string view. Empty when the buffer owns no storage yet.
