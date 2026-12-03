@@ -20,7 +20,7 @@ pub @struct Buffer {
     inner: list.List(u8);
 
     # Empty buffer using allocator `a`.
-    pub static @func init(a: alloc.Allocator): Buffer {
+    static @func init(a: alloc.Allocator): Buffer {
         return Buffer{ inner: list.List(u8).init(a) };
     }
 

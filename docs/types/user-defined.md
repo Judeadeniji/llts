@@ -49,10 +49,10 @@ For an imported type `m.Account`:
 | Read `a.id` / `a.secret` | allowed | error: `Field 'secret' is private to module '…'` |
 | Assign `a.id = …` / `a.secret = …` | allowed (unless also `readonly`) | error (same private diagnostic) |
 | Set in a literal `m.Account { secret: 9 }` | allowed | error (same private diagnostic) |
-| Omit in a literal (even with a default) / `@zeroed(m.Account)` | allowed | error: construct via a `pub` factory in the defining module |
+| Omit in a literal (even with a default) / `@zeroed(m.Account)` | allowed | error: construct via a `static` factory in the defining module |
 | Call a method that reads a private field | allowed | allowed — methods run in the defining module |
 
-Privacy gates **dot access**, **cross-module initializer keys**, and **cross-module construction** that would populate private state (omitted defaults or `@zeroed`). Encapsulation: omit field `pub`, expose `pub` methods / factories, and construct private state only inside the defining module.
+Privacy gates **dot access**, **cross-module initializer keys**, and **cross-module construction** that would populate private state (omitted defaults or `@zeroed`). Encapsulation: omit field `pub`, expose `pub` instance methods and/or `static` factories, and construct private state only inside the defining module.
 
 #### `readonly`
 
@@ -101,7 +101,7 @@ While grammatically accepted by the parser, double typing is redundant boilerpla
 
 ### Methods & Receiver Semantics
 
-Methods are declared inside the `@struct` body with `@func`. Like fields, they are **module-private by default**; mark them `pub` for cross-module calls. Modifier order is `pub` then optional `static` then `@func` (`pub static @func`).
+Methods are declared inside the `@struct` body with `@func`. Instance methods are **module-private by default**; mark them `pub` for cross-module calls. Modifier order is optional `pub`, optional `static`, then `@func`. **`static` methods are always public** — write `static @func` (a leading `pub` is redundant).
 
 1. **Value receiver (`self`):** Reads (or works with a copy of) the instance. Use when the method does not need to mutate the caller's value through `self`:
    ```lls
@@ -119,9 +119,9 @@ Methods are declared inside the `@struct` body with `@func`. Like fields, they a
    ```
    Assigning a `readonly` field through `self` is still a compile error.
 
-3. **Static / associated (`static @func`):** A type-level constructor or helper. Call it on the type, not a value — including generic instances. `self` is not allowed on static methods:
+3. **Static / associated (`static @func`):** A type-level constructor or helper — always cross-module visible. Call it on the type, not a value — including generic instances. `self` is not allowed on static methods:
    ```lls
-   pub static @func init(a: Allocator): List(T) {
+   static @func init(a: Allocator): List(T) {
        return List(T){ allocator: a };
    }
    # …
@@ -130,7 +130,7 @@ Methods are declared inside the `@struct` body with `@func`. Like fields, they a
 
 `self` may be omitted from a non-static method’s parameter list when the body does not need the receiver; there is no implicit `self` binding. Instance methods may call static methods on the type (`Point.origin()`).
 
-Methods may read private fields freely. That is the usual way to expose controlled access across modules without making the field `pub`. Private helper methods (omit `pub`) stay callable only inside the defining module.
+Methods may read private fields freely. That is the usual way to expose controlled access across modules without making the field `pub`. Private *instance* helpers (omit `pub`) stay callable only inside the defining module; there is no private `static`.
 
 ### Method Invocation
 

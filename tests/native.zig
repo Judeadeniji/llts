@@ -1625,7 +1625,7 @@ test "native execution: static methods, optional self, instance calls static" {
         \\@struct Point {
         \\    x: i64;
         \\    y: i64;
-        \\    pub static @func origin(): Point {
+        \\    static @func origin(): Point {
         \\        return Point { x: 0, y: 0 };
         \\    }
         \\    pub @func translate(self: *Point, dx: i64, dy: i64) {
@@ -1720,7 +1720,7 @@ test "native compile-fail: method visibility and static call shape" {
     try expectCompileFail(allocator,
         \\@struct Point {
         \\    x: i64;
-        \\    pub static @func origin(): Point { return Point { x: 0 }; }
+        \\    static @func origin(): Point { return Point { x: 0 }; }
         \\}
         \\pub @func main() {
         \\    $p = Point { x: 1 };
@@ -1745,6 +1745,15 @@ test "native compile-fail: method visibility and static call shape" {
         \\    _ = b.secret();
         \\}
     , "Method 'secret' is private to module");
+
+    // `static` alone is enough for a cross-module factory (no `pub` needed).
+    try expectNativeStdout(allocator,
+        \\@const $m = @import("tests/fixtures/method_priv");
+        \\pub @func main() {
+        \\    $b = m.Box.zero();
+        \\    print(b.get());
+        \\}
+    , "0\n");
 }
 
 test "native execution: @ptrFromInt round-trip and mmap backing slice" {

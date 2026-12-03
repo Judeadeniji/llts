@@ -4,7 +4,7 @@ pub @struct Acc {
     pub id: i64;
     secret: i64 = 0;
 
-    pub static @func init(id: i64): Acc {
+    static @func init(id: i64): Acc {
         return Acc { id: id, secret: 0 };
     }
 }

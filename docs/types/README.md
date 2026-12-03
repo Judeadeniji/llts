@@ -60,7 +60,7 @@ Dive deeper into specific areas of the LLTS type system:
    Details optional types (`?T`), union types (`A | B`), structural intersection (`A & B`), forbidden union arms (`void`, `never`), optional assertion unwrap (`.?`), error try unwrap (`?`), and flow-sensitive narrowing in `@if` and `@switch`.
 
 4. [**User-Defined Types**](user-defined.md)  
-   Covers nominal structs (`@struct`), field `pub` / `readonly` / defaults and cross-module behavior, method `pub` / `static`, receivers (`self` vs `self: *T`), enumerations (`@enum`), closed error sets (`@error`), distinct nominal types (`@type`), and transparent aliases (`@alias`).
+   Covers nominal structs (`@struct`), field `pub` / `readonly` / defaults and cross-module behavior, instance method `pub`, `static` (always public), receivers (`self` vs `self: *T`), enumerations (`@enum`), closed error sets (`@error`), distinct nominal types (`@type`), and transparent aliases (`@alias`).
 
 5. [**Structs vs. Shapes**](structs-vs-shapes.md)
    Compares nominal `@struct` records with structural shapes (`{ ... }` and `@type Name = { ... }`): type identity, assignability, methods, layout and copying, pointers, function-typed fields, and current VM/native backend limits.

@@ -316,7 +316,7 @@ pub @func main() {
   refer to themselves through a pointer (`next: ?*Name(T)`).
 - Methods of an instance are ordinary methods of that instance
   (`Name(T)::method`); a method may still take type parameters of its own.
-- Static methods (`static @func` / `pub static @func`) are called on the type:
+- Static methods (`static @func`; always public) are called on the type:
   `List(i64).init(a)`. The type argument is not repeated at the call.
 - Integer value parameters size array fields: `@struct Buffer(T: type, N: i64)
   { items: [N]T; }`. The value substitutes into array lengths only (never into

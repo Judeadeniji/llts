@@ -28,7 +28,7 @@ pub @struct List(T: type) {
     allocator: alloc.Allocator;
 
     # Associated: `List(i64).init(a)` — `T` comes from the type, not the call.
-    pub static @func init(a: alloc.Allocator): List(T) {
+    static @func init(a: alloc.Allocator): List(T) {
         return List(T){ allocator: a };
     }
 

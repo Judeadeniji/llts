@@ -861,14 +861,14 @@ pub @extern "c" @func mkostemp(template: *u8, flags: i32): i32;
 pub @struct SpawnFileActions {
     bytes: [80]u8;
 
-    pub static @func zeroed(): SpawnFileActions {
+    static @func zeroed(): SpawnFileActions {
         return @zeroed(SpawnFileActions);
     }
 }
 pub @struct SpawnAttr {
     bytes: [336]u8;
 
-    pub static @func zeroed(): SpawnAttr {
+    static @func zeroed(): SpawnAttr {
         return @zeroed(SpawnAttr);
     }
 }

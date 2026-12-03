@@ -24,7 +24,7 @@ pub @struct Map(K: type, V: type) {
     vals: list.List(V);
 
     # Associated: `Map(i64, string).init(a)` — `K` and `V` come from the type.
-    pub static @func init(a: alloc.Allocator): Map(K, V) {
+    static @func init(a: alloc.Allocator): Map(K, V) {
         return Map(K, V){
             keys: list.List(K).init(a),
             vals: list.List(V).init(a),

@@ -11,11 +11,8 @@ pub @struct Box {
         return self.n;
     }
 
-    static @func hidden(): i64 {
-        return 0;
-    }
-
-    pub static @func zero(): Box {
+    # `static` is always public — no `pub` needed.
+    static @func zero(): Box {
         return Box { n: 0 };
     }
 }

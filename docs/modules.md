@@ -123,7 +123,7 @@ pub @func main() {
 ```
 
 > [!NOTE]
-> `pub @struct` exports the type. Fields and methods are still private by default — mark them `pub` (and factories `pub static`) for cross-module use.
+> `pub @struct` exports the type. Fields and instance methods are still private by default — mark them `pub` (factories use `static @func`, which is always public).
 
 ---
 

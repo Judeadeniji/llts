@@ -1853,7 +1853,8 @@ fn methodIsStatic(state: *state_mod.CompilerState, method_name: []const u8) bool
 
 fn methodIsPublic(state: *state_mod.CompilerState, method_name: []const u8) bool {
     const decl = methodFunctionDecl(state, method_name) orelse return false;
-    return decl.is_public;
+    // Static methods are always public (`static` implies `pub` at parse time).
+    return decl.is_public or decl.is_static;
 }
 
 fn checkStructMethodVisibility(

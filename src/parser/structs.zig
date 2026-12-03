@@ -50,7 +50,8 @@ pub fn parseCompilerStructWithExtern(self: *Parser, is_extern: bool, abi: ?[]con
             }
         }
 
-        // Optional `static` — only valid before `@func` (`pub static @func`).
+        // Optional `static` — only valid before `@func`. Static methods are
+        // always public (`static @func`; a leading `pub` is redundant).
         if (self.check(.keyword)) {
             if (self.peek(0)) |t| {
                 if (std.mem.eql(u8, t.value, "static")) {
@@ -67,8 +68,9 @@ pub fn parseCompilerStructWithExtern(self: *Parser, is_extern: bool, abi: ?[]con
                     _ = self.advance();
                     const func = try decl.parseCompilerFunc(self);
                     if (func.* == .function_decl) {
-                        func.function_decl.is_public = is_public;
                         func.function_decl.is_static = is_static;
+                        // `static` implies cross-module visibility.
+                        func.function_decl.is_public = is_public or is_static;
                     }
                     try methods.append(self.arena, func);
                     continue;
