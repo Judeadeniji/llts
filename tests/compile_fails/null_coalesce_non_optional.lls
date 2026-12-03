@@ -1,0 +1,6 @@
+# expect: '??' requires an optional on the left, got 'i64'
+pub @func main() {
+    $n: i64 = 1;
+    $x = n ?? 0;
+    print(x);
+}

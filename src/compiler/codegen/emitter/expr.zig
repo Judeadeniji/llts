@@ -23,6 +23,7 @@ fn emitBinaryTyped(self: *Emitter, node: *ast_mod.Node, b: *const ast_mod.Binary
     const a = self.arena.allocator();
     const op = b.operator;
     if (std.mem.eql(u8, op, "|>")) return emitPipe(self, b);
+    if (std.mem.eql(u8, op, "??")) return emitNullCoalesce(self, node, b);
     if (std.mem.eql(u8, op, "&&") or std.mem.eql(u8, op, "||")) {
         const lt = try self.valueType(b.left);
         const rt = try self.valueType(b.right);
@@ -84,6 +85,44 @@ fn emitPipe(self: *Emitter, b: *const ast_mod.Binary) ![]const u8 {
     @memcpy(args[1..], explicit);
     const synth = ast_mod.Call{ .callee = callee, .args = args, .loc = right.loc() };
     return emitCall(self, right, &synth);
+}
+
+/// `left ?? right`. A present payload is the result; `null` evaluates the
+/// fallback. Zig `orelse` covers the unwrapped case. When the result stays
+/// optional (`null` or `?T` on the right), rewrap the payload so both arms
+/// have the optional type.
+fn emitNullCoalesce(self: *Emitter, node: *ast_mod.Node, b: *const ast_mod.Binary) ![]const u8 {
+    const a = self.arena.allocator();
+    const result = try self.valueType(node);
+    const lt = try self.valueType(b.left);
+    if (lt.may_error) {
+        return self.failAt(node, "'??' does not unwrap errors; handle '{s}' with '?' first", .{lt.display});
+    }
+    if (lt.kind == .null_value) {
+        return emitValueCoerced(self, b.right, result);
+    }
+    if (lt.kind != .optional) {
+        return self.failAt(node, "'??' requires an optional on the left, got '{s}'", .{lt.display});
+    }
+    const payload = lt.payload orelse {
+        return self.failAt(node, "native backend cannot determine the payload type of '{s}'", .{lt.display});
+    };
+    const right = try emitValueCoerced(self, b.right, result);
+    const left = try emitExpr(self, b.left);
+    // A `const` null optional folds in Zig to the bare fallback (`null orelse 9`
+    // is a `comptime_int`). Force the result type so print and later uses see
+    // the payload width, not an untyped literal.
+    if (std.mem.eql(u8, result.zig, payload.zig)) {
+        return std.fmt.allocPrint(a, "@as({s}, ({s}) orelse ({s}))", .{ result.zig, left, right });
+    }
+    self.counter += 1;
+    const id = self.counter;
+    return std.fmt.allocPrint(a,
+        \\@as({s}, lls_coal_{d}: {{
+        \\    if ({s}) |lls_coal_v_{d}| break :lls_coal_{d} @as({s}, lls_coal_v_{d});
+        \\    break :lls_coal_{d} {s};
+        \\}})
+    , .{ result.zig, id, left, id, id, result.zig, id, id, right });
 }
 
 fn calleeParamValType(self: *Emitter, func_name: []const u8, arg_idx: usize) ?ValType {
@@ -1773,6 +1812,8 @@ pub fn emitAddressOf(self: *Emitter, node: *ast_mod.Node, arg: *ast_mod.Node) ![
 pub fn emitUnary(self: *Emitter, node: *ast_mod.Node, u: *const ast_mod.Unary) ![]const u8 {
     const a = self.arena.allocator();
     if (std.mem.eql(u8, u.operator, "const")) return emitExpr(self, u.arg);
+    // Unary `+` is identity, matching the VM (no opcode).
+    if (std.mem.eql(u8, u.operator, "+")) return emitExpr(self, u.arg);
     if (std.mem.eql(u8, u.operator, "&")) {
         return emitAddressOf(self, node, u.arg);
     }

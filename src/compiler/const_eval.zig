@@ -589,6 +589,12 @@ fn evalExprInner(state: *CompilerState, scope: ?*ComptimeScope, n: *ast.Node) an
             return null;
         },
         .binary => |b| {
+            // `??` evaluates the fallback only when the left side is null.
+            if (std.mem.eql(u8, b.operator, "??")) {
+                const left_val = (try evalExpr(state, scope, b.left)) orelse return null;
+                if (left_val != .null) return left_val;
+                return (try evalExpr(state, scope, b.right)) orelse null;
+            }
             const left_val = (try evalExpr(state, scope, b.left)) orelse return null;
             const right_val = (try evalExpr(state, scope, b.right)) orelse return null;
             return try evalBinaryOp(state, b.operator, left_val, right_val);

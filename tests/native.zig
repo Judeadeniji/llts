@@ -774,6 +774,82 @@ test "native execution: int and float power via ** and ^" {
     try expectNativeStdout(allocator, src, "8 8 100\n32\n8 8\n8 8\n6.25\n");
 }
 
+test "native execution: null-coalescing and unary plus" {
+    const allocator = std.testing.allocator;
+    const src =
+        \\@struct Point { x: int; y: int; }
+        \\
+        \\@func present(): ?int {
+        \\    print("p");
+        \\    return 3;
+        \\}
+        \\@func missing(): ?int {
+        \\    print("m");
+        \\    return null;
+        \\}
+        \\@func fallback(): int {
+        \\    print("f");
+        \\    return 7;
+        \\}
+        \\@func optFallback(): ?int {
+        \\    print("o");
+        \\    return null;
+        \\}
+        \\pub @func main() {
+        \\    $name: ?string = null;
+        \\    print(name ?? "guest");
+        \\    $set: ?string = "ada";
+        \\    print(set ?? "guest");
+        \\
+        \\    print(present() ?? fallback());
+        \\    print(missing() ?? fallback());
+        \\
+        \\    $n: ?int = null;
+        \\    $still: ?int = n ?? optFallback();
+        \\    print(still ?? 9);
+        \\
+        \\    $a: ?int = null;
+        \\    $b: ?int = null;
+        \\    print(a ?? b ?? 5);
+        \\
+        \\    $k: ?int = 4;
+        \\    print(+(k ?? 1));
+        \\
+        \\    $wide: ?int = null;
+        \\    $x: int = wide ?? 11;
+        \\    print(x);
+        \\
+        \\    @const $folded: int = null ?? 6;
+        \\    print(folded);
+        \\
+        \\    $p: ?Point = null;
+        \\    $q = p ?? Point { x: 1, y: 2 };
+        \\    print(q.x, q.y);
+        \\    $r: ?Point = Point { x: 8, y: 9 };
+        \\    $s = r ?? Point { x: 0, y: 0 };
+        \\    print(s.x, s.y);
+        \\}
+    ;
+    try expectNativeStdout(allocator, src,
+        \\guest
+        \\ada
+        \\p
+        \\3
+        \\m
+        \\f
+        \\7
+        \\o
+        \\9
+        \\5
+        \\4
+        \\11
+        \\6
+        \\1 2
+        \\8 9
+        \\
+    );
+}
+
 test "native execution: bitwise, float arithmetic, and value @if capture" {
     const allocator = std.testing.allocator;
     const src =

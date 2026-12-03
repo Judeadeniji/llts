@@ -1,0 +1,6 @@
+# expect: '??' fallback has type 'const []u8', which does not match '?i64'
+pub @func main() {
+    $n: ?i64 = null;
+    $x = n ?? "no";
+    print(x);
+}

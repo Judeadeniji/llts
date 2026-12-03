@@ -2612,8 +2612,58 @@ fn inferUnaryExpr(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAlloc, 
     return t;
 }
 
+/// `left ?? right`: left must be optional (or `null`). A fallback that fits the
+/// payload unwraps to that payload; `null` or another optional keeps the
+/// optional. The right operand is typechecked either way so a bad fallback is
+/// still reported.
+fn inferNullCoalesce(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAlloc, b: ast.Binary) TypecheckError!ir.Type {
+    const lr = try inferExprRec(state, env, ta, b.left);
+    const rr = try inferExprRec(state, env, ta, b.right);
+    if (!lr.ok or !rr.ok) return ir.TUnknown;
+    const left_ty = lr.ty;
+    const right_ty = rr.ty;
+    if (ir.involvesUnknown(left_ty) or ir.involvesUnknown(right_ty)) return ir.TUnknown;
+
+    const left_peel = ir.peelDefined(left_ty);
+    if (left_peel == .null) return right_ty;
+
+    const payload = ir.optionalPayload(left_peel) orelse {
+        const d = try ownDisplay(state, left_ty);
+        if (ir.isErrorUnion(left_ty)) {
+            return compiler_errors.compileFailFmt(state, "'??' does not unwrap errors; handle '{s}' with '?' first", .{d});
+        }
+        return compiler_errors.compileFailFmt(state, "'??' requires an optional on the left, got '{s}'", .{d});
+    };
+
+    // Prefer the unwrapped payload so `opt ?? 0` is `i64`, not `?i64`.
+    if (nullCoalesceFits(right_ty, payload)) {
+        try requireAssignFrom(state, right_ty, payload, "'??' fallback", b.right);
+        return payload;
+    }
+    if (nullCoalesceFits(right_ty, left_ty)) {
+        try requireAssignFrom(state, right_ty, left_ty, "'??' fallback", b.right);
+        return left_ty;
+    }
+    const rd = try ownDisplay(state, right_ty);
+    const ld = try ownDisplay(state, left_ty);
+    return compiler_errors.compileFailFmt(state, "'??' fallback has type '{s}', which does not match '{s}'", .{ rd, ld });
+}
+
+/// Whether `got` can be the fallback for `expected` without recording a
+/// diagnostic. Untyped numerics count as a fit so the real range check can
+/// still run through `requireAssignFrom`.
+fn nullCoalesceFits(got: ir.Type, expected: ir.Type) bool {
+    if (ir.involvesUnknown(got) or ir.involvesUnknown(expected)) return true;
+    const peeled = ir.peelDefined(got);
+    if (ir.isUntypedNumeric(peeled) or peeled == .int_lit) {
+        if (integerAssignTarget(expected) != null or floatAssignTarget(expected) != null) return true;
+    }
+    return ir.isSubtype(got, expected);
+}
+
 fn inferBinaryExpr(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAlloc, b: ast.Binary) TypecheckError!ir.Type {
     if (std.mem.eql(u8, b.operator, "|>")) return try inferPipe(state, env, ta, &b);
+    if (std.mem.eql(u8, b.operator, "??")) return try inferNullCoalesce(state, env, ta, b);
     if (std.mem.eql(u8, b.operator, "==") or std.mem.eql(u8, b.operator, "!=")) {
         if (intrinsics.isTypeValueNode(state, env, b.left) or intrinsics.isTypeValueNode(state, env, b.right)) {
             try checkTypeComparison(state, env, ta, b);

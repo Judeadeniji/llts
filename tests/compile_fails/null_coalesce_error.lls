@@ -1,0 +1,8 @@
+# expect: '??' does not unwrap errors
+@func f(): i64 | error {
+    return error("nope");
+}
+pub @func main() {
+    $x = f() ?? 0;
+    print(x);
+}
