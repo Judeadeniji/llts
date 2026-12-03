@@ -13,6 +13,53 @@ const BreakTarget = root_mod.BreakTarget;
 const LoopTarget = root_mod.LoopTarget;
 const SwitchContinueTarget = root_mod.SwitchContinueTarget;
 
+/// Bind `code` to a const so a later use of the name does not evaluate it again.
+fn hoistPlace(self: *Emitter, code: []const u8, zig_ty: []const u8) ![]const u8 {
+    const a = self.arena.allocator();
+    self.counter += 1;
+    const name = try std.fmt.allocPrint(a, "lls_place_{d}", .{self.counter});
+    try self.writeIndent();
+    try self.writer.print("const {s}: {s} = {s};\n", .{ name, zig_ty, code });
+    return name;
+}
+
+/// Lower the object of a place. A call that returns a pointer is evaluated
+/// once into a temp; repeating it would run the call on both the read and the write.
+fn emitPlaceBase(self: *Emitter, node: *ast_mod.Node) ![]const u8 {
+    switch (node.*) {
+        .primary, .member, .unary, .index => return emitPlaceLvalue(self, node),
+        else => {
+            const t = try self.valueType(node);
+            if (t.kind != .pointer) {
+                return self.failAt(node, "native backend cannot assign to this expression yet", .{});
+            }
+            const code = try expr_mod.emitExpr(self, node);
+            return hoistPlace(self, code, t.zig);
+        },
+    }
+}
+
+/// Store `right` into `lvalue`. A compound reads `lvalue` once, then applies the
+/// operator to that loaded value, so a side-effecting index or call runs once.
+fn storePlace(
+    self: *Emitter,
+    node: *ast_mod.Node,
+    lvalue: []const u8,
+    right: *ast_mod.Node,
+    compound: ?expr_mod.CompoundOp,
+    vt: ValType,
+) !void {
+    const rhs = if (compound) |c| blk: {
+        self.counter += 1;
+        const old = try std.fmt.allocPrint(self.arena.allocator(), "lls_old_{d}", .{self.counter});
+        try self.writeIndent();
+        try self.writer.print("const {s}: {s} = {s};\n", .{ old, vt.zig, lvalue });
+        break :blk try expr_mod.emitCompoundFromLoaded(self, node, right, c, vt, old);
+    } else try expr_mod.emitValueCoerced(self, right, vt);
+    try self.writeIndent();
+    try self.writer.print("{s} = {s};\n", .{ lvalue, rhs });
+}
+
 pub fn emitAssignment(self: *Emitter, node: *ast_mod.Node, asn: *const ast_mod.Assignment) !void {
     const compound = expr_mod.compoundOp(asn.operator);
     if (!std.mem.eql(u8, asn.operator, "=") and compound == null) {
@@ -89,13 +136,8 @@ pub fn emitAssignment(self: *Emitter, node: *ast_mod.Node, asn: *const ast_mod.A
                 .builtin => return self.failAt(asn.left, "cannot assign to builtin member '{s}'", .{target.zigName()}),
             };
             try self.requireValueType(asn.left, field_vt);
-            const rhs = if (compound) |c|
-                try expr_mod.emitCompoundValue(self, node, asn.left, asn.right, c, field_vt)
-            else
-                try expr_mod.emitValueCoerced(self, asn.right, field_vt);
             const lvalue = try emitPlaceLvalue(self, asn.left);
-            try self.writeIndent();
-            try self.writer.print("{s} = {s};\n", .{ lvalue, rhs });
+            try storePlace(self, node, lvalue, asn.right, compound, field_vt);
         },
         .unary => |u| {
             // Assignment through a pointer: `*p = v`, `**pp = v`.
@@ -104,13 +146,8 @@ pub fn emitAssignment(self: *Emitter, node: *ast_mod.Node, asn: *const ast_mod.A
             }
             const vt = try self.valueType(asn.left);
             try self.requireValueType(node, vt);
-            const rhs = if (compound) |c|
-                try expr_mod.emitCompoundValue(self, node, asn.left, asn.right, c, vt)
-            else
-                try expr_mod.emitValueCoerced(self, asn.right, vt);
             const lvalue = try emitPlaceLvalue(self, asn.left);
-            try self.writeIndent();
-            try self.writer.print("{s} = {s};\n", .{ lvalue, rhs });
+            try storePlace(self, node, lvalue, asn.right, compound, vt);
         },
         .index => |*ix| try emitIndexAssignment(self, node, asn, ix, compound),
         else => return self.failAt(asn.left, "native backend only supports assigning to names, fields, or array elements", .{}),
@@ -133,7 +170,7 @@ pub fn emitIndexAssignment(
     }
     const a = self.arena.allocator();
     var obj_t = try self.valueType(ix.object);
-    var obj_code = try emitPlaceLvalue(self, ix.object);
+    var obj_code = try emitPlaceBase(self, ix.object);
     const was_pointer = obj_t.kind == .pointer;
     if (was_pointer) {
         const payload = obj_t.payload orelse return self.failAt(node, "native backend cannot determine the pointee type of '{s}'", .{obj_t.display});
@@ -153,12 +190,8 @@ pub fn emitIndexAssignment(
                 if (idx_str) |s| {
                     if (info.field_index.get(s)) |fidx| {
                         const field = info.fields[fidx];
-                        const rhs = if (compound) |c|
-                            try expr_mod.emitCompoundValue(self, node, asn.left, asn.right, c, field.vt)
-                        else
-                            try expr_mod.emitValueCoerced(self, asn.right, field.vt);
-                        try self.writeIndent();
-                        try self.writer.print("{s}.{s} = {s};\n", .{ obj_code, field.zig_name, rhs });
+                        const lvalue = try std.fmt.allocPrint(a, "{s}.{s}", .{ obj_code, field.zig_name });
+                        try storePlace(self, node, lvalue, asn.right, compound, field.vt);
                         return;
                     }
                 }
@@ -178,28 +211,21 @@ pub fn emitIndexAssignment(
     const elem_t = obj_t.elem orelse {
         return self.failAt(node, "native backend cannot determine the element type of '{s}'", .{obj_t.display});
     };
-    const rhs = if (compound) |c|
-        try expr_mod.emitCompoundValue(self, node, asn.left, asn.right, c, elem_t.*)
-    else
-        try expr_mod.emitValueCoerced(self, asn.right, elem_t.*);
     const index_code = try expr_mod.emitI64Operand(self, index_node);
 
     self.counter += 1;
     const id = self.counter;
     const idx_name = try std.fmt.allocPrint(a, "lls_set_idx_{d}", .{id});
-    const rhs_name = try std.fmt.allocPrint(a, "lls_set_rhs_{d}", .{id});
     const fmt = try std.fmt.allocPrint(a, "{s} index out of bounds: {{d}} (len {{d}}); use len({s})", .{ word, use });
 
     try self.writeIndent();
     try self.writer.print("const {s}: i64 = {s};\n", .{ idx_name, index_code });
     try self.writeIndent();
-    try self.writer.print("const {s}: {s} = {s};\n", .{ rhs_name, elem_t.zig, rhs });
-    try self.writeIndent();
     try self.writer.print("if ({s} < 0 or {s} >= @as(i64, @intCast(({s}).len))) return rt.io.fail({s}, .{{ {s}, @as(i64, @intCast(({s}).len)) }});\n", .{
         idx_name, idx_name, obj_code, try self.zigString(fmt), idx_name, obj_code,
     });
-    try self.writeIndent();
-    try self.writer.print("{s}[@intCast({s})] = {s};\n", .{ obj_code, idx_name, rhs_name });
+    const lvalue = try std.fmt.allocPrint(a, "{s}[@intCast({s})]", .{ obj_code, idx_name });
+    try storePlace(self, node, lvalue, asn.right, compound, elem_t.*);
 }
 
 pub fn emitPlaceLvalue(self: *Emitter, node: *ast_mod.Node) ![]const u8 {
@@ -224,7 +250,7 @@ pub fn emitPlaceLvalue(self: *Emitter, node: *ast_mod.Node) ![]const u8 {
             if (target == .builtin) {
                 return self.failAt(node, "cannot assign to builtin member '{s}'", .{target.zigName()});
             }
-            const base = try emitPlaceLvalue(self, m.object);
+            const base = try emitPlaceBase(self, m.object);
             const obj_t = try self.valueType(m.object);
             const deref: []const u8 = if (obj_t.kind == .pointer) ".*" else "";
             return std.fmt.allocPrint(a, "({s}){s}.{s}", .{ base, deref, target.zigName() });
@@ -233,8 +259,11 @@ pub fn emitPlaceLvalue(self: *Emitter, node: *ast_mod.Node) ![]const u8 {
             if (!std.mem.eql(u8, u.operator, "*")) {
                 return self.failAt(node, "native backend only supports assigning to places", .{});
             }
+            // Hoist the pointer so `(*locate()).n += 1` calls `locate` once.
+            const ptr_t = try self.valueType(u.arg);
             const ptr_code = try expr_mod.emitExpr(self, u.arg);
-            return std.fmt.allocPrint(a, "({s}).*", .{ptr_code});
+            const stable = try hoistPlace(self, ptr_code, ptr_t.zig);
+            return std.fmt.allocPrint(a, "({s}).*", .{stable});
         },
         .index => |ix| {
             if (ix.is_slice) {
@@ -255,7 +284,7 @@ pub fn emitPlaceLvalue(self: *Emitter, node: *ast_mod.Node) ![]const u8 {
             const index_node = ix.index orelse return self.failAt(node, "expected index expression", .{});
             const index_code = try expr_mod.emitI64Operand(self, index_node);
             const obj_t_full = try self.valueType(ix.object);
-            var base = try emitPlaceLvalue(self, ix.object);
+            var base = try emitPlaceBase(self, ix.object);
             if (obj_t_full.kind == .pointer) {
                 base = try std.fmt.allocPrint(a, "({s}).*", .{base});
             }

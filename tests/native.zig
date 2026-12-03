@@ -850,6 +850,55 @@ test "native execution: null-coalescing and unary plus" {
     );
 }
 
+test "native execution: compound assignment evaluates the place once" {
+    const allocator = std.testing.allocator;
+    const src =
+        \\$i = 0;
+        \\$arr = [10, 20];
+        \\@func idx(): int {
+        \\    print("i");
+        \\    $k = i;
+        \\    i = i + 1;
+        \\    return k;
+        \\}
+        \\@struct Box { n: int; }
+        \\$box = Box { n: 1 };
+        \\@func locate(): *Box {
+        \\    print("l");
+        \\    return &box;
+        \\}
+        \\$bits = [15, 1];
+        \\$j = 0;
+        \\@func jdx(): int {
+        \\    print("j");
+        \\    $k = j;
+        \\    j = j + 1;
+        \\    return k;
+        \\}
+        \\pub @func main() {
+        \\    arr[idx()] += 5;
+        \\    print(arr[0], arr[1], i);
+        \\    (*locate()).n += 3;
+        \\    print(box.n);
+        \\    locate().n += 4;
+        \\    print(box.n);
+        \\    bits[jdx()] &= 7;
+        \\    print(bits[0], bits[1], j);
+        \\}
+    ;
+    try expectNativeStdout(allocator, src,
+        \\i
+        \\15 20 1
+        \\l
+        \\4
+        \\l
+        \\8
+        \\j
+        \\7 1 1
+        \\
+    );
+}
+
 test "native execution: bitwise, float arithmetic, and value @if capture" {
     const allocator = std.testing.allocator;
     const src =

@@ -185,7 +185,7 @@ Variables are updated using `=` or compound assignment operators:
 | `||=` | `a = a \|\| b` (short-circuit) |
 
 > [!NOTE]
-> Compound assignments are supported by the bytecode VM and the native backend. Arithmetic compounds lower through the same checked arithmetic as their expanded forms (`a += b` behaves like `a = a + b`), and bitwise/shift compounds lower directly. The native backend also supports `^=` / `**=` (power) and the short-circuiting `&&=` / `||=` through the equivalent binary operations.
+> Compound assignments are supported by the bytecode VM and the native backend. Arithmetic compounds lower through the same checked arithmetic as their expanded forms (`a += b` behaves like `a = a + b` when `a` is a name). On the native backend the place — the object and the index — is evaluated once, then that value is combined with the right-hand side and stored back. Bitwise and shift compounds lower directly. The native backend also supports `^=` / `**=` (power) and the short-circuiting `&&=` / `||=` through the equivalent binary operations.
 
 ---
 
