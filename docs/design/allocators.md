@@ -1,8 +1,8 @@
 # Design: Allocators over `mmap`
 
 Status: implemented. Covers `std/mem`, `std/mem/alloc`, `std/mem/pages`,
-`std/mem/arena`, and `std/mem/heap`. Native backend only, like the rest of the
-standard library.
+`std/mem/bump`, `std/mem/arena`, and `std/mem/heap`. Native backend only, like
+the rest of the standard library.
 
 Goal: one allocator interface that every allocator implements, one page
 primitive that every allocator can be composed on, and enough of a memory model
@@ -25,8 +25,10 @@ allocation. The first container is `std/list` (`List(T)`), which grows through
    whole pages and nothing else. Sub-page policy (bump pointers, free lists,
    size classes) belongs to the allocators above it. Alignments above the page
    size over-map and trim.
-4. **Two composers.** An **arena** asks a backing `Allocator` for chunks and
-   carves with a bump pointer (LIFO free, bulk `reset`/`deinit`). A **heap**
+4. **Three composers.** A **bump** allocator carves a caller-owned buffer
+   (LIFO free of the latest block, in-place resize, checkpoints). An **arena**
+   asks a backing `Allocator` for chunks and carves each chunk with a bump
+   (bulk `reset`/`deinit`, checkpoints that free newer chunks). A **heap**
    keeps segregated free lists for independent frees, with a large path for
    anything above the biggest size class.
 5. **Nothing is fixed size.** `reallocate` grows a block by moving it when the
@@ -163,25 +165,32 @@ back to allocate-copy-release.
 
 ---
 
-## 5. Composition (`std/mem/arena`)
+## 5. Composition (`std/mem/bump`, `std/mem/arena`)
+
+`std/mem/bump` is a bump allocator over a caller-owned `[]u8`. It does not grow
+and it does not free the buffer. Each allocation stores the previous cursor in
+a header immediately before the returned bytes, so `free` and `resize` succeed
+only for the latest block and a stack of frees restores alignment padding.
+`mark` / `rewind` checkpoint that cursor. `retarget` points the same cursor at
+a relocated copy of the buffer (what the arena uses when a chunk moves).
 
 The arena takes **any** `Allocator` as its backing store — the page primitive
 by default, but a test allocator, a bounded buffer, or another arena all work —
-and carves blocks with a bump pointer:
+and carves each chunk with a bump:
 
 ```
-[ Chunk header | payload ..................................... ]
-base            base+header                 base+header+cap
+[ Chunk header | Head | user | Head | user | ... ]
+base            payload
 ```
 
-* The header lives inside the backing block, so a chunk costs one allocation and
-  `deinit` can hand back the exact slice it received.
-* `allocate` carves the current chunk; when the block does not fit it maps a new
-  chunk of `max(next_chunk_size, size + header + align)` and pushes it on the
-  list. `next_chunk_size` starts at `chunk_size` and doubles after each fresh
-  chunk, capped at `MAX_CHUNK_SIZE` (4 MiB).
-* `free` rewinds the bump pointer **only** for the block on top of the stack
-  (padding-aware: it restores the pre-allocation offset, not `used - len`).
+* The chunk header (link, backing-block length, bump cursor) lives inside the
+  backing block, so a chunk costs one allocation and `deinit` can hand back the
+  exact slice it received. The per-block `Head` lives in the payload.
+* `allocate` carves the current chunk's bump; when the block does not fit it
+  maps a new chunk of `max(next_chunk_size, header + bump.reserve(size, align))`
+  and pushes it on the list. `next_chunk_size` starts at `chunk_size` and
+  doubles after each fresh chunk, capped at `MAX_CHUNK_SIZE` (4 MiB).
+* `free` rewinds the bump **only** for the latest block, header included.
   When that rewind frees a whole page of tail, the head chunk is shrunk through
   the backing allocator.
 * `resize` extends or shrinks the top block in place while it fits the chunk.
@@ -189,9 +198,10 @@ base            base+header                 base+header+cap
   itself is full, it asks the backing allocator to grow the whole chunk block;
   because the header and every live block live inside that block, a relocated
   mapping carries them all along and only the chunk link needs re-pointing.
-* `reset` rewinds every chunk, `discard`s page-aligned payload tails back to the
-  kernel, and restores `next_chunk_size` to `chunk_size`. `deinit` unmaps
-  everything. The arena is reusable after either.
+* `reset` rewinds every chunk's bump, `discard`s page-aligned payload tails back
+  to the kernel, and restores `next_chunk_size` to `chunk_size`. `deinit` unmaps
+  everything. `mark` / `rewind` drop chunks allocated after the mark and rewind
+  the marked chunk's bump. The arena is reusable after any of these.
 
 Composing a new allocator follows the same shape:
 
@@ -264,6 +274,7 @@ that fails.
 
 ## 8. Roadmap
 
+* [x] **Bump allocator** — `std/mem/bump`. Arenas carve each chunk with one.
 * [x] **Free list / size classes** — `std/mem/heap`.
 * [x] **Shrink-in-place for the arena** — head-chunk trim via backing `resize`.
 * [x] **Arena chunk doubling** — up to `MAX_CHUNK_SIZE`, with payload `discard` on `reset`.

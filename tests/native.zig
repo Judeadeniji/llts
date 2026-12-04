@@ -1860,6 +1860,22 @@ test "native execution: local binding shadows nested module alias member path" {
     , "null\n");
 }
 
+test "native execution: capture named c shadows module alias" {
+    const allocator = std.testing.allocator;
+    // `$c` is the syscall C module. A capture with that name must still be the
+    // unwrapped value, not the module.
+    try expectNativeStdout(allocator,
+        \\@const $c = @import("std/syscall/c");
+        \\@struct Box { n: i64; }
+        \\pub @func main() {
+        \\    $b: ?Box = Box { n: 4 };
+        \\    @if (b) |c| {
+        \\        print(c.n);
+        \\    }
+        \\}
+    , "4\n");
+}
+
 test "native compile-fail: method visibility and static call shape" {
     const allocator = std.testing.allocator;
     try expectCompileFail(allocator,
@@ -2628,5 +2644,162 @@ test "native execution: std size arithmetic fails closed" {
         allocator,
         src,
         "0 16 24 0\n1 1 7\n1 1\n1 -42\n1 -420\n",
+    );
+}
+
+test "native execution: std/mem bump allocator and arena checkpoints" {
+    const allocator = std.testing.allocator;
+    const src =
+        \\@const $mem = @import("std/mem");
+        \\
+        \\pub @func main() {
+        \\    $raw: [256]u8 = @zeroed([256]u8);
+        \\    $bp = mem.bump.init(raw[..]);
+        \\    print("init", bp.used() == 0, bp.remain() == 256);
+        \\    print("bad", bp.allocate(0, 8) == null, bp.allocate(4, 3) == null);
+        \\
+        \\    $a = bp.allocator();
+        \\    @if (bp.allocate(1, 1)) |b1| {
+        \\        print("align8", mem.alloc.is_aligned(mem.alloc.base_addr(b1), 8));
+        \\        $u1 = bp.used();
+        \\        @if (bp.allocate(1, 64)) |b2| {
+        \\            print("align64", mem.alloc.is_aligned(mem.alloc.base_addr(b2), 64));
+        \\            print("notop", mem.alloc.release(a, b1));
+        \\            print("kept", bp.used() > u1);
+        \\            print("top", mem.alloc.release(a, b2));
+        \\            print("pad", bp.used() == u1);
+        \\            print("again", mem.alloc.release(a, b1));
+        \\            print("empty", bp.used() == 0);
+        \\        } @else {
+        \\            print("b2-failed");
+        \\        }
+        \\    } @else {
+        \\        print("b1-failed");
+        \\    }
+        \\
+        \\    @if (mem.alloc.alloc(a, 16)) |t| {
+        \\        t[0] = 9;
+        \\        $old = mem.alloc.base_addr(t);
+        \\        @if (mem.alloc.try_resize(a, t, 40)) |g| {
+        \\            print("grow", g[0] == 9, mem.alloc.base_addr(g) == old, g.len == 40);
+        \\            @if (mem.alloc.try_resize(a, g, 4)) |s| {
+        \\                print("shrink", s.len == 4, s[0] == 9);
+        \\                @if (mem.alloc.alloc(a, 8)) |other| {
+        \\                    print("nostack", mem.alloc.try_resize(a, s, 16) == null);
+        \\                    print("oom", @isError(mem.alloc.alloc(a, 100000)));
+        \\                    print("live", s[0] == 9);
+        \\                    print(mem.alloc.release(a, other));
+        \\                    print(mem.alloc.release(a, s));
+        \\                } @else {
+        \\                    print("other-failed");
+        \\                }
+        \\            } @else {
+        \\                print("shrink-failed");
+        \\            }
+        \\        } @else {
+        \\            print("grow-failed");
+        \\        }
+        \\    } @else {
+        \\        print("t-failed");
+        \\    }
+        \\
+        \\    bp.reset();
+        \\    @if (bp.allocate(8, 8)) |d| {
+        \\        d[0] = 4;
+        \\        $used = bp.used();
+        \\        $m = bp.mark();
+        \\        @if (bp.allocate(8, 8)) |e| {
+        \\            $eaddr = mem.alloc.base_addr(e);
+        \\            e[0] = 5;
+        \\            print("rewind", bp.rewind(m), bp.used() == used, d[0] == 4);
+        \\            @if (bp.allocate(8, 8)) |f| {
+        \\                print("reuse", mem.alloc.base_addr(f) == eaddr);
+        \\            } @else {
+        \\                print("reuse-failed");
+        \\            }
+        \\        } @else {
+        \\            print("e-failed");
+        \\        }
+        \\    } @else {
+        \\        print("d-failed");
+        \\    }
+        \\
+        \\    $arn = mem.arena.init();
+        \\    defer arn.deinit();
+        \\    $al = arn.allocator();
+        \\    @if (mem.alloc.alloc(al, 24)) |first| {
+        \\        first[0] = 11;
+        \\        $early = arn.mark();
+        \\        @if (mem.alloc.alloc(al, 24)) |second| {
+        \\            second[0] = 22;
+        \\            $late = arn.mark();
+        \\            print("arn", arn.rewind(early), first[0]);
+        \\            print("stale", arn.rewind(late));
+        \\            @if (mem.alloc.alloc(al, 24)) |third| {
+        \\                third[0] = 33;
+        \\                print("lifo", mem.alloc.release(al, third), mem.alloc.release(al, first));
+        \\            } @else {
+        \\                print("third-failed");
+        \\            }
+        \\        } @else {
+        \\            print("second-failed");
+        \\        }
+        \\    } @else {
+        \\        print("first-failed");
+        \\    }
+        \\
+        \\    $page = mem.pages.init();
+        \\    $arn2 = mem.arena.init(page.allocator(), 4096);
+        \\    defer arn2.deinit();
+        \\    $a2 = arn2.allocator();
+        \\    @if (mem.alloc.alloc(a2, 3000)) |big| {
+        \\        big[0] = 7;
+        \\        big[2999] = 8;
+        \\        $mk = arn2.mark();
+        \\        @if (mem.alloc.alloc(a2, 3000)) |big2| {
+        \\            big2[0] = 1;
+        \\            print("chunk", arn2.rewind(mk), big[0], big[2999]);
+        \\            @if (mem.alloc.alloc(a2, 3000)) |big3| {
+        \\                big3[0] = 6;
+        \\                print("regrow", big3[0], big[0]);
+        \\            } @else {
+        \\                print("big3-failed");
+        \\            }
+        \\        } @else {
+        \\            print("big2-failed");
+        \\        }
+        \\    } @else {
+        \\        print("big-failed");
+        \\    }
+        \\}
+    ;
+    try expectNativeStdout(
+        allocator,
+        src,
+        \\init 1 1
+        \\bad 1 1
+        \\align8 1
+        \\align64 1
+        \\notop 0
+        \\kept 1
+        \\top 1
+        \\pad 1
+        \\again 1
+        \\empty 1
+        \\grow 1 1 1
+        \\shrink 1 1
+        \\nostack 1
+        \\oom 1
+        \\live 1
+        \\1
+        \\1
+        \\rewind 1 1 1
+        \\reuse 1
+        \\arn 1 11
+        \\stale 0
+        \\lifo 1 1
+        \\chunk 1 7 8
+        \\regrow 6 7
+        \\
     );
 }

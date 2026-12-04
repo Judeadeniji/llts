@@ -1,32 +1,34 @@
-# std/mem/arena — a bump allocator composed on any backing allocator.
+# std/mem/arena — growing chunks, each carved by a `std/mem/bump`.
 #
-# The arena is the first allocator built on the page primitive, and the shape
-# every later one should follow: it takes a backing `Allocator` (by default the
-# `std/mem/pages` one), asks it for large chunks, and carves small blocks out of
-# those chunks with a bump pointer. `free` is a bump-pointer rewind, so it only
-# succeeds for the most recent block; everything else is reclaimed in bulk by
-# `reset` or `deinit`.
+# The arena takes a backing `Allocator` (by default the shared page allocator),
+# asks it for large chunks, and hands each chunk's payload to a bump allocator.
+# `free` and `resize` are the bump's: they succeed only for the latest block in
+# the newest chunk. Everything else is reclaimed by `reset`, `rewind`, or
+# `deinit`.
 #
 # Layout of one chunk, inside the backing block:
 #
-#     [ Chunk header | payload ..................................... ]
-#     base            base+header                 base+header+cap
+#     [ Chunk header | Head | user | Head | user | ... ]
+#     base            payload
 #
-# The header carries the link and the block's real length, so `deinit` can hand
-# each block back to the backing allocator with the exact slice it received.
+# The chunk header holds the link, the backing block's real length, and the
+# bump cursor. Each user block's `Head` (inside the payload) stores the cursor
+# from before that block, so a stack of frees restores alignment padding.
+# `deinit` hands each backing block back with the exact slice the arena received.
 #
-# Growth policy: the first fresh chunk is `chunk_size` (or large enough for the
-# request); each later chunk doubles, capped at `MAX_CHUNK_SIZE`, so a long-lived
-# arena stops issuing page-sized requests. Shrinking the top block asks the
-# backing allocator to trim the head chunk when a whole page's worth of unused
-# tail appears. `reset` rewinds every bump pointer and `discard`s page-aligned
-# payload tails so the kernel can reclaim physical pages without unmapping.
+# Growth: the first fresh chunk is `chunk_size` (or large enough for the
+# request); each later chunk doubles, capped at `MAX_CHUNK_SIZE`. Shrinking the
+# top block asks the backing allocator to trim the head chunk when a whole
+# page of unused tail appears. `reset` rewinds every bump and `discard`s
+# page-aligned payload tails. `mark` / `rewind` drop chunks allocated after the
+# mark and rewind the marked chunk's bump.
 #
 # The methods on `Arena` delegate to top-level functions. The allocator thunks
-# (`arena_alloc`, `arena_free`, `arena_resize`) call those top-level functions
-# directly: a thunk reached only through a vtable cannot mark a method reachable.
+# call those functions directly: a thunk reached only through a vtable cannot
+# mark a method reachable.
 
 @const $alloc = @import("std/mem/alloc");
+@const $bump = @import("std/mem/bump");
 @const $pages = @import("std/mem/pages");
 @const $std = @import("std/core");
 
@@ -36,19 +38,24 @@ pub @const $DEFAULT_CHUNK_SIZE: usize = 64 * 1024;
 # Upper bound for successive chunk doubling.
 pub @const $MAX_CHUNK_SIZE: usize = 4 * 1024 * 1024;
 
-# Alignment of the payload after the header; keeps the first block word-aligned
-# and makes the bump arithmetic cheap.
+# Alignment of the chunk header. The payload after it stays similarly aligned.
 @const $HEADER_ALIGN: usize = 16;
 
 @struct Chunk {
     next: ?*Chunk;
-    base: usize;
-    len: usize;
-    cap: usize;
-    used: usize;
+    block_base: usize;
+    block_len: usize;
+    buf: bump.Bump;
 }
 
-# Header size, rounded so payloads start aligned.
+# Checkpoint. `chunk` is the address of the head chunk at the mark, or 0 when
+# the arena was empty. `deinit` and `reset` invalidate marks.
+pub @struct Mark {
+    chunk: usize;
+    end: usize;
+}
+
+# Header size, rounded so the payload starts aligned.
 @func header_size(): usize {
     return alloc.align_up(@as(usize, @sizeOf(Chunk)), HEADER_ALIGN);
 }
@@ -79,6 +86,22 @@ pub @struct Arena {
     # Unmap every chunk. The arena is empty afterwards and can be used again.
     pub @func deinit(self: *Arena) {
         arena_deinit(self);
+    }
+
+    # Cursor checkpoint. `rewind` restores it, freeing chunks allocated later.
+    pub @func mark(self: *Arena): Mark {
+        $chunk: usize = 0;
+        $end: usize = 0;
+        @if (self.head) |h| {
+            chunk = @as(usize, @addrOf(h));
+            end = bump.bump_used(&h.buf);
+        }
+        return Mark { chunk: chunk, end: end };
+    }
+
+    # Restore a `mark`. `false` when the mark is unknown or ahead of its chunk.
+    pub @func rewind(self: *Arena, m: Mark): bool {
+        return arena_rewind(self, m);
     }
 }
 
@@ -120,63 +143,102 @@ pub @func interface(self: *Arena): alloc.Allocator {
     };
 }
 
-pub @func arena_allocate(self: *Arena, size: usize, align: usize): ?[]u8 {
-    @if (size == 0 || align == 0) {
-        return null;
+@func high(n: usize): bool {
+    $sign: usize = 1 << 63;
+    return (n & sign) != 0;
+}
+
+@func pow2(n: usize): bool {
+    @if (n == 0) {
+        return false;
     }
-    @if ((align & (align - 1)) != 0) {
-        return null;
-    }
-    @if (self.head) |head| {
-        $slot = carve(head, size, align);
-        @if (slot) |block| {
-            return block;
-        }
-    }
+    return (n & (n - 1)) == 0;
+}
+
+# Free `block` back to the backing allocator.
+@func release_block(self: *Arena, base: usize, len: usize) {
+    $block: []u8 = @sliceOf(@ptrFromInt(*u8, base), len);
+    _ = self.backing.free(self.backing.ctx, block);
+}
+
+# Install `bytes` as the new head chunk. The block is freed when it cannot
+# hold a chunk header.
+@func link_chunk(self: *Arena, bytes: []u8): ?*Chunk {
+    $blen = alloc.length(bytes);
     $hs = header_size();
-    @if (alloc.sum(size, hs)) |with_header| {
-        @if (alloc.sum(with_header, align)) |need| {
+    @if (high(blen) || blen < hs) {
+        _ = self.backing.free(self.backing.ctx, bytes);
+        return null;
+    }
+    $base = alloc.base_addr(bytes);
+    @if (high(base)) {
+        _ = self.backing.free(self.backing.ctx, bytes);
+        return null;
+    }
+    $payload_len = blen - hs;
+    @if (alloc.sum(base, hs)) |payload| {
+        $slice: []u8 = @sliceOf(@ptrFromInt(*u8, payload), payload_len);
+        $chunk: *Chunk = @ptrFromInt(*Chunk, base);
+        chunk.next = self.head;
+        chunk.block_base = base;
+        chunk.block_len = blen;
+        chunk.buf = bump.init(slice);
+        self.head = chunk;
+        return chunk;
+    }
+    _ = self.backing.free(self.backing.ctx, bytes);
+    return null;
+}
+
+# Double the next growth step, capped, and never below the configured size.
+# A product that does not fit stops at the cap instead of trapping.
+@func bump_growth(self: *Arena) {
+    @if (alloc.prod(self.next_chunk_size, 2)) |doubled| {
+        @if (doubled > MAX_CHUNK_SIZE) {
+            self.next_chunk_size = MAX_CHUNK_SIZE;
+        } @else {
+            @if (doubled < self.chunk_size) {
+                self.next_chunk_size = self.chunk_size;
+            } @else {
+                self.next_chunk_size = doubled;
+            }
+        }
+    } @else {
+        self.next_chunk_size = MAX_CHUNK_SIZE;
+    }
+}
+
+@func grow_chunk(self: *Arena, size: usize, align: usize): ?[]u8 {
+    @if (bump.reserve(size, align)) |payload_need| {
+        $hs = header_size();
+        @if (alloc.sum(hs, payload_need)) |need| {
             $want = self.next_chunk_size;
             @if (need > want) {
                 want = need;
             }
             $block = alloc.allocate_aligned(self.backing, want, HEADER_ALIGN);
             @if (block) |bytes| {
-                $blen = std.len(bytes);
-                @if (blen < hs) {
-                    _ = self.backing.free(self.backing.ctx, bytes);
-                    return null;
+                @if (link_chunk(self, bytes)) |chunk| {
+                    bump_growth(self);
+                    return bump.bump_allocate(&chunk.buf, size, align);
                 }
-                $base = alloc.base_addr(bytes);
-                $chunk: *Chunk = @ptrFromInt(*Chunk, base);
-                chunk.next = self.head;
-                chunk.base = base;
-                chunk.len = blen;
-                chunk.cap = blen - hs;
-                chunk.used = 0;
-                self.head = chunk;
-                # Double the next growth step, capped so a long-lived arena does not
-                # keep issuing tiny requests — and never shrink the step below the
-                # caller's configured `chunk_size`. A product that does not fit
-                # stops at the cap instead of trapping.
-                @if (alloc.prod(self.next_chunk_size, 2)) |doubled| {
-                    @if (doubled > MAX_CHUNK_SIZE) {
-                        self.next_chunk_size = MAX_CHUNK_SIZE;
-                    } @else {
-                        @if (doubled < self.chunk_size) {
-                            self.next_chunk_size = self.chunk_size;
-                        } @else {
-                            self.next_chunk_size = doubled;
-                        }
-                    }
-                } @else {
-                    self.next_chunk_size = MAX_CHUNK_SIZE;
-                }
-                return carve(chunk, size, align);
             }
         }
     }
     return null;
+}
+
+pub @func arena_allocate(self: *Arena, size: usize, align: usize): ?[]u8 {
+    @if (size == 0 || !pow2(align)) {
+        return null;
+    }
+    @if (self.head) |head| {
+        $slot = bump.bump_allocate(&head.buf, size, align);
+        @if (slot) |block| {
+            return block;
+        }
+    }
+    return grow_chunk(self, size, align);
 }
 
 pub @func arena_reset(self: *Arena) {
@@ -185,12 +247,12 @@ pub @func arena_reset(self: *Arena) {
     $hs = header_size();
     @for (true) {
         @if (cur) |chunk| {
-            chunk.used = 0;
+            bump.bump_reset(&chunk.buf);
             # Discard page-aligned payload tails. The first page that still
             # holds the header stays mapped and resident; the rest can return
             # to the kernel until the next touch.
-            @if (alloc.sum(chunk.base, hs)) |payload| {
-                @if (alloc.sum(chunk.base, chunk.len)) |end| {
+            @if (alloc.sum(chunk.block_base, hs)) |payload| {
+                @if (alloc.sum(chunk.block_base, chunk.block_len)) |end| {
                     $discard_from = alloc.align_up(payload, ps);
                     @if (discard_from < end && discard_from >= payload) {
                         $tail: []u8 = @sliceOf(@ptrFromInt(*u8, discard_from), end - discard_from);
@@ -211,8 +273,7 @@ pub @func arena_deinit(self: *Arena) {
     @for (true) {
         @if (cur) |chunk| {
             $next: ?*Chunk = chunk.next;
-            $block: []u8 = @sliceOf(@ptrFromInt(*u8, chunk.base), chunk.len);
-            _ = self.backing.free(self.backing.ctx, block);
+            release_block(self, chunk.block_base, chunk.block_len);
             cur = next;
         } @else {
             break;
@@ -222,159 +283,164 @@ pub @func arena_deinit(self: *Arena) {
     self.next_chunk_size = self.chunk_size;
 }
 
-# Bump `size` bytes out of `chunk`, or `null` when it does not fit.
-@func carve(chunk: *Chunk, size: usize, align: usize): ?[]u8 {
-    $hs = header_size();
-    @if (alloc.sum(chunk.base, hs)) |payload| {
-        @if (alloc.sum(payload, chunk.used)) |cursor| {
-            $start = alloc.align_up(cursor, align);
-            @if (start < cursor) {
-                return null;
+@func find_chunk(self: *Arena, addr: usize): ?*Chunk {
+    $cur: ?*Chunk = self.head;
+    @for (true) {
+        @if (cur) |found| {
+            @if (@as(usize, @addrOf(found)) == addr) {
+                return found;
             }
-            $offset = start - payload;
-            @if (offset > chunk.cap || size > chunk.cap - offset) {
-                return null;
-            }
-            @if (alloc.sum(offset, size)) |used| {
-                chunk.used = used;
-                return @sliceOf(@ptrFromInt(*u8, start), size);
-            }
+            cur = found.next;
+        } @else {
+            return null;
         }
     }
     return null;
 }
 
-# Ask the backing allocator to trim unused whole pages from the tail of `chunk`.
-# Only the head chunk is eligible: older chunks may still hold live blocks.
-@func maybe_shrink_chunk(self: *Arena, chunk: *Chunk) {
-    $ps = pages.page_size();
-    $hs = header_size();
-    @if (alloc.sum(hs, chunk.used)) |live| {
-    $keep = alloc.align_up(live, ps);
-    @if (keep >= chunk.len || keep < live) {
-        return;
-    }
-    $old_block: []u8 = @sliceOf(@ptrFromInt(*u8, chunk.base), chunk.len);
-    $shrunk = self.backing.resize(self.backing.ctx, old_block, keep, HEADER_ALIGN);
-    @if (shrunk) |nb| {
-        $new_base = alloc.base_addr(nb);
-        $new_len = std.len(nb);
-        @if (new_len >= live) {
-            $moved: *Chunk = @ptrFromInt(*Chunk, new_base);
-            moved.base = new_base;
-            moved.len = new_len;
-            moved.cap = new_len - hs;
-            # `used` and `next` are already correct inside the (possibly moved) header.
-            self.head = moved;
-        }
-    }
-    }
-}
-
-@func arena_alloc(ctx: *u8, size: usize, align: usize): ?[]u8 {
-    $self = alloc.ctx_ref(Arena, ctx);
-    return arena_allocate(self, size, align);
-}
-
-# Rewind the bump pointer only when `block` is the block on top of the stack.
-@func arena_free(ctx: *u8, block: []u8): bool {
-    $len = alloc.length(block);
-    @if (len == 0) {
-        return false;
-    }
-    $self = alloc.ctx_ref(Arena, ctx);
-    @if (self.head) |head| {
-        $hs = header_size();
-        $addr = alloc.base_addr(block);
-        @if (alloc.sum(head.base, hs)) |origin| {
-            @if (alloc.sum(origin, head.used)) |top| {
-                @if (alloc.sum(addr, len)) |end| {
-                    @if (end == top && addr >= origin) {
-                        head.used = addr - origin;
-                        maybe_shrink_chunk(self, head);
-                        return true;
-                    }
-                }
+# Pop chunks until `target` is the head. `target` stays mapped.
+@func drop_newer(self: *Arena, target: *Chunk): bool {
+    @for (true) {
+        @if (self.head) |head| {
+            @if (@as(usize, @addrOf(head)) == @as(usize, @addrOf(target))) {
+                return true;
             }
+            $next: ?*Chunk = head.next;
+            release_block(self, head.block_base, head.block_len);
+            self.head = next;
+        } @else {
+            return false;
         }
     }
     return false;
 }
 
-# Resize in place when `block` is the block on top of the stack.
+pub @func arena_rewind(self: *Arena, m: Mark): bool {
+    @if (m.chunk == 0) {
+        @if (m.end != 0) {
+            return false;
+        }
+        arena_deinit(self);
+        return true;
+    }
+    @if (find_chunk(self, m.chunk)) |target| {
+        @if (high(m.end) || m.end > bump.bump_used(&target.buf)) {
+            return false;
+        }
+        @if (!drop_newer(self, target)) {
+            return false;
+        }
+        return bump.bump_rewind_to(&target.buf, m.end);
+    }
+    return false;
+}
+
+# Ask the backing allocator to trim unused whole pages from the tail of `chunk`.
+# Only the head chunk is eligible: older chunks may still hold live blocks.
+# A resize that moves the block is adopted so `head` does not keep the old address.
+@func maybe_shrink_chunk(self: *Arena, chunk: *Chunk) {
+    $ps = pages.page_size();
+    $hs = header_size();
+    $used = bump.bump_used(&chunk.buf);
+    @if (alloc.sum(hs, used)) |live| {
+        $keep = alloc.align_up(live, ps);
+        @if (keep >= chunk.block_len || keep < live) {
+            return;
+        }
+        $old_base = chunk.block_base;
+        $old_len = chunk.block_len;
+        $old_block: []u8 = @sliceOf(@ptrFromInt(*u8, old_base), old_len);
+        $shrunk = self.backing.resize(self.backing.ctx, old_block, keep, HEADER_ALIGN);
+        @if (shrunk) |nb| {
+            adopt_block(self, nb);
+        }
+    }
+}
+
+# `nb` replaces the head chunk's backing block. The bump keeps its cursor when
+# the new payload still covers it.
+@func adopt_block(self: *Arena, nb: []u8) {
+    $new_base = alloc.base_addr(nb);
+    $new_len = alloc.length(nb);
+    $moved: *Chunk = @ptrFromInt(*Chunk, new_base);
+    moved.block_base = new_base;
+    moved.block_len = new_len;
+    self.head = moved;
+    $hs = header_size();
+    @if (high(new_base) || high(new_len) || new_len < hs) {
+        return;
+    }
+    $payload_len = new_len - hs;
+    @if (alloc.sum(new_base, hs)) |payload| {
+        _ = bump.bump_retarget(&moved.buf, payload, payload_len);
+    }
+}
+
+@func arena_alloc(ctx: *u8, size: usize, align: usize): ?[]u8 {
+    return arena_allocate(alloc.ctx_ref(Arena, ctx), size, align);
+}
+
+# Rewind the bump only when `block` is the latest block in the head chunk.
+@func arena_free(ctx: *u8, block: []u8): bool {
+    $self = alloc.ctx_ref(Arena, ctx);
+    @if (self.head) |head| {
+        @if (bump.bump_free(&head.buf, block)) {
+            maybe_shrink_chunk(self, head);
+            return true;
+        }
+    }
+    return false;
+}
+
+# Resize in place when `block` is the latest block. When the head chunk is too
+# small, grow that chunk through the backing allocator. A move carries every
+# live block along; only the chunk link is re-seated.
 @func arena_resize(ctx: *u8, block: []u8, new_size: usize, align: usize): ?[]u8 {
     $len = alloc.length(block);
-    @if (len == 0 || new_size == 0 || align == 0) {
-        return null;
-    }
-    @if ((align & (align - 1)) != 0) {
+    @if (len == 0 || new_size == 0 || !pow2(align)) {
         return null;
     }
     $self = alloc.ctx_ref(Arena, ctx);
     @if (self.head) |head| {
-        $hs = header_size();
+        @if (!bump.bump_is_top(&head.buf, block)) {
+            return null;
+        }
         $addr = alloc.base_addr(block);
-        $base = head.base;
-        $used = head.used;
-        $cap = head.cap;
-        @if (alloc.sum(base, hs)) |origin| {
-        @if (alloc.sum(origin, used)) |top| {
-        @if (alloc.sum(addr, len)) |end| {
-        @if (end == top && alloc.is_aligned(addr, align)) {
-            $start_used = addr - origin;
+        @if (bump.bump_offset(&head.buf, addr)) |off| {
             @if (new_size <= len) {
-                @if (alloc.sum(start_used, new_size)) |shrunk_used| {
-                    head.used = shrunk_used;
+                @if (bump.bump_resize(&head.buf, block, new_size, align)) |_shrunk| {
                     maybe_shrink_chunk(self, head);
                     @if (self.head) |fresh| {
-                        @if (alloc.sum(fresh.base, hs)) |fresh_origin| {
-                            @if (alloc.sum(fresh_origin, start_used)) |new_addr| {
-                                return @sliceOf(@ptrFromInt(*u8, new_addr), new_size);
-                            }
+                        @if (alloc.sum(bump.bump_base(&fresh.buf), off)) |new_addr| {
+                            return @sliceOf(@ptrFromInt(*u8, new_addr), new_size);
                         }
                     }
                 }
                 return null;
             }
-            $extra = new_size - len;
-            @if (alloc.sum(used, extra)) |grown_used| {
-                @if (grown_used <= cap) {
-                    head.used = grown_used;
-                    return @sliceOf(@ptrFromInt(*u8, addr), new_size);
-                }
-                # The chunk is full: ask the backing allocator to grow the whole
-                # chunk block. Every live block, the header included, lives inside
-                # that block, so a moved block carries them all with it. `head` is
-                # not touched after the call — a move unmaps the address it holds.
-                @if (alloc.sum(hs, grown_used)) |want| {
-                    $chunk_len = head.len;
-                    $old_block: []u8 = @sliceOf(@ptrFromInt(*u8, base), chunk_len);
-                    $grown = self.backing.resize(self.backing.ctx, old_block, want, HEADER_ALIGN);
-                    @if (grown) |nb| {
-                        $new_base = alloc.base_addr(nb);
-                        $new_len = std.len(nb);
-                        @if (new_len >= hs) {
-                            $new_cap = new_len - hs;
-                            @if (new_cap >= grown_used) {
-                                $moved: *Chunk = @ptrFromInt(*Chunk, new_base);
-                                moved.base = new_base;
-                                moved.len = new_len;
-                                moved.cap = new_cap;
-                                moved.used = grown_used;
-                                self.head = moved;
-                                @if (alloc.sum(new_base, hs)) |new_origin| {
-                                    @if (alloc.sum(new_origin, start_used)) |start| {
-                                        return @sliceOf(@ptrFromInt(*u8, start), new_size);
-                                    }
+            @if (bump.bump_resize(&head.buf, block, new_size, align)) |grown| {
+                return grown;
+            }
+            @if (alloc.sum(off, new_size)) |grown_end| {
+                @if (!high(grown_end)) {
+                    $hs = header_size();
+                    @if (alloc.sum(hs, grown_end)) |want| {
+                        $base = head.block_base;
+                        $chunk_len = head.block_len;
+                        $old_block: []u8 = @sliceOf(@ptrFromInt(*u8, base), chunk_len);
+                        $grown_block = self.backing.resize(self.backing.ctx, old_block, want, HEADER_ALIGN);
+                        @if (grown_block) |nb| {
+                            adopt_block(self, nb);
+                            @if (self.head) |fresh| {
+                                @if (alloc.sum(bump.bump_base(&fresh.buf), off)) |user| {
+                                    $view: []u8 = @sliceOf(@ptrFromInt(*u8, user), len);
+                                    return bump.bump_resize(&fresh.buf, view, new_size, align);
                                 }
                             }
                         }
                     }
                 }
             }
-        }
-        }
-        }
         }
     }
     return null;

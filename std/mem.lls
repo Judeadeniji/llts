@@ -20,7 +20,8 @@
 #     typed `create` / `alloc_slice` convenience layer (`AllocError` on OOM).
 #   * `mem.pages` — the mmap page primitive (`map`, `unmap`, `discard`,
 #     `map_aligned`) and the `PageAllocator` reference implementation.
-#   * `mem.arena` — a bump allocator that composes on any backing `Allocator`.
+#   * `mem.bump` — a fixed-buffer bump allocator (LIFO free, checkpoints).
+#   * `mem.arena` — growing chunks, each carved by a bump allocator.
 #   * `mem.heap` — size-class freelist allocator for independent frees.
 #
 # Only types and constants are re-exported here. Functions stay reachable
@@ -29,12 +30,14 @@
 
 pub @const $alloc = @import("std/mem/alloc");
 pub @const $pages = @import("std/mem/pages");
+pub @const $bump = @import("std/mem/bump");
 pub @const $arena = @import("std/mem/arena");
 pub @const $heap = @import("std/mem/heap");
 
 pub @alias Allocator = alloc.Allocator;
 pub @alias AllocError = alloc.AllocError;
 pub @alias PageAllocator = pages.PageAllocator;
+pub @alias Bump = bump.Bump;
 pub @alias Arena = arena.Arena;
 pub @alias Heap = heap.Heap;
 pub @alias Mapping = pages.Mapping;

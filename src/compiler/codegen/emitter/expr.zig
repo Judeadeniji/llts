@@ -2397,13 +2397,26 @@ pub fn containsStruct(t: ValType) bool {
     };
 }
 
+/// True when `object` is a local, parameter, or capture that is not itself a
+/// module value. Those names shadow a nested module alias (`$c`, `$list`).
+fn localShadowsAlias(self: *Emitter, object: *ast_mod.Node) bool {
+    if (object.* != .primary) return false;
+    if (object.primary.kind != .identifier and object.primary.kind != .register) return false;
+    const b = self.lookupBindingOptional(object.primary.name) orelse return false;
+    return b.module_path == null;
+}
+
 pub fn resolveMemberField(self: *Emitter, node: *ast_mod.Node, m: *const ast_mod.Member) !?MemberTarget {
     if (m.property.* != .primary) return null;
     if (from_ast.resolveErrorSetName(self.state, m.object) != null) return null;
     if (m.object.* == .primary and self.state.error_sets.contains(m.object.primary.name)) return null;
     // `mod.CONST` / `mod.Type` are static paths, not fields of a value; the
-    // caller emits them through the qualified global binding.
-    if ((path_mod.tryResolveStaticPath(self.state, node) catch null) != null) return null;
+    // caller emits them through the qualified global binding. A local or
+    // capture with the same name (`@if (opt) |c|` while `$c` is a nested
+    // module alias) is a value, not that module.
+    if (!localShadowsAlias(self, m.object)) {
+        if ((path_mod.tryResolveStaticPath(self.state, node) catch null) != null) return null;
+    }
     // `Enum` / `lib.Enum` names a type, and `Enum.Variant` / `lib.Enum.Variant`
     // is a constant, not a field-bearing value.
     if (from_ast.resolveEnumName(self.state, node) != null) return null;
@@ -2510,19 +2523,22 @@ pub fn emitMember(self: *Emitter, node: *ast_mod.Node, m: *const ast_mod.Member)
     if (m.property.* == .primary) {
         // `mod.CONST` / `mod.sub.CONST`: module globals are emitted under their
         // qualified `module::NAME` keys, so read the emitted binding directly.
-        if ((path_mod.tryResolveStaticPath(self.state, node) catch null)) |import_key| {
-            if (self.state.externs.get(import_key)) |ext| {
-                if (ext.kind == .data) return self.zigIdentifier(ext.symbol);
-            }
-            if (self.globals.get(import_key)) |g| return g.zig_name;
-            // Module function value: `mod.add` as a first-class `@func` handle.
-            if (self.state.functions.contains(import_key)) {
-                if (self.recordedType(node)) |rec_ir| {
-                    if (ir.peelDefined(rec_ir) == .func) {
-                        try self.trampolines_needed.put(import_key, {});
-                        const vt = try self.valueType(node);
-                        const zname = try self.fnName(import_key);
-                        return std.fmt.allocPrint(a, "{s}{{ .env = null, .call = lls_trampoline_{s} }}", .{ vt.zig, zname });
+        // Skip this when the object is a local that only shares the alias's name.
+        if (!localShadowsAlias(self, m.object)) {
+            if ((path_mod.tryResolveStaticPath(self.state, node) catch null)) |import_key| {
+                if (self.state.externs.get(import_key)) |ext| {
+                    if (ext.kind == .data) return self.zigIdentifier(ext.symbol);
+                }
+                if (self.globals.get(import_key)) |g| return g.zig_name;
+                // Module function value: `mod.add` as a first-class `@func` handle.
+                if (self.state.functions.contains(import_key)) {
+                    if (self.recordedType(node)) |rec_ir| {
+                        if (ir.peelDefined(rec_ir) == .func) {
+                            try self.trampolines_needed.put(import_key, {});
+                            const vt = try self.valueType(node);
+                            const zname = try self.fnName(import_key);
+                            return std.fmt.allocPrint(a, "{s}{{ .env = null, .call = lls_trampoline_{s} }}", .{ vt.zig, zname });
+                        }
                     }
                 }
             }
