@@ -850,6 +850,26 @@ test "native execution: null-coalescing and unary plus" {
     );
 }
 
+test "native execution: print folded integers and enum tags" {
+    const allocator = std.testing.allocator;
+    const src =
+        \\@enum Color { Red, Green, Blue }
+        \\pub @func main() {
+        \\    $x = Color.Red;
+        \\    print(x, @nameOf(x));
+        \\    print(Color.Green, Color.Blue);
+        \\    print(Color.Red == 0, Color.Green == Color.Blue);
+        \\    $n = @if (true) { break 1; } @else { break 2; };
+        \\    print(n);
+        \\    @switch (Color.Red) {
+        \\        Color.Red => { print(Color.Red); },
+        \\        @else => { print(-1); },
+        \\    }
+        \\}
+    ;
+    try expectNativeStdout(allocator, src, "0 Red\n1 2\n1 0\n1\n0\n");
+}
+
 test "native execution: compound assignment evaluates the place once" {
     const allocator = std.testing.allocator;
     const src =

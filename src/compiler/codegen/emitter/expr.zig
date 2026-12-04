@@ -848,7 +848,15 @@ pub fn emitCall(self: *Emitter, node: *ast_mod.Node, c: *const ast_mod.Call) any
                 try args_buf.append(a, std.fmt.allocPrint(a, "@as(?u8, {s})", .{try emitExpr(self, arg)}) catch unreachable);
                 continue;
             }
-            try args_buf.append(a, try emitStrongCoercion(self, arg, at));
+            // `print` supplies the runtime type. A folded enum tag, comparison,
+            // or numeric literal is otherwise a Zig `comptime_int` / `comptime_float`.
+            const raw = try emitStrongCoercion(self, arg, at);
+            if (at.kind == .int or at.kind == .float or at.kind == .bool) {
+                const zig_ty = if (std.mem.eql(u8, at.zig, "bool")) "u1" else at.zig;
+                try args_buf.append(a, try std.fmt.allocPrint(a, "@as({s}, {s})", .{ zig_ty, raw }));
+            } else {
+                try args_buf.append(a, raw);
+            }
         }
         const args_joined = try std.mem.join(a, ", ", args_buf.items);
         return std.fmt.allocPrint(a, "(try rt.print.print(ctx, .{{{s}}}))", .{args_joined});
@@ -1162,8 +1170,9 @@ fn emitMethodCall(self: *Emitter, node: *ast_mod.Node, c: *const ast_mod.Call) !
 pub fn emitComparison(self: *Emitter, node: *ast_mod.Node, b: *const ast_mod.Binary) ![]const u8 {
     const a = self.arena.allocator();
     const raw = try emitComparisonBool(self, node, b);
-    // `bool` is an alias for `u1`: comparisons evaluate to the bit.
-    return std.fmt.allocPrint(a, "@intFromBool({s})", .{raw});
+    // `bool` is an alias for `u1`. `@intFromBool` of a comptime-known
+    // condition is a `comptime_int`, which `print` and other sinks reject.
+    return std.fmt.allocPrint(a, "@as(u1, @intFromBool({s}))", .{raw});
 }
 
 fn emitComparisonBool(self: *Emitter, node: *ast_mod.Node, b: *const ast_mod.Binary) ![]const u8 {
@@ -2464,7 +2473,8 @@ pub fn emitMember(self: *Emitter, node: *ast_mod.Node, m: *const ast_mod.Member)
             const value = ed.variants.get(variant) orelse {
                 return self.failAt(node, "native backend cannot resolve enum variant '{s}'", .{variant});
             };
-            return std.fmt.allocPrint(a, "{d}", .{value});
+            // A bare integer is a Zig `comptime_int`, which `print` rejects.
+            return std.fmt.allocPrint(a, "@as(i64, {d})", .{value});
         }
         if (self.state.error_sets.get(object_name)) |ed| {
             if (ed.variants.contains(member_name)) {
@@ -2484,7 +2494,7 @@ pub fn emitMember(self: *Emitter, node: *ast_mod.Node, m: *const ast_mod.Member)
                 const value = ed.variants.get(variant) orelse {
                     return self.failAt(node, "native backend cannot resolve enum variant '{s}'", .{variant});
                 };
-                return std.fmt.allocPrint(a, "{d}", .{value});
+                return std.fmt.allocPrint(a, "@as(i64, {d})", .{value});
             }
         }
         if (from_ast.resolveErrorSetName(self.state, m.object)) |esname| {
