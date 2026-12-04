@@ -5,13 +5,15 @@
 # `Allocator` from `allocator()`. `reset` rewinds the cursor. Freeing the
 # buffer is the caller's job (an arena does that for each chunk).
 #
-# Every allocation stores a header immediately before the returned bytes:
-# the previous cursor, and the block's size. `free` and `resize` succeed only
-# for that exact latest slice. Freeing it restores the cursor, including the
-# alignment padding in front of the header, so a stack of frees works in
-# reverse order. A shorter or shifted slice (`block[k..]`) does not match the
-# stored size, so it returns `false` / `null` and leaves the cursor alone.
-# An empty slice is not a block, matching `alloc.free`.
+# Every allocation stores a 16-byte header (two `usize`s on 64-bit) immediately
+# before the returned bytes: the previous cursor, and the block's size. `free`
+# and `resize` succeed only for that exact latest slice. Freeing it restores
+# the cursor, including the alignment padding in front of the header, so a
+# stack of frees works in reverse order. A shorter or shifted slice
+# (`block[k..]`) is rejected unless the bytes it would read as a header happen
+# to look like one (matching size and a plausible `prev`); otherwise it returns
+# `false` / `null` and leaves the cursor alone. An empty slice is not a block,
+# matching `alloc.free`.
 #
 # `mark` / `rewind` checkpoint the cursor. A mark is just a previous `used()`
 # value; rewinding into the middle of a live block, or rewinding a mark taken
@@ -23,13 +25,14 @@
 # holds this by aligning every chunk the same way. A base or cap at or above
 # `2^63` leaves the bump untouched and returns `false`. A cap that no longer
 # covers `end` still stores the new base and cap, then rewinds `end` to 0, so
-# the old cursor is not applied to a shorter mapping.
+# the old cursor is not applied to a shorter mapping. The arena treats that
+# `false` as "every live block in the chunk is invalid".
 #
 # Callers use the methods on `Bump` and the `Allocator` from `allocator()`.
 # `bump_allocate`, `bump_free`, `bump_resize`, `bump_retarget`, and the other
 # `bump_*` functions are the same operations for a composer in another module.
 # Vtable thunks call those functions: a thunk cannot mark a method reachable.
-# `probe` is the native-test edge check, not a caller API.
+# `probe` is the native-test edge check (0 = ok), not a caller API.
 #
 # Sizes at or above `2^63` fail closed. Checked arithmetic treats them as
 # negative, so this layer refuses them instead of trapping.
@@ -111,6 +114,7 @@ pub @func init(buf: []u8): Bump {
 
 # Worst-case payload bytes for one `size`/`align` block (header plus padding).
 # `null` when the request is invalid or the sum does not fit in `usize`.
+# Same `user_align` / `high(ua)` gate as `place`; keep them in lockstep.
 pub @func reserve(size: usize, align: usize): ?usize {
     @if (size == 0 || !pow2(align)) {
         return null;
@@ -238,12 +242,19 @@ pub @func bump_base(self: *Bump): usize {
 
 # Header of `block` when that slice is exactly the live top allocation.
 # `Head.size` rejects a front-trimmed or otherwise shortened view of it.
+# The user address is checked for `Head` alignment before the header is read:
+# `hs` is a multiple of that alignment, so a shifted slice cannot trap on a
+# misaligned `*Head`.
 @func top_head(self: *Bump, block: []u8): ?*Head {
     $len = alloc.length(block);
     @if (len == 0 || high(self.base) || high(self.end)) {
         return null;
     }
     $addr = alloc.base_addr(block);
+    $ha: usize = @as(usize, @alignOf(Head));
+    @if (!alloc.is_aligned(addr, ha)) {
+        return null;
+    }
     @if (alloc.sum(self.base, self.end)) |end_addr| {
         @if (alloc.sum(addr, len)) |block_end| {
             @if (block_end != end_addr || addr < self.base) {
@@ -272,9 +283,9 @@ pub @func bump_is_top(self: *Bump, block: []u8): bool {
 }
 
 # Layout of one block at the current cursor. `null` writes nothing.
-# `high(min_off)` and `delta >= ua` stay after the range checks: `sum` of two
-# in-range values can still set the sign bit, and a pad of `ua` or more means
-# `align_up` did not round.
+# `high(ua)` matches `reserve`. `high(min_off)` and `delta >= ua` stay after
+# the range checks: `sum` of two in-range values can still set the sign bit,
+# and a pad of `ua` or more means `align_up` did not round.
 @func place(self: *Bump, size: usize, align: usize): ?Place {
     @if (size == 0 || !pow2(align)) {
         return null;
@@ -369,25 +380,26 @@ pub @func bump_resize(self: *Bump, block: []u8, new_size: usize, align: usize): 
     return null;
 }
 
-# Refuse cursors at or above `2^63` without writing a header. The native test
-# calls this; it is not part of the caller API. Fields stay private, so only
-# this module can build those bumps.
-pub @func probe(): bool {
+# Refuse cursors at or above `2^63` without writing a header. Returns `0` on
+# success, or the failing case index (`1` huge base, `2` base that lands
+# `min_addr` on `2^63`, `3` huge `end`). Fields stay private, so only this
+# module can build those bumps; the native test is the only intended caller.
+pub @func probe(): usize {
     $huge: usize = 1 << 63;
     $hi = Bump { base: huge, cap: 32, end: 0 };
     @if (bump_allocate(&hi, 8, 8) != null || hi.end != 0) {
-        return false;
+        return 1;
     }
     $near = huge -% head_size();
     $edge = Bump { base: near, cap: 64, end: 0 };
     @if (bump_allocate(&edge, 8, 8) != null || edge.end != 0) {
-        return false;
+        return 2;
     }
     $bad = Bump { base: 0, cap: 32, end: huge };
     @if (bump_allocate(&bad, 8, 8) != null || bad.end != huge) {
-        return false;
+        return 3;
     }
-    return true;
+    return 0;
 }
 
 @func valloc(ctx: *u8, size: usize, align: usize): ?[]u8 {

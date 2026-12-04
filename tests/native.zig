@@ -2797,12 +2797,22 @@ test "native execution: std/mem bump allocator and arena checkpoints" {
         \\                        @memset(blk, 0);
         \\                        $kept = bp.used();
         \\                        print("trim", mem.alloc.release(a, blk[8..]), bp.used() == kept);
+        \\                        print("byte", mem.alloc.release(a, blk[1..]), bp.used() == kept);
+        \\                        print("short", mem.alloc.release(a, blk[..15]), bp.used() == kept);
+        \\                        print("rtrim", mem.alloc.try_resize(a, blk[1..], 8) == null, bp.used() == kept);
         \\                        print("untrim", mem.alloc.release(a, blk));
         \\                    } @else {
         \\                        print("trim-failed");
         \\                    }
         \\                    $huge: usize = 1 << 63;
         \\                    print("huge", bp.allocate(8, huge) == null, mem.bump.reserve(8, huge) == null);
+        \\                    @if (bp.allocate(8, 8)) |hblk| {
+        \\                        $kept_h = bp.used();
+        \\                        print("rhuge", mem.bump.bump_resize(&bp, hblk, 4, huge) == null, bp.used() == kept_h);
+        \\                        print("huntrim", mem.alloc.release(a, hblk));
+        \\                    } @else {
+        \\                        print("rhuge-failed");
+        \\                    }
         \\                } @else {
         \\                    print("other-failed");
         \\                }
@@ -2814,6 +2824,33 @@ test "native execution: std/mem bump allocator and arena checkpoints" {
         \\        }
         \\    } @else {
         \\        print("t-failed");
+        \\    }
+        \\
+        \\    bp.reset();
+        \\    @if (bp.allocate(8, 8)) |a1| {
+        \\        @if (bp.allocate(8, 8)) |a2| {
+        \\            @if (bp.allocate(8, 8)) |a3| {
+        \\                print("stack", mem.alloc.release(a, a3), mem.alloc.release(a, a2), mem.alloc.release(a, a1), bp.used() == 0);
+        \\            } @else {
+        \\                print("stack-failed");
+        \\            }
+        \\        } @else {
+        \\            print("stack-failed");
+        \\        }
+        \\    } @else {
+        \\        print("stack-failed");
+        \\    }
+        \\    @if (bp.allocate(16, 8)) |g| {
+        \\        g[0] = 9;
+        \\        $before = bp.used();
+        \\        @if (mem.alloc.try_resize(a, g, 4)) |sh| {
+        \\            print("shrnk", sh.len == 4, sh[0] == 9, before > bp.used());
+        \\            print("shfree", mem.alloc.release(a, sh), bp.used() == 0);
+        \\        } @else {
+        \\            print("shrnk-failed");
+        \\        }
+        \\    } @else {
+        \\        print("g-failed");
         \\    }
         \\
         \\    $raw_u: [64]u8 = @zeroed([64]u8);
@@ -2942,12 +2979,20 @@ test "native execution: std/mem bump allocator and arena checkpoints" {
         \\1
         \\1
         \\trim 0 1
+        \\byte 0 1
+        \\short 0 1
+        \\rtrim 1 1
         \\untrim 1
         \\huge 1 1
+        \\rhuge 1 1
+        \\huntrim 1
+        \\stack 1 1 1 1
+        \\shrnk 1 1 1
+        \\shfree 1 1
         \\edge 1 1 1
         \\keep 1 1
         \\shift 1 1
-        \\probe 1
+        \\probe 0
         \\rewind 1 1 1
         \\reuse 1
         \\arn 1 11

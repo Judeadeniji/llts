@@ -359,7 +359,10 @@ pub @func arena_rewind(self: *Arena, m: Mark): bool {
 }
 
 # `nb` replaces the head chunk's backing block. The bump keeps its cursor when
-# the new payload still covers it.
+# the new payload still covers it. `bump_retarget` returning `false` means
+# either the new bounds were rejected (bump untouched) or the cursor was
+# cleared because the payload no longer covers it — in that case every live
+# block in the chunk is invalid and must not be used.
 @func adopt_block(self: *Arena, nb: []u8) {
     $new_base = alloc.base_addr(nb);
     $new_len = alloc.length(nb);

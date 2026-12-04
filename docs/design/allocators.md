@@ -168,18 +168,19 @@ back to allocate-copy-release.
 ## 5. Composition (`std/mem/bump`, `std/mem/arena`)
 
 `std/mem/bump` is a bump allocator over a caller-owned `[]u8`. It does not grow
-and it does not free the buffer. Each allocation stores the previous cursor and
-the block size in a header immediately before the returned bytes, so `free` and
-`resize` succeed only for that exact latest slice. A stack of frees restores
-alignment padding. A front-trimmed slice (`block[k..]`) does not match the
-stored size and leaves the cursor alone. `mark` / `rewind` checkpoint the
-cursor. `retarget` points the same cursor at a relocated copy of the buffer
-(what the arena uses when a chunk moves). Offsets survive the move; a live
-block stays aligned only when the new base is congruent to the old one modulo
-that block's alignment, which the arena keeps by aligning every chunk the same
-way. A base or capacity at or above `2^63` leaves the bump untouched. A
-capacity that no longer covers the cursor stores the new bounds and rewinds
-the cursor to 0.
+and it does not free the buffer. Each allocation stores a 16-byte header (two
+`usize`s on 64-bit: previous cursor and block size) immediately before the
+returned bytes, so `free` and `resize` succeed only for that exact latest
+slice. A stack of frees restores alignment padding. A front-trimmed slice
+(`block[k..]`) is rejected unless the bytes it would read as a header happen
+to look like one; otherwise the cursor is left alone. `mark` / `rewind`
+checkpoint the cursor. `retarget` points the same cursor at a relocated copy
+of the buffer (what the arena uses when a chunk moves). Offsets survive the
+move; a live block stays aligned only when the new base is congruent to the
+old one modulo that block's alignment, which the arena keeps by aligning every
+chunk the same way. A base or capacity at or above `2^63` leaves the bump
+untouched. A capacity that no longer covers the cursor stores the new bounds
+and rewinds the cursor to 0 — every live block in that chunk is then invalid.
 
 The arena takes **any** `Allocator` as its backing store — the page primitive
 by default, but a test allocator, a bounded buffer, or another arena all work —
