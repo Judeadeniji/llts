@@ -127,6 +127,109 @@ fn expectNativeStdout(allocator: std.mem.Allocator, source: []const u8, expected
     try std.testing.expectEqualStrings(expected_stdout, res.stdout);
 }
 
+test "emitted zig imports the runtime as a named module" {
+    const allocator = std.testing.allocator;
+    var out: std.ArrayList(u8) = .empty;
+    defer out.deinit(allocator);
+
+    try llts.pipeline.emitZigCode(allocator, "test.lls", "pub @func main() { print(1); }\n", out.writer(allocator), .{
+        .strict = true,
+        .runtime_path = "src/runtime/root.zig",
+    });
+
+    if (std.mem.indexOf(u8, out.items, "const rt = @import(\"rt\");") == null) {
+        std.debug.print("expected a named runtime import, got:\n{s}\n", .{out.items});
+        return error.EmittedCodeMismatch;
+    }
+    if (std.mem.indexOf(u8, out.items, "@import(\"/") != null or
+        std.mem.indexOf(u8, out.items, "@import(\"src/") != null)
+    {
+        std.debug.print("runtime import is still a file path:\n{s}\n", .{out.items});
+        return error.EmittedCodeMismatch;
+    }
+}
+
+fn cwdHasNewNativeUnit(allocator: std.mem.Allocator, before: []const []const u8) !?[]u8 {
+    var dir = try std.fs.cwd().openDir(".", .{ .iterate = true });
+    defer dir.close();
+    var it = dir.iterate();
+    while (try it.next()) |entry| {
+        if (!std.mem.startsWith(u8, entry.name, ".llts_native_")) continue;
+        var known = false;
+        for (before) |name| {
+            if (std.mem.eql(u8, name, entry.name)) known = true;
+        }
+        if (!known) return try allocator.dupe(u8, entry.name);
+    }
+    return null;
+}
+
+test "run does not leave a generated zig file in the working directory" {
+    const allocator = std.testing.allocator;
+    var before: std.ArrayList([]const u8) = .empty;
+    defer {
+        for (before.items) |name| allocator.free(name);
+        before.deinit(allocator);
+    }
+    {
+        var dir = try std.fs.cwd().openDir(".", .{ .iterate = true });
+        defer dir.close();
+        var it = dir.iterate();
+        while (try it.next()) |entry| {
+            if (std.mem.startsWith(u8, entry.name, ".llts_native_")) {
+                try before.append(allocator, try allocator.dupe(u8, entry.name));
+            }
+        }
+    }
+
+    try expectNativeStdout(allocator, "pub @func main() { print(7); }\n", "7\n");
+
+    if (try cwdHasNewNativeUnit(allocator, before.items)) |name| {
+        defer allocator.free(name);
+        std.debug.print("left staged file in the working directory: {s}\n", .{name});
+        return error.StagedFileLeftInCwd;
+    }
+}
+
+test "run compiles when the runtime is outside the working directory" {
+    const allocator = std.testing.allocator;
+    const exe = try std.fs.cwd().realpathAlloc(allocator, "zig-out/bin/llts");
+    defer allocator.free(exe);
+    const runtime_file = try std.fs.cwd().realpathAlloc(allocator, "src/runtime/root.zig");
+    defer allocator.free(runtime_file);
+
+    var prng = std.Random.DefaultPrng.init(@intCast(std.time.milliTimestamp()));
+    const rand_id = prng.random().int(u64);
+    var tmp_path_buf: [128]u8 = undefined;
+    const tmp_path = try std.fmt.bufPrint(&tmp_path_buf, "/tmp/llts_native_reloc_{x}.lls", .{rand_id});
+    {
+        const f = try std.fs.createFileAbsolute(tmp_path, .{});
+        defer f.close();
+        try f.writeAll("pub @func main() { print(4); }\n");
+    }
+    defer std.fs.deleteFileAbsolute(tmp_path) catch {};
+
+    var child = std.process.Child.init(&.{ exe, "run", "--runtime-path", runtime_file, tmp_path }, allocator);
+    child.cwd = "/tmp";
+    child.stdout_behavior = .Pipe;
+    child.stderr_behavior = .Pipe;
+    try child.spawn();
+    const stdout = try child.stdout.?.readToEndAlloc(allocator, 1024 * 1024);
+    defer allocator.free(stdout);
+    const stderr = try child.stderr.?.readToEndAlloc(allocator, 1024 * 1024);
+    defer allocator.free(stderr);
+    const term = try child.wait();
+    const code: u8 = switch (term) {
+        .Exited => |c| @intCast(c),
+        else => 1,
+    };
+    if (code != 0) {
+        std.debug.print("relocated native run failed with code {d}:\n{s}\n", .{ code, stderr });
+        return error.NativeRunFailed;
+    }
+    try std.testing.expectEqualStrings("4\n", stdout);
+}
+
 // ---------------------------------------------------------------------------
 // 1. In-memory Negative / Conformance Tests (replaces tests/45_compile_fails)
 // ---------------------------------------------------------------------------

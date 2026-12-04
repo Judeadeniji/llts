@@ -34,7 +34,8 @@ pub const EmitZigOptions = struct {
     /// pass `false` explicitly to opt out during the transition.
     strict: bool = true,
     comptime_max_loop_iterations: ?usize = null,
-    /// @import path for the LLTS runtime, written into the emitted Zig source.
+    /// Path to the LLTS runtime root (`root.zig`). Emitted code imports it as
+    /// the Zig module `rt`; compilation passes this path as `-Mrt`.
     runtime_path: []const u8 = "src/runtime/root.zig",
     /// Path to zig compiler executable (defaults to "zig", or env LLTS_ZIG_BIN).
     zig_bin: []const u8 = "zig",
@@ -342,16 +343,120 @@ fn zigArgsSetCacheDir(zig_args: []const []const u8) bool {
     return false;
 }
 
-/// Compile an LLTS source file to a native binary by emitting runtime Zig and
-/// invoking `zig build-exe`.
+/// A generated Zig unit written under the build cache, deleted after zig exits.
+const StagedUnit = struct {
+    dir: []u8,
+    path: []u8,
+
+    fn cleanup(self: @This(), allocator: std.mem.Allocator) void {
+        std.fs.deleteTreeAbsolute(self.dir) catch {};
+        allocator.free(self.path);
+        allocator.free(self.dir);
+    }
+};
+
+/// Write `source` to a unique directory under the build cache.
+///
+/// The unit must not live in the working directory: a read-only cwd cannot
+/// host it, and a crash used to leave `.llts_native_*.zig` behind. The runtime
+/// is a separate Zig module (`-Mrt`), so the unit's directory no longer has to
+/// contain the runtime.
+fn stageNativeUnit(allocator: std.mem.Allocator, source: []const u8) !StagedUnit {
+    const cache = try resolveNativeCacheDir(allocator) orelse {
+        std.debug.print("error: no directory for build files (set TMPDIR or LLTS_NATIVE_CACHE_DIR)\n", .{});
+        diag.markEmitted();
+        return error.NativeBuildFailed;
+    };
+    defer allocator.free(cache);
+
+    const abs_cache = std.fs.cwd().realpathAlloc(allocator, cache) catch |err| {
+        std.debug.print("error: cannot resolve build directory '{s}': {s}\n", .{ cache, @errorName(err) });
+        diag.markEmitted();
+        return error.NativeBuildFailed;
+    };
+    defer allocator.free(abs_cache);
+
+    const dir = try std.fmt.allocPrint(allocator, "{s}/unit-{x}", .{ abs_cache, std.crypto.random.int(u64) });
+    errdefer allocator.free(dir);
+    std.fs.cwd().makePath(dir) catch |err| {
+        std.debug.print("error: cannot create build directory '{s}': {s}\n", .{ dir, @errorName(err) });
+        diag.markEmitted();
+        return error.NativeBuildFailed;
+    };
+
+    const path = try std.fmt.allocPrint(allocator, "{s}/unit.zig", .{dir});
+    errdefer allocator.free(path);
+    const file = std.fs.createFileAbsolute(path, .{}) catch |err| {
+        std.fs.deleteTreeAbsolute(dir) catch {};
+        std.debug.print("error: cannot write build file '{s}': {s}\n", .{ path, @errorName(err) });
+        diag.markEmitted();
+        return error.NativeBuildFailed;
+    };
+    file.writeAll(source) catch |err| {
+        file.close();
+        std.fs.deleteTreeAbsolute(dir) catch {};
+        std.debug.print("error: cannot write build file '{s}': {s}\n", .{ path, @errorName(err) });
+        diag.markEmitted();
+        return error.NativeBuildFailed;
+    };
+    file.close();
+    return .{ .dir = dir, .path = path };
+}
+
+/// Absolute path of the runtime root file. Zig's `-Mrt` needs a path that does
+/// not depend on the directory the generated unit happens to occupy.
+fn resolveRuntimeFile(allocator: std.mem.Allocator, path: []const u8) ![]u8 {
+    return std.fs.cwd().realpathAlloc(allocator, path) catch {
+        std.debug.print("error: runtime path '{s}' not found (looked up from the working directory; pass --runtime-path)\n", .{path});
+        diag.markEmitted();
+        return error.NativeBuildFailed;
+    };
+}
+
+/// `-target`, `-O`, and `-lc` apply to the next `-M` only. Zig resets them
+/// after each module, so both the generated root and the runtime need a copy.
+fn appendModuleSettings(
+    allocator: std.mem.Allocator,
+    args: *std.ArrayList([]const u8),
+    options: EmitZigOptions,
+) !void {
+    if (options.target) |target| {
+        try args.append(allocator, "-target");
+        try args.append(allocator, target);
+    }
+    if (options.zig_optimize) |mode| {
+        try args.append(allocator, "-O");
+        try args.append(allocator, mode);
+    }
+    try args.append(allocator, "-lc");
+}
+
+/// Root module `root` imports module `rt`. The first `-M` is the main module.
+/// `zig_args` stay on the root module, matching the single-file invocation.
+fn appendZigModules(
+    allocator: std.mem.Allocator,
+    args: *std.ArrayList([]const u8),
+    options: EmitZigOptions,
+    root_flag: []const u8,
+    rt_flag: []const u8,
+) !void {
+    try appendModuleSettings(allocator, args, options);
+    for (options.zig_args) |extra| try args.append(allocator, extra);
+    try args.append(allocator, "--dep");
+    try args.append(allocator, "rt");
+    try args.append(allocator, root_flag);
+    try appendModuleSettings(allocator, args, options);
+    try args.append(allocator, rt_flag);
+}
+
+/// Compile an LLTS source file by emitting runtime Zig and invoking `zig build-exe`.
 ///
 /// The full front half (scan → parse → strict typecheck → emit) runs here, so
-/// soundness is enforced at the native entry point before LLVM is invoked.
+/// soundness is enforced before LLVM is invoked.
 ///
-/// The emitted unit is staged inside the current directory and deleted after
-/// the build: zig's root module path is the directory of the root source file,
-/// and the emitter resolves the runtime `@import` against the cwd, so the two
-/// only overlap when the staged file lives under the cwd.
+/// The emitted unit is staged under the build cache and deleted after the
+/// build. The runtime is a named Zig module (`@import("rt")`, `-Mrt`), so it
+/// can live outside the generated file's directory.
 ///
 /// Every `emit_mode` maps one-to-one onto a `zig build-exe` `-femit-*`
 /// artifact flag (bin, asm, llvm-ir, llvm-bc, h, docs, implib). `zig_source`
@@ -378,15 +483,19 @@ pub fn compileNativeBinary(
         },
     }
 
-    const tmp_name = try stagedNativeName(allocator);
-    defer allocator.free(tmp_name);
-    try std.fs.cwd().writeFile(.{ .sub_path = tmp_name, .data = out.items });
-    defer std.fs.cwd().deleteFile(tmp_name) catch {};
+    var staged = try stageNativeUnit(allocator, out.items);
+    defer staged.cleanup(allocator);
+    const runtime_path = try resolveRuntimeFile(allocator, options.runtime_path);
+    defer allocator.free(runtime_path);
 
     var args: std.ArrayList([]const u8) = .empty;
     defer args.deinit(allocator);
 
     var out_flag_buf: [std.fs.max_path_bytes + 32]u8 = undefined;
+    var root_flag_buf: [std.fs.max_path_bytes + 16]u8 = undefined;
+    var rt_flag_buf: [std.fs.max_path_bytes + 16]u8 = undefined;
+    const root_flag = try std.fmt.bufPrint(&root_flag_buf, "-Mroot={s}", .{staged.path});
+    const rt_flag = try std.fmt.bufPrint(&rt_flag_buf, "-Mrt={s}", .{runtime_path});
 
     try args.append(allocator, options.zig_bin);
     try args.append(allocator, "build-exe");
@@ -395,14 +504,6 @@ pub fn compileNativeBinary(
     if (native_cache_dir) |dir| {
         try args.append(allocator, "--cache-dir");
         try args.append(allocator, dir);
-    }
-    if (options.target) |target| {
-        try args.append(allocator, "-target");
-        try args.append(allocator, target);
-    }
-    if (options.zig_optimize) |mode| {
-        try args.append(allocator, "-O");
-        try args.append(allocator, mode);
     }
     // One artifact per invocation. `-fllvm` is required where the default
     // self-hosted x86 backend has no printer (asm) and for the artifacts
@@ -421,9 +522,7 @@ pub fn compileNativeBinary(
     if (spec.no_bin) try args.append(allocator, "-fno-emit-bin");
     if (spec.llvm) try args.append(allocator, "-fllvm");
     try args.append(allocator, try std.fmt.bufPrint(&out_flag_buf, "-f{s}={s}", .{ spec.kind, out_binary_path }));
-    try args.append(allocator, "-lc");
-    for (options.zig_args) |extra| try args.append(allocator, extra);
-    try args.append(allocator, tmp_name);
+    try appendZigModules(allocator, &args, options, root_flag, rt_flag);
 
     var child = std.process.Child.init(args.items, allocator);
     child.stdout_behavior = .Ignore;
@@ -452,7 +551,7 @@ pub fn compileNativeBinary(
         .Exited => |code| if (code == 0) return,
         else => {},
     }
-    try reportNativeBuildFailure(allocator, path, source, out.items, tmp_name, zig_stderr);
+    try reportNativeBuildFailure(allocator, path, source, out.items, staged.path, zig_stderr);
     diag.markEmitted();
     return error.NativeBuildFailed;
 }
@@ -470,13 +569,18 @@ pub fn runNativeBinary(
 
     try emitZigCode(allocator, path, source, out.writer(allocator), options);
 
-    const tmp_name = try stagedNativeName(allocator);
-    defer allocator.free(tmp_name);
-    try std.fs.cwd().writeFile(.{ .sub_path = tmp_name, .data = out.items });
-    defer std.fs.cwd().deleteFile(tmp_name) catch {};
+    var staged = try stageNativeUnit(allocator, out.items);
+    defer staged.cleanup(allocator);
+    const runtime_path = try resolveRuntimeFile(allocator, options.runtime_path);
+    defer allocator.free(runtime_path);
 
     var args: std.ArrayList([]const u8) = .empty;
     defer args.deinit(allocator);
+
+    var root_flag_buf: [std.fs.max_path_bytes + 16]u8 = undefined;
+    var rt_flag_buf: [std.fs.max_path_bytes + 16]u8 = undefined;
+    const root_flag = try std.fmt.bufPrint(&root_flag_buf, "-Mroot={s}", .{staged.path});
+    const rt_flag = try std.fmt.bufPrint(&rt_flag_buf, "-Mrt={s}", .{runtime_path});
 
     try args.append(allocator, options.zig_bin);
     try args.append(allocator, "run");
@@ -486,17 +590,7 @@ pub fn runNativeBinary(
         try args.append(allocator, "--cache-dir");
         try args.append(allocator, dir);
     }
-    if (options.target) |target| {
-        try args.append(allocator, "-target");
-        try args.append(allocator, target);
-    }
-    if (options.zig_optimize) |mode| {
-        try args.append(allocator, "-O");
-        try args.append(allocator, mode);
-    }
-    try args.append(allocator, "-lc");
-    for (options.zig_args) |extra| try args.append(allocator, extra);
-    try args.append(allocator, tmp_name);
+    try appendZigModules(allocator, &args, options, root_flag, rt_flag);
     if (script_args.len > 0) {
         try args.append(allocator, "--");
         for (script_args) |arg| {
@@ -554,8 +648,8 @@ pub fn runNativeBinary(
         return 0;
     }
 
-    if (firstZigDiagnostic(zig_stderr, tmp_name) != null) {
-        try reportNativeBuildFailure(allocator, path, source, out.items, tmp_name, zig_stderr);
+    if (firstZigDiagnostic(zig_stderr, staged.path) != null) {
+        try reportNativeBuildFailure(allocator, path, source, out.items, staged.path, zig_stderr);
         diag.markEmitted();
         return code;
     }
@@ -576,13 +670,6 @@ const ZigDiagnostic = struct {
     line: u32,
     message: []const u8,
 };
-
-/// Path of the staged Zig unit handed to `zig`. It is written to the working
-/// directory, so the name must be unique per invocation: a name shared between
-/// concurrent native builds lets one compile (or find deleted) another's unit.
-fn stagedNativeName(allocator: std.mem.Allocator) ![]const u8 {
-    return std.fmt.allocPrint(allocator, ".llts_native_{x}.zig", .{std.crypto.random.int(u64)});
-}
 
 /// Parse the first `path:line:col: error: …` line that names the staged file.
 fn firstZigDiagnostic(stderr: []const u8, tmp_name: []const u8) ?ZigDiagnostic {
@@ -645,7 +732,7 @@ fn printWithoutStagedPath(stderr: []const u8, tmp_name: []const u8) void {
 
 /// Map a native Zig compilation failure back to the original LLTS source location.
 /// Finds the nearest `// llts-site` marker in generated Zig code corresponding to the failure line,
-/// formats the error with an LLTS source frame, and prevents internal `.llts_native_*.zig` paths from leaking.
+/// formats the error with an LLTS source frame, and prevents the staged unit path from leaking.
 fn reportNativeBuildFailure(
     allocator: std.mem.Allocator,
     path: []const u8,

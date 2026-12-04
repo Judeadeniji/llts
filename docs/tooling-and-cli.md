@@ -190,7 +190,7 @@ main: addr=0003 arity=0 variadic=false source_index=0
 | `--output` | `-o` | — | `out` / `out.llb` | Destination path for compilation artifacts (`out.llb` with `--vm`). |
 | `--zig-bin` | — | `LLTS_ZIG_BIN` | `zig` | Custom path or binary name for the host Zig compiler executable. |
 | `--zig-args` | — | `LLTS_ZIG_ARGS` | `""` | Extra flags passed directly to `zig build-exe` (e.g. `"-fstrip -flto"`). |
-| `--runtime-path` | — | — | `src/runtime/root.zig` | Path to the native runtime support library. |
+| `--runtime-path` | — | — | `src/runtime/root.zig` | Path to the runtime (`root.zig`). Generated code imports it as the Zig module `rt`. `run` and `build` pass that file to zig with `-Mrt`. Looked up from the working directory. |
 | `--max-memory` | `-m` | `LLTS_MAX_MEMORY` | `1048576` | Virtual machine stack/heap slot allocation limit (in words). |
 | `--comptime-max-loop-iterations` | — | `LLTS_COMPTIME_MAX_LOOP_ITERATIONS` | `100000` | Safety limit for loops evaluated at compile time. |
 | `--log-level` | — | — | `warn` | Toolchain verbosity (`trace`, `debug`, `info`, `warn`, `error`). |
