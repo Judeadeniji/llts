@@ -13,7 +13,8 @@
 #
 # The chunk header holds the link, the backing block's real length, and the
 # bump cursor. Each user block's `Head` (inside the payload) stores the cursor
-# from before that block, so a stack of frees restores alignment padding.
+# from before that block and the block's size, so a stack of frees restores
+# alignment padding and a shifted slice cannot rewind the cursor.
 # `deinit` hands each backing block back with the exact slice the arena received.
 #
 # Growth: the first fresh chunk is `chunk_size` (or large enough for the

@@ -2690,6 +2690,16 @@ test "native execution: std/mem bump allocator and arena checkpoints" {
         \\                    print("live", s[0] == 9);
         \\                    print(mem.alloc.release(a, other));
         \\                    print(mem.alloc.release(a, s));
+        \\                    @if (bp.allocate(16, 8)) |blk| {
+        \\                        @memset(blk, 0);
+        \\                        $kept = bp.used();
+        \\                        print("trim", mem.alloc.release(a, blk[8..]), bp.used() == kept);
+        \\                        print("untrim", mem.alloc.release(a, blk));
+        \\                    } @else {
+        \\                        print("trim-failed");
+        \\                    }
+        \\                    $huge: usize = 1 << 63;
+        \\                    print("huge", bp.allocate(8, huge) == null, mem.bump.reserve(8, huge) == null);
         \\                } @else {
         \\                    print("other-failed");
         \\                }
@@ -2702,6 +2712,41 @@ test "native execution: std/mem bump allocator and arena checkpoints" {
         \\    } @else {
         \\        print("t-failed");
         \\    }
+        \\
+        \\    $raw_u: [64]u8 = @zeroed([64]u8);
+        \\    $u1 = mem.bump.init(raw_u[1..]);
+        \\    $e1 = false;
+        \\    @if (u1.allocate(4, 8)) |s| {
+        \\        $ua = u1.allocator();
+        \\        e1 = mem.alloc.is_aligned(mem.alloc.base_addr(s), 8) && mem.alloc.release(ua, s) && u1.used() == 0;
+        \\    }
+        \\    $raw_v: [64]u8 = @zeroed([64]u8);
+        \\    $u3 = mem.bump.init(raw_v[3..]);
+        \\    $e3 = false;
+        \\    @if (u3.allocate(4, 8)) |s| {
+        \\        $ua = u3.allocator();
+        \\        e3 = mem.alloc.is_aligned(mem.alloc.base_addr(s), 8) && mem.alloc.release(ua, s) && u3.used() == 0;
+        \\    }
+        \\    $raw_w: [64]u8 = @zeroed([64]u8);
+        \\    $u7 = mem.bump.init(raw_w[7..]);
+        \\    $e7 = false;
+        \\    @if (u7.allocate(4, 8)) |s| {
+        \\        $ua = u7.allocator();
+        \\        e7 = mem.alloc.is_aligned(mem.alloc.base_addr(s), 8) && mem.alloc.release(ua, s) && u7.used() == 0;
+        \\    }
+        \\    print("edge", e1, e3, e7);
+        \\    $raw_r: [32]u8 = @zeroed([32]u8);
+        \\    $rt = mem.bump.init(raw_r[..]);
+        \\    @if (rt.allocate(8, 8)) |s| {
+        \\        $used_r = rt.used();
+        \\        $base_r = mem.bump.bump_base(&rt);
+        \\        $signb: usize = 1 << 63;
+        \\        print("keep", mem.bump.bump_retarget(&rt, signb, 8) == false, rt.used() == used_r);
+        \\        print("shift", mem.bump.bump_retarget(&rt, base_r, 0) == false, rt.used() == 0);
+        \\    } @else {
+        \\        print("keep-failed");
+        \\    }
+        \\    print("probe", mem.bump.probe());
         \\
         \\    bp.reset();
         \\    @if (bp.allocate(8, 8)) |d| {
@@ -2793,6 +2838,13 @@ test "native execution: std/mem bump allocator and arena checkpoints" {
         \\live 1
         \\1
         \\1
+        \\trim 0 1
+        \\untrim 1
+        \\huge 1 1
+        \\edge 1 1 1
+        \\keep 1 1
+        \\shift 1 1
+        \\probe 1
         \\rewind 1 1 1
         \\reuse 1
         \\arn 1 11

@@ -5,25 +5,42 @@
 # `Allocator` from `allocator()`. `reset` rewinds the cursor. Freeing the
 # buffer is the caller's job (an arena does that for each chunk).
 #
-# Every allocation stores the previous cursor in a header immediately before
-# the returned bytes. `free` and `resize` succeed only for the latest block:
-# freeing it restores that cursor, including the alignment padding in front of
-# the header, so a stack of frees works in reverse order. Anything else returns
-# `false` / `null` and leaves the cursor alone.
+# Every allocation stores a header immediately before the returned bytes:
+# the previous cursor, and the block's size. `free` and `resize` succeed only
+# for that exact latest slice. Freeing it restores the cursor, including the
+# alignment padding in front of the header, so a stack of frees works in
+# reverse order. A shorter or shifted slice (`block[k..]`) does not match the
+# stored size, so it returns `false` / `null` and leaves the cursor alone.
+# An empty slice is not a block, matching `alloc.free`.
 #
 # `mark` / `rewind` checkpoint the cursor. A mark is just a previous `used()`
-# value; rewinding into the middle of a live block is the caller's mistake.
+# value; rewinding into the middle of a live block, or rewinding a mark taken
+# before `reset`, is the caller's mistake.
+#
 # `retarget` is for a composer that relocates the same bytes (arena chunk
-# `resize`). Offsets stay valid; the absolute base moves.
+# `resize`). Offsets stay valid. A live block stays aligned only when the new
+# base is congruent to the old one modulo that block's alignment; the arena
+# holds this by aligning every chunk the same way. A base or cap at or above
+# `2^63` leaves the bump untouched and returns `false`. A cap that no longer
+# covers `end` still stores the new base and cap, then rewinds `end` to 0, so
+# the old cursor is not applied to a shorter mapping.
+#
+# Callers use the methods on `Bump` and the `Allocator` from `allocator()`.
+# `bump_allocate`, `bump_free`, `bump_resize`, `bump_retarget`, and the other
+# `bump_*` functions are the same operations for a composer in another module.
+# Vtable thunks call those functions: a thunk cannot mark a method reachable.
+# `probe` is the native-test edge check, not a caller API.
 #
 # Sizes at or above `2^63` fail closed. Checked arithmetic treats them as
 # negative, so this layer refuses them instead of trapping.
 
 @const $alloc = @import("std/mem/alloc");
 
-# Previous cursor, sitting immediately before the user bytes.
+# Previous cursor and the exact user size, sitting immediately before the
+# user bytes. `size` is what `free` / `resize` match against the slice length.
 @struct Head {
     prev: usize;
+    size: usize;
 }
 
 pub @struct Mark {
@@ -37,7 +54,12 @@ pub @struct Bump {
 
     # Unified interface. `ctx` points at this value, so the bump must outlive it.
     pub @func allocator(self: *Bump): alloc.Allocator {
-        return interface(self);
+        return alloc.Allocator {
+            ctx: @ptrFromInt(*u8, @addrOf(self)),
+            alloc: valloc,
+            free: vfree,
+            resize: vresize,
+        };
     }
 
     # Carve `size` bytes aligned to at least `align`. `null` when the buffer
@@ -104,25 +126,21 @@ pub @func reserve(size: usize, align: usize): ?usize {
     return null;
 }
 
-pub @func interface(self: *Bump): alloc.Allocator {
-    return alloc.Allocator {
-        ctx: @ptrFromInt(*u8, @addrOf(self)),
-        alloc: valloc,
-        free: vfree,
-        resize: vresize,
-    };
-}
-
 # `true` when `n` is at or above `2^63`.
 @func high(n: usize): bool {
     $sign: usize = 1 << 63;
     return (n & sign) != 0;
 }
 
-# `n` is a non-zero power of two.
+# `n` is a non-zero power of two. `2^63` is the only value at or above that
+# bit which qualifies; checked `n - 1` would trap on it.
 @func pow2(n: usize): bool {
     @if (n == 0) {
         return false;
+    }
+    @if (high(n)) {
+        $sign: usize = 1 << 63;
+        return n == sign;
     }
     return (n & (n - 1)) == 0;
 }
@@ -175,8 +193,10 @@ pub @func bump_reset(self: *Bump) {
 }
 
 # Point the cursor at a relocated copy of the same buffer. On success `end`
-# is unchanged. When `cap` no longer covers `end`, the cursor rewinds to 0 so
-# a moved mapping is not used through a stale base; the result is `false`.
+# is unchanged; the new base must be congruent to the old one modulo every
+# alignment still live in the buffer. A base or cap at or above `2^63` leaves
+# the bump untouched. When `cap` no longer covers `end`, the new base and cap
+# are stored and the cursor rewinds to 0. Either failure returns `false`.
 pub @func bump_retarget(self: *Bump, base: usize, cap: usize): bool {
     @if (high(base) || high(cap)) {
         return false;
@@ -209,8 +229,16 @@ pub @func bump_base(self: *Bump): usize {
     return self.base;
 }
 
-# Address of `block` when it is exactly the live top block.
-@func top_addr(self: *Bump, block: []u8): ?usize {
+# Where one block would sit. Computed before any byte is written.
+@struct Place {
+    header_at: usize;
+    user: usize;
+    user_end: usize;
+}
+
+# Header of `block` when that slice is exactly the live top allocation.
+# `Head.size` rejects a front-trimmed or otherwise shortened view of it.
+@func top_head(self: *Bump, block: []u8): ?*Head {
     $len = alloc.length(block);
     @if (len == 0 || high(self.base) || high(self.end)) {
         return null;
@@ -218,23 +246,36 @@ pub @func bump_base(self: *Bump): usize {
     $addr = alloc.base_addr(block);
     @if (alloc.sum(self.base, self.end)) |end_addr| {
         @if (alloc.sum(addr, len)) |block_end| {
-            @if (block_end == end_addr && addr >= self.base) {
-                return addr;
+            @if (block_end != end_addr || addr < self.base) {
+                return null;
+            }
+            $hs = head_size();
+            @if (addr_delta(addr, hs)) |header_at| {
+                @if (addr_delta(header_at, self.base)) |header_off| {
+                    $h: *Head = @ptrFromInt(*Head, header_at);
+                    @if (!high(h.prev) && h.prev <= header_off && h.size == len) {
+                        return h;
+                    }
+                }
             }
         }
     }
     return null;
 }
 
-# Whether `block` is the latest allocation.
+# Whether `block` is the latest allocation, not a slice into it.
 pub @func bump_is_top(self: *Bump, block: []u8): bool {
-    @if (top_addr(self, block)) |_addr| {
+    @if (top_head(self, block)) |_h| {
         return true;
     }
     return false;
 }
 
-pub @func bump_allocate(self: *Bump, size: usize, align: usize): ?[]u8 {
+# Layout of one block at the current cursor. `null` writes nothing.
+# `high(min_off)` and `delta >= ua` stay after the range checks: `sum` of two
+# in-range values can still set the sign bit, and a pad of `ua` or more means
+# `align_up` did not round.
+@func place(self: *Bump, size: usize, align: usize): ?Place {
     @if (size == 0 || !pow2(align)) {
         return null;
     }
@@ -242,14 +283,20 @@ pub @func bump_allocate(self: *Bump, size: usize, align: usize): ?[]u8 {
         return null;
     }
     $ua = user_align(align);
+    @if (high(ua)) {
+        return null;
+    }
     $hs = head_size();
     @if (alloc.sum(self.end, hs)) |min_off| {
         @if (high(min_off)) {
             return null;
         }
         @if (alloc.sum(self.base, min_off)) |min_addr| {
+            @if (high(min_addr)) {
+                return null;
+            }
             $user = alloc.align_up(min_addr, ua);
-            @if (user == 0 || user < min_addr) {
+            @if (user == 0 || user < min_addr || high(user)) {
                 return null;
             }
             @if (addr_delta(user, min_addr)) |delta| {
@@ -262,10 +309,11 @@ pub @func bump_allocate(self: *Bump, size: usize, align: usize): ?[]u8 {
                             return null;
                         }
                         @if (addr_delta(user, hs)) |header_at| {
-                            $h: *Head = @ptrFromInt(*Head, header_at);
-                            h.prev = self.end;
-                            self.end = user_end;
-                            return @sliceOf(@ptrFromInt(*u8, user), size);
+                            return Place {
+                                header_at: header_at,
+                                user: user,
+                                user_end: user_end,
+                            };
                         }
                     }
                 }
@@ -275,31 +323,35 @@ pub @func bump_allocate(self: *Bump, size: usize, align: usize): ?[]u8 {
     return null;
 }
 
-# Rewind the latest block. Any other slice returns `false`.
+pub @func bump_allocate(self: *Bump, size: usize, align: usize): ?[]u8 {
+    @if (place(self, size, align)) |p| {
+        $h: *Head = @ptrFromInt(*Head, p.header_at);
+        h.prev = self.end;
+        h.size = size;
+        self.end = p.user_end;
+        return @sliceOf(@ptrFromInt(*u8, p.user), size);
+    }
+    return null;
+}
+
+# Rewind the latest block. Any other slice, including a front-trimmed one,
+# returns `false`.
 pub @func bump_free(self: *Bump, block: []u8): bool {
-    @if (top_addr(self, block)) |addr| {
-        $hs = head_size();
-        @if (addr_delta(addr, hs)) |header_at| {
-            @if (addr_delta(header_at, self.base)) |header_off| {
-                $h: *Head = @ptrFromInt(*Head, header_at);
-                $prev = h.prev;
-                @if (high(prev) || prev > header_off) {
-                    return false;
-                }
-                self.end = prev;
-                return true;
-            }
-        }
+    @if (top_head(self, block)) |h| {
+        self.end = h.prev;
+        return true;
     }
     return false;
 }
 
-# Grow or shrink the latest block in place. `null` leaves the cursor unchanged.
+# Grow or shrink the latest block in place. A block that is not the top,
+# even when shrinking, returns `null` and leaves the cursor unchanged.
 pub @func bump_resize(self: *Bump, block: []u8, new_size: usize, align: usize): ?[]u8 {
-    @if (new_size == 0 || !pow2(align)) {
+    @if (new_size == 0 || !pow2(align) || high(user_align(align))) {
         return null;
     }
-    @if (top_addr(self, block)) |addr| {
+    @if (top_head(self, block)) |h| {
+        $addr = alloc.base_addr(block);
         @if (!alloc.is_aligned(addr, align)) {
             return null;
         }
@@ -308,20 +360,34 @@ pub @func bump_resize(self: *Bump, block: []u8, new_size: usize, align: usize): 
                 @if (high(new_end) || high(self.cap) || new_end > self.cap) {
                     return null;
                 }
-                $hs = head_size();
-                @if (addr_delta(addr, hs)) |header_at| {
-                    @if (addr_delta(header_at, self.base)) |header_off| {
-                        @if (new_end <= header_off) {
-                            return null;
-                        }
-                        self.end = new_end;
-                        return @sliceOf(@ptrFromInt(*u8, addr), new_size);
-                    }
-                }
+                h.size = new_size;
+                self.end = new_end;
+                return @sliceOf(@ptrFromInt(*u8, addr), new_size);
             }
         }
     }
     return null;
+}
+
+# Refuse cursors at or above `2^63` without writing a header. The native test
+# calls this; it is not part of the caller API. Fields stay private, so only
+# this module can build those bumps.
+pub @func probe(): bool {
+    $huge: usize = 1 << 63;
+    $hi = Bump { base: huge, cap: 32, end: 0 };
+    @if (bump_allocate(&hi, 8, 8) != null || hi.end != 0) {
+        return false;
+    }
+    $near = huge -% head_size();
+    $edge = Bump { base: near, cap: 64, end: 0 };
+    @if (bump_allocate(&edge, 8, 8) != null || edge.end != 0) {
+        return false;
+    }
+    $bad = Bump { base: 0, cap: 32, end: huge };
+    @if (bump_allocate(&bad, 8, 8) != null || bad.end != huge) {
+        return false;
+    }
+    return true;
 }
 
 @func valloc(ctx: *u8, size: usize, align: usize): ?[]u8 {
