@@ -409,6 +409,83 @@ test "native execution: arithmetic, loops, and conditions" {
     try expectNativeStdout(allocator, src, "6\n");
 }
 
+test "native execution: loop body frame allocations are rewound per iteration" {
+    // 2M iterations x an 11-byte frame clone is 22 MiB: more than the old
+    // 16 MiB frame buffer, so this stays correct only while the body keeps
+    // getting its own watermark.
+    const allocator = std.testing.allocator;
+    const src =
+        \\pub @func main() {
+        \\    $n: i64 = 0;
+        \\    @for (0..2000000) |i| {
+        \\        $b: []u8 = "hello world";
+        \\        n = n + b.len + i;
+        \\    }
+        \\    print(n);
+        \\}
+    ;
+    try expectNativeStdout(allocator, src, "2000021000000\n");
+}
+
+test "native execution: loop storage stored in an outer binding is not rewound" {
+    // `keep = b` stores iteration storage in an outer binding, so the body must
+    // not be rewound: the later clone would otherwise overwrite `keep`.
+    const allocator = std.testing.allocator;
+    const src =
+        \\pub @func main() {
+        \\    $keep: []u8 = "x";
+        \\    @for (0..3) |i| {
+        \\        $b: []u8 = "hello";
+        \\        keep = b;
+        \\    }
+        \\    $c: []u8 = "WORLD";
+        \\    print(@as(string, keep[0..]), @as(string, c[0..]));
+        \\}
+    ;
+    try expectNativeStdout(allocator, src, "hello WORLD\n");
+}
+
+test "native execution: loop storage stored through a body-local pointer is not rewound" {
+    // The pointer is declared inside the body, but it points at `keep` outside
+    // it. Treating the plain root name as body-local used to emit the rewind
+    // mark, and the next clone overwrote `keep`.
+    const allocator = std.testing.allocator;
+    const src =
+        \\pub @func main() {
+        \\    $keep: []u8 = "xxxxx";
+        \\    @for (0..3) |i| {
+        \\        $b: []u8 = "hello";
+        \\        $p: *[]u8 = &keep;
+        \\        *p = b;
+        \\    }
+        \\    $c: []u8 = "WORLD";
+        \\    print(@as(string, keep[0..]), @as(string, c[0..]));
+        \\}
+    ;
+    try expectNativeStdout(allocator, src, "hello WORLD\n");
+}
+
+test "native execution: shadowing declaration does not unlock the rewind fast path" {
+    // The inner `keep` is unrelated to the outer one. A flat set of body
+    // declaration names treated `keep = "hello"` as local and rewound the body.
+    const allocator = std.testing.allocator;
+    const src =
+        \\pub @func main() {
+        \\    $keep: []u8 = "xxxxx";
+        \\    @for (0..3) |i| {
+        \\        @if (i == 0) {
+        \\            $keep: i64 = 7;
+        \\            print(keep);
+        \\        }
+        \\        keep = "hello";
+        \\    }
+        \\    $c: []u8 = "WORLD";
+        \\    print(@as(string, keep[0..]), @as(string, c[0..]));
+        \\}
+    ;
+    try expectNativeStdout(allocator, src, "7\nhello WORLD\n");
+}
+
 test "native execution: range bounds accept expressions" {
     const allocator = std.testing.allocator;
     const src =

@@ -415,7 +415,7 @@ pub fn emitCondFor(self: *Emitter, node: *ast_mod.Node, f: *const ast_mod.For) !
     self.pushScope();
     defer self.popScope();
     const body = try forBody(self, node, f);
-    try emitStatements(self, body.statements);
+    try emitLoopBodyStatements(self, body);
     try self.emitDeferredAtScopeEnd(body.statements);
     self.indent -= 1;
     try self.writeIndent();
@@ -467,7 +467,7 @@ pub fn emitCaptureCondFor(self: *Emitter, node: *ast_mod.Node, f: *const ast_mod
         try self.writer.print("_ = {s};\n", .{cap_name});
     }
     const body = try forBody(self, node, f);
-    try emitStatements(self, body.statements);
+    try emitLoopBodyStatements(self, body);
     try self.emitDeferredAtScopeEnd(body.statements);
     self.indent -= 1;
     try self.writeIndent();
@@ -761,7 +761,7 @@ pub fn emitIterableFor(self: *Emitter, node: *ast_mod.Node, f: *const ast_mod.Fo
         try self.writer.print("_ = {s};\n", .{cap1_name});
     }
 
-    try emitStatements(self, body.statements);
+    try emitLoopBodyStatements(self, body);
     try self.emitDeferredAtScopeEnd(body.statements);
     self.indent -= 1;
     try self.writeIndent();
@@ -1195,7 +1195,7 @@ pub fn emitRangeFor(self: *Emitter, node: *ast_mod.Node, f: *const ast_mod.For) 
     });
     self.indent += 1;
     const body = try forBody(self, node, f);
-    try emitStatements(self, body.statements);
+    try emitLoopBodyStatements(self, body);
     try self.emitDeferredAtScopeEnd(body.statements);
     self.indent -= 1;
     try self.writeIndent();
@@ -1486,6 +1486,184 @@ pub fn findLoopTarget(self: *Emitter, label: ?[]const u8) ?*const LoopTarget {
         }
     }
     return null;
+}
+
+// --- Per-iteration frame rewind ---------------------------------------------
+//
+// The frame buffer is a bump region rewound only on function exit, so frame
+// allocations made inside a loop body (`$b: []u8 = "..."`, array/struct copies)
+// accumulate across iterations of a loop in the same function and exhaust the
+// fixed buffer in long-running programs. When nothing allocated during one
+// iteration can be reachable after it, the body gets its own watermark:
+//
+//     const lls_lm_N = ctx.enterFrame();
+//     defer ctx.leaveFrame(lls_lm_N);
+//
+// The check is deliberately conservative. A body is rewindable only if:
+//   * every assignment stores a scalar or `null`, unless its target is a plain
+//     name that resolves to a binding declared inside the body. Member, index,
+//     and dereference writes always count as escaping, because a body-local
+//     pointer or slice can alias storage outside the body;
+//   * it has no `break`/`continue` value that carries a frame reference;
+//   * it declares no function or closure that could capture iteration storage.
+// Calls are assumed to follow the language's "pass downward" rule: a callee
+// borrows its arguments and does not retain them past the call. That rule is
+// documented but not enforced across function bodies.
+
+/// Scalars and `null` carry no frame references.
+fn irIsFrameFree(t: ir.Type) bool {
+    return switch (ir.peelDefined(t)) {
+        .u1, .i8, .i16, .i32, .i64, .u8, .u16, .u32, .u64, .f32, .f64, .isize, .usize, .fsize => true,
+        .int_lit, .bool_lit, .untyped_int, .untyped_float, .null, .void => true,
+        else => false,
+    };
+}
+
+const LeakScan = struct {
+    emitter: *Emitter,
+    declared: std.StringHashMapUnmanaged(void) = .empty,
+};
+
+/// Is `name` already bound by a scope enclosing the body (or by a global /
+/// extern)? LLTS allows shadowing, so a body declaration with the same name
+/// does not prove that an assignment targets the body-local binding.
+fn boundOutsideBody(s: *LeakScan, name: []const u8) bool {
+    for (s.emitter.scopes.items) |scope| {
+        if (scope.contains(name)) return true;
+    }
+    if (s.emitter.globals.contains(name)) return true;
+    return s.emitter.state.externs.contains(name);
+}
+
+/// A plain-name write that provably targets a body-local binding. Anything
+/// else (field, index, `*p`) may alias storage outside the body.
+fn assignmentTargetIsBodyLocal(s: *LeakScan, left: *ast_mod.Node) bool {
+    if (left.* != .primary) return false;
+    const p = left.primary;
+    if (p.kind != .identifier and p.kind != .register) return false;
+    if (!s.declared.contains(p.name)) return false;
+    return !boundOutsideBody(s, p.name);
+}
+
+fn collectBodyDecls(s: *LeakScan, node: *ast_mod.Node) void {
+    const a = s.emitter.arena.allocator();
+    switch (node.*) {
+        .declaration => |d| {
+            s.declared.put(a, d.name, {}) catch {};
+            collectBodyDecls(s, d.value);
+        },
+        .block => |b| for (b.statements) |st| collectBodyDecls(s, st),
+        .if_expr => |i| {
+            if (i.pipe_value) |p| if (p.* == .primary) {
+                if (p.primary.kind == .identifier or p.primary.kind == .register) {
+                    s.declared.put(a, p.primary.name, {}) catch {};
+                }
+            };
+            collectBodyDecls(s, i.body);
+            if (i.else_body) |e| collectBodyDecls(s, e);
+        },
+        .for_expr => |f| {
+            for (f.captures) |c| s.declared.put(a, c.name, {}) catch {};
+            collectBodyDecls(s, f.body);
+        },
+        .switch_expr => |sw| for (sw.prongs) |prong| collectBodyDecls(s, prong.body),
+        .defer_stmt => |d| collectBodyDecls(s, d.body),
+        else => {},
+    }
+}
+
+/// True when `node` contains something that could let iteration-local frame
+/// storage outlive the iteration.
+fn leaksFrame(s: *LeakScan, node: *ast_mod.Node) bool {
+    switch (node.*) {
+        .assignment => |asn| {
+            if (!assignmentTargetIsBodyLocal(s, asn.left)) {
+                const t = s.emitter.recordedType(asn.right) orelse return true;
+                if (!irIsFrameFree(t)) return true;
+            }
+            return leaksFrame(s, asn.left) or leaksFrame(s, asn.right);
+        },
+        .break_expr => |b| {
+            if (b.value) |v| {
+                const t = s.emitter.recordedType(v) orelse return true;
+                if (!irIsFrameFree(t)) return true;
+            }
+            return false;
+        },
+        .continue_expr => |c| {
+            if (c.value) |v| {
+                const t = s.emitter.recordedType(v) orelse return true;
+                if (!irIsFrameFree(t)) return true;
+            }
+            return false;
+        },
+        .function_decl => return true,
+        .return_expr => |r| return if (r.return_value) |v| leaksFrame(s, v) else false,
+        .declaration => |d| return leaksFrame(s, d.value),
+        .block => |b| {
+            for (b.statements) |st| if (leaksFrame(s, st)) return true;
+            return false;
+        },
+        .if_expr => |i| {
+            if (leaksFrame(s, i.condition)) return true;
+            if (i.pipe_value) |v| if (leaksFrame(s, v)) return true;
+            if (leaksFrame(s, i.body)) return true;
+            return if (i.else_body) |e| leaksFrame(s, e) else false;
+        },
+        .switch_expr => |sw| {
+            if (leaksFrame(s, sw.condition)) return true;
+            for (sw.prongs) |prong| if (leaksFrame(s, prong.body)) return true;
+            return false;
+        },
+        .for_expr => |f| return leaksFrame(s, f.expr) or leaksFrame(s, f.body),
+        .defer_stmt => |d| return leaksFrame(s, d.body),
+        .binary => |b| return leaksFrame(s, b.left) or leaksFrame(s, b.right),
+        .unary => |u| return leaksFrame(s, u.arg),
+        .call => |c| {
+            if (leaksFrame(s, c.callee)) return true;
+            for (c.args) |arg| if (leaksFrame(s, arg)) return true;
+            return false;
+        },
+        .member => |m| return leaksFrame(s, m.object),
+        .index => |ix| {
+            if (leaksFrame(s, ix.object)) return true;
+            if (ix.index) |v| if (leaksFrame(s, v)) return true;
+            if (ix.end) |v| if (leaksFrame(s, v)) return true;
+            return false;
+        },
+        .array_literal => |al| {
+            for (al.elements) |e| if (leaksFrame(s, e)) return true;
+            return false;
+        },
+        .try_expr => |t| return leaksFrame(s, t.expression),
+        .unwrap_expr => |u| return leaksFrame(s, u.expression),
+        .struct_init => |si| {
+            for (si.fields) |field| if (leaksFrame(s, field.value)) return true;
+            return false;
+        },
+        .comptime_expr => |ce| return leaksFrame(s, ce.expr),
+        else => return false,
+    }
+}
+
+fn loopBodyRewindable(self: *Emitter, body: *const ast_mod.Block) bool {
+    var s = LeakScan{ .emitter = self };
+    for (body.statements) |st| collectBodyDecls(&s, st);
+    for (body.statements) |st| if (leaksFrame(&s, st)) return false;
+    return true;
+}
+
+/// Emit a loop body, giving each iteration its own frame watermark when that
+/// is provably safe (see the notes above).
+fn emitLoopBodyStatements(self: *Emitter, body: *const ast_mod.Block) !void {
+    if (loopBodyRewindable(self, body)) {
+        self.counter += 1;
+        try self.writeIndent();
+        try self.writer.print("const lls_lm_{d} = ctx.enterFrame();\n", .{self.counter});
+        try self.writeIndent();
+        try self.writer.print("defer ctx.leaveFrame(lls_lm_{d});\n", .{self.counter});
+    }
+    try emitStatements(self, body.statements);
 }
 
 pub fn forBody(self: *Emitter, node: *ast_mod.Node, f: *const ast_mod.For) !*const ast_mod.Block {
