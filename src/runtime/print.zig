@@ -1,11 +1,10 @@
-//! Print primitives — native counterpart to `src/vm/builtins/print.zig`,
-//! with VM-exact formats: space-joined args + trailing newline, unbuffered
-//! stdout writes, f64 integer-exact special case, printable byte rules.
+//! Print primitives for emitted native code: space-joined args + trailing
+//! newline, unbuffered stdout writes, f64 integer-exact special case, printable
+//! byte rules.
 //!
 //! Strings (`[]const u8`) render raw; mutable byte buffers (`[]u8`) apply the
 //! printable-check rules (raw when every byte is 32..126 / `\n` / `\t`,
-//! otherwise `[97, 98]`); integer arrays use the same printable heuristic the
-//! VM's `writeArray` applies.
+//! otherwise `[97, 98]`); integer arrays use the same printable heuristic.
 
 const std = @import("std");
 const io = @import("io.zig");
@@ -33,7 +32,7 @@ pub fn writeInt(out: *std.ArrayList(u8), alloc: std.mem.Allocator, n: anytype) !
     try out.appendSlice(alloc, s);
 }
 
-/// f32 formats directly via `{d}` (VM parity — no integer special case).
+/// f32 formats directly via `{d}` (no integer special case).
 pub fn writeFloat32(out: *std.ArrayList(u8), alloc: std.mem.Allocator, n: f32) !void {
     var tmp: [64]u8 = undefined;
     const s = try std.fmt.bufPrint(&tmp, "{d}", .{n});
@@ -41,7 +40,7 @@ pub fn writeFloat32(out: *std.ArrayList(u8), alloc: std.mem.Allocator, n: f32) !
 }
 
 /// f64: prefer integer formatting when exact (math.ceil etc. return ints;
-/// pi/e stay float) — VM writeValue f64-arm logic, byte for byte.
+/// pi/e stay float).
 pub fn writeFloat(out: *std.ArrayList(u8), alloc: std.mem.Allocator, n: f64) !void {
     var tmp: [64]u8 = undefined;
     if (n == @floor(n) and
@@ -56,7 +55,7 @@ pub fn writeFloat(out: *std.ArrayList(u8), alloc: std.mem.Allocator, n: f64) !vo
     }
 }
 
-/// Strings print raw (`writeValue` `.slice`/`.name` parity).
+/// Strings print raw.
 pub fn writeStr(out: *std.ArrayList(u8), alloc: std.mem.Allocator, s: []const u8) !void {
     try out.appendSlice(alloc, s);
 }
@@ -109,13 +108,13 @@ pub fn writeBytes(out: *std.ArrayList(u8), alloc: std.mem.Allocator, data: []con
     try out.append(alloc, ']');
 }
 
-/// `Error: <code>` (VM error-arm parity).
+/// `Error: <code>`.
 pub fn writeError(out: *std.ArrayList(u8), alloc: std.mem.Allocator, e: err_mod.Error) !void {
     try out.appendSlice(alloc, "Error: ");
     try out.appendSlice(alloc, e.message);
 }
 
-/// Array formatting (`writeArray` parity): empty → `[]`; an all-integer array
+/// Array formatting: empty → `[]`; an all-integer array
 /// whose values are printable bytes (32..126 / `\n` / `\t`) prints as a raw
 /// string; otherwise `[a, b, c]` with recursive element formatting.
 pub fn writeArray(out: *std.ArrayList(u8), alloc: std.mem.Allocator, arr: anytype) anyerror!void {
@@ -370,8 +369,8 @@ pub fn writeValueIndent(
     }
 }
 
-/// `print(...)` — space-joined arguments, trailing newline, unbuffered
-/// stdout write (VM printArgs parity).
+/// `print(...)` — space-joined arguments, trailing newline, unbuffered stdout
+/// write.
 pub fn print(ctx: *Context, args: anytype) !void {
     var buf: std.ArrayList(u8) = .empty;
     defer buf.deinit(ctx.allocator);
@@ -390,8 +389,8 @@ fn displayToFrame(ctx: *Context, value: anytype) ![]const u8 {
     return mem.concat(ctx, buf.items, "");
 }
 
-/// `@concat(allocator, a, b)` — stringify both operands (VM `+` parity) and
-/// join into a fresh frame allocation.
+/// `@concat(allocator, a, b)` — stringify both operands and join into a fresh
+/// frame allocation.
 pub fn concatDisplay(ctx: *Context, a: anytype, b: anytype) ![]const u8 {
     const left = try displayToFrame(ctx, a);
     const right = try displayToFrame(ctx, b);

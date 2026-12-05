@@ -380,7 +380,6 @@ pub fn dropUnusedInstanceMethods(state: *CompilerState) void {
         if (state.functions.fetchRemove(name.*)) |kv| {
             var def = kv.value;
             def.calls.deinit();
-            def.forward_jumps.deinit(state.allocator);
         }
     }
     state.instance_methods.clearRetainingCapacity();

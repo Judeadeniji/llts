@@ -28,8 +28,7 @@ pub var stdout_capture: ?Capture = null;
 pub var stderr_capture: ?Capture = null;
 
 /// Write all bytes, mirroring `src/io/out.zig`: short writes continue, a
-/// non-positive result drops the remainder (same tolerance as the VM's
-/// unbuffered stdout/stderr).
+/// non-positive result drops the remainder (unbuffered stdout/stderr).
 pub fn writeAll(fd: c_int, bytes: []const u8) void {
     var remaining = bytes;
     while (remaining.len > 0) {
@@ -61,8 +60,8 @@ pub fn writeStderr(bytes: []const u8) void {
 /// Returns `error.RuntimeError` purely as the internal unwind signal; the
 /// emitter's `main` glue catches it and exits 1. No LLTS cleanup runs on this
 /// path (LLTS `defer` is emitted as explicit return-path code, never Zig
-/// `defer`), matching the VM's `runtimeFail`. Callers propagate the error
-/// value; no code after a trap can run because every call site returns.
+/// `defer`). Callers propagate the error value; no code after a trap can run
+/// because every call site returns.
 pub fn fail(comptime fmt: []const u8, args: anytype) error{RuntimeError} {
     var buf: [512]u8 = undefined;
     const line = std.fmt.bufPrint(&buf, "Error: " ++ fmt ++ "\n", args) catch {
@@ -75,7 +74,7 @@ pub fn fail(comptime fmt: []const u8, args: anytype) error{RuntimeError} {
     return error.RuntimeError;
 }
 
-/// Report a runtime trap with a preformatted message (VM `fail(vm, msg)` parity).
+/// Report a runtime trap with a preformatted message.
 pub fn failMsg(msg: []const u8) error{RuntimeError} {
     var buf: [512]u8 = undefined;
     const line = std.fmt.bufPrint(&buf, "Error: {s}\n", .{msg}) catch {

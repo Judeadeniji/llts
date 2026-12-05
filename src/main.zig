@@ -33,7 +33,7 @@ pub fn main() !void {
 
     // Use a 0-byte buffer for stdout to make it unbuffered.
     // This ensures zli's built-in exit(0) on --help prints immediately without needing a deferred flush.
-    // llts dump and other heavy IO manually buffer and do single large writeAll calls, so performance is fine.
+    // Commands with bulk output buffer manually and issue single large writes, so performance is fine.
     var wbuf: [0]u8 = undefined;
     var stdout_writer = std.fs.File.stdout().writerStreaming(&wbuf);
     const stdout = &stdout_writer.interface;

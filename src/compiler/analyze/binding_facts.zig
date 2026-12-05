@@ -602,10 +602,9 @@ const Ctx = struct {
 
     /// Record that `&place` hands out a pointer that outlives this frame.
     ///
-    /// Consumers rely on this: the bytecode backend allocates the binding's
-    /// storage below the immortal floor, and the native emitter boxes it in
-    /// immortal heap, so a pointer stored into a field (or returned) cannot
-    /// dangle once the frame is rewound. Keyed the way each consumer sees the
+    /// Consumers rely on this: the emitter boxes the binding in immortal heap,
+    /// so a pointer stored into a field (or returned) cannot dangle once the
+    /// frame is rewound. Keyed the way each consumer sees the
     /// binding: locals by their initializer node, parameters by the `ast.Param`.
     ///
     /// `&obj.field` counts: the pointer points into `obj`, so `obj` itself has

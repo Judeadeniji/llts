@@ -2,10 +2,9 @@ const std = @import("std");
 const ast = @import("../../ast/root.zig");
 const ir = @import("ir.zig");
 const state_mod = @import("../state.zig");
-const scope = @import("../scope.zig");
 const compile_error = @import("../../errors/compile.zig");
 const layout = @import("../layout.zig");
-const expr_path = @import("../expr/path.zig");
+const expr_path = @import("../path.zig");
 
 pub const FromAstError = error{ OutOfMemory, CompileError, Overflow, InvalidCharacter };
 
@@ -857,7 +856,7 @@ fn resolveImportedType(node: *ast.Node, state: ?*state_mod.CompilerState, ta: ir
 
     const q = resolveStructName(st, node) orelse {
         const loc = node.loc();
-        const path = if (loc.path.len > 0) loc.path else st.chunk.file;
+        const path = if (loc.path.len > 0) loc.path else st.file;
         // Name the type the user actually wrote; resolution already failed, so
         // this must come from the AST rather than a second type lookup.
         const written = switch (node.*) {
@@ -1342,11 +1341,7 @@ pub fn resolveType(state: *state_mod.CompilerState, node: *ast.Node) ?[]const u8
         },
         .primary => |p| blk: {
             if (p.kind != .identifier and p.kind != .register) break :blk null;
-            const local_idx = scope.resolveLocal(state, p.name);
-            var type_name: ?[]const u8 = if (local_idx != -1)
-                state.locals.items[@intCast(local_idx)].type_name
-            else
-                state.global_types.get(p.name);
+            var type_name: ?[]const u8 = state.global_types.get(p.name);
             if (type_name) |tn| {
                 // Don't treat `ExprKind.Literal` as `mod.Type`.
                 const looks_enum_lit = lit: {
@@ -1367,7 +1362,7 @@ pub fn resolveType(state: *state_mod.CompilerState, node: *ast.Node) ?[]const u8
         .unwrap_expr => |u| blk: {
             const inner = resolveType(state, u.expression) orelse break :blk null;
             const payload = unwrapOptionalDisplay(inner);
-            // The VM represents pointers as their handle, so `x.?.field` reads
+            // A pointer's pointee supplies member types, so `x.?.field` reads
             // the struct behind the pointer.
             const trimmed = std.mem.trimLeft(u8, payload, "* \t");
             break :blk if (trimmed.len > 0) trimmed else payload;
@@ -1452,7 +1447,7 @@ pub fn resolveType(state: *state_mod.CompilerState, node: *ast.Node) ?[]const u8
             if (c.callee.* == .primary and c.args.len == 1 and c.callee.primary.name.len > 0 and c.callee.primary.name[0] != '@') {
                 const name = c.callee.primary.name;
                 const is_callable = state.functions.contains(name) or
-                    state.chunk.functions.contains(name) or
+                    state.functions.contains(name) or
                     state.isNativeCallable(name);
                 if (!is_callable) {
                     var scratch = std.heap.ArenaAllocator.init(state.allocator);
@@ -1780,7 +1775,7 @@ pub fn checkStructInitExport(state: *state_mod.CompilerState, type_expr: *ast.No
     const mem = type_expr.member;
     if (mem.object.* != .primary or mem.property.* != .primary) return;
     if (std.mem.indexOf(u8, qualified, "::") == null) return;
-    if (state.chunk.exports.contains(qualified)) return;
+    if (state.exports.contains(qualified)) return;
     return compile_error.compileFailFmt(state, "'{s}' has no export '{s}'", .{
         mem.object.primary.name,
         mem.property.primary.name,

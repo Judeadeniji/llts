@@ -1,7 +1,6 @@
-//! Arithmetic, bitwise, and comparison primitives — native counterparts to
-//! `src/vm/execute/arith.zig` and `compare.zig`, with VM-exact trap messages
-//! and semantics (checked vs wrapping, `@divTrunc`/`@rem`, float `@mod`,
-//! wrapping `powi`, 0..63 shifts).
+//! Arithmetic, bitwise, and comparison primitives for emitted native code.
+//! Trap messages and semantics are part of the language contract (checked vs
+//! wrapping, `@divTrunc`/`@rem`, float `@mod`, wrapping `powi`, 0..63 shifts).
 //!
 //! Integer ops work on i64 bit patterns: typed ops widen to i128 for the
 //! checked/wrap decision, then return the low 64 bits for the emitter to cast
@@ -30,8 +29,8 @@ fn opVerb(kind: ArithOp) []const u8 {
     };
 }
 
-/// Format the overflow diagnostic exactly as the VM does. Public so tests can
-/// assert the byte-for-byte message without writing to stderr.
+/// Format the overflow diagnostic. Public so tests can assert the exact
+/// message without writing to stderr.
 pub fn formatOverflow(buf: []u8, kind: ArithOp, width_name: []const u8) ![]const u8 {
     const wrap: []const u8 = switch (kind) {
         .add => "+%",
@@ -120,14 +119,14 @@ pub fn neg(a: i64) ArithError!i64 {
     return -a;
 }
 
-/// Format the shift-range diagnostic exactly as the VM does. Public so tests
-/// can assert the message without writing to stderr.
+/// Format the shift-range diagnostic. Public so tests can assert the message
+/// without writing to stderr.
 pub fn formatShiftOutOfRange(buf: []u8, b: i64) ![]const u8 {
     return std.fmt.bufPrint(buf, "Shift amount out of range 0..63 (got {d})", .{b});
 }
 
-/// Check that `value` fits `width`, staging a typed result (VM `@as` parity).
-/// The emitter casts the returned i64 down after this passes.
+/// Check that `value` fits `width`, staging a typed result. The emitter casts
+/// the returned i64 down after this passes.
 pub fn narrow(width: Width, value: i64) ArithError!i64 {
     if (!widths.i64Fits(width, value)) {
         return io.failMsg("@as: value out of range for target width");
@@ -150,7 +149,7 @@ pub fn shr(a: i64, b: i64) ArithError!i64 {
         const msg = formatShiftOutOfRange(&buf, b) catch return io.failMsg("Shift amount out of range");
         return io.fail("{s}", .{msg});
     }
-    return a >> @intCast(b); // arithmetic shift, VM parity
+    return a >> @intCast(b); // arithmetic shift
 }
 
 pub inline fn band(a: i64, b: i64) i64 {
@@ -177,7 +176,7 @@ pub const TypedKind = enum { add, sub, mul };
 /// the declared width or the op traps; when wrapping, the low bits are kept
 /// (two's complement), matching `+%`/`-%`/`*%` / `binArithTyped`.
 fn typedArith(kind: TypedKind, width: Width, a: i64, b: i64, checked: bool) ArithError!i64 {
-    // VM fast path: i64/isize checked ops use @addWithOverflow directly.
+    // Fast path: i64/isize checked ops use @addWithOverflow directly.
     if (width == .i64 or width == .isize) {
         const op: ArithOp = switch (kind) {
             .add => .add,
@@ -206,9 +205,8 @@ fn typedArith(kind: TypedKind, width: Width, a: i64, b: i64, checked: bool) Arit
         };
         return overflowFail(op, width.name());
     }
-    // Wrapping: keep the low bits, then normalise to the declared width the
-    // way the VM's wrapToWidth + read-back does — sign-extend signed widths,
-    // zero-extend unsigned ones.
+    // Wrapping: keep the low bits, then normalise to the declared width —
+    // sign-extend signed widths, zero-extend unsigned ones.
     const low: i64 = @truncate(wide);
     return switch (width.concrete()) {
         .i8 => @as(i64, @as(i8, @truncate(low))),
@@ -276,8 +274,8 @@ pub inline fn mulWrapped(width: Width, a: i64, b: i64) i64 {
     return typedArith(.mul, width, a, b, false) catch unreachable;
 }
 
-/// Typed `<` (`OP_LT_TYPED` parity): exact i64 comparison, width unused for
-/// the raw comparison itself.
+/// Typed `<`: exact i64 comparison, width unused for the raw comparison
+/// itself.
 pub inline fn ltWidth(width: Width, a: i64, b: i64) bool {
     _ = width;
     return a < b;
@@ -317,7 +315,7 @@ pub inline fn negF64(a: f64) f64 {
     return -a;
 }
 
-/// f32 ops — preserved f32 arithmetic when both sides are f32 (VM parity).
+/// f32 ops — preserve f32 arithmetic when both sides are f32.
 pub inline fn addF32(a: f32, b: f32) f32 {
     return a + b;
 }
@@ -350,9 +348,8 @@ pub inline fn negF32(a: f32) f32 {
 
 // --- Comparisons -----------------------------------------------------------
 
-/// Numeric `<`/`<=`/`>`/`>=` on i64 (exact; the VM's untyped path routes
-/// through f64 and loses precision above 2^53 — a VM bug the native backend
-/// does not inherit).
+/// Numeric `<`/`<=`/`>`/`>=` on i64. Exact comparison, not routed through f64,
+/// so values above 2^53 stay precise.
 pub inline fn ltI64(a: i64, b: i64) bool {
     return a < b;
 }

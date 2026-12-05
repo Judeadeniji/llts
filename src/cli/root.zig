@@ -6,9 +6,7 @@ const common = @import("common.zig");
 const version = @import("version.zig");
 const run = @import("run.zig");
 const build_cmd = @import("build_cmd.zig");
-const dump = @import("dump.zig");
 const emit = @import("emit.zig");
-const smoke = @import("smoke.zig");
 
 fn showHelp(ctx: zli.CommandContext) !void {
     if (ctx.flag("version", bool)) {
@@ -42,12 +40,12 @@ pub fn build(stdout: anytype, stdin: anytype, gpa: std.mem.Allocator) !*zli.Comm
 
     const run_cmd = try zli.Command.init(stdout, stdin, gpa, .{
         .name = "run",
-        .description = "Run an LLTS source file natively, or bytecode with the VM (use --vm for source files)",
+        .description = "Compile and run an LLTS source file natively",
     }, run.execute);
     try flags.addRunFlags(run_cmd);
     try run_cmd.addPositionalArg(.{
         .name = "file",
-        .description = "Source (.lls) or bytecode (.llb) file to run",
+        .description = "Source (.lls) file to run",
         .required = false,
     });
     try run_cmd.addPositionalArg(.{
@@ -60,13 +58,13 @@ pub fn build(stdout: anytype, stdin: anytype, gpa: std.mem.Allocator) !*zli.Comm
 
     const build_sub = try zli.Command.init(stdout, stdin, gpa, .{
         .name = "build",
-        .description = "Compile an LLTS source file to a native binary (use --vm for bytecode)",
+        .description = "Compile an LLTS source file to a native binary",
     }, build_cmd.execute);
     try flags.addCompileFlags(build_sub);
     try build_sub.addFlag(.{
         .name = "output",
         .shortcut = "o",
-        .description = "Output file path (default: out; out.llb with --vm)",
+        .description = "Output file path (default: out)",
         .type = .String,
         .default_value = .{ .String = "" },
     });
@@ -95,31 +93,6 @@ pub fn build(stdout: anytype, stdin: anytype, gpa: std.mem.Allocator) !*zli.Comm
         .required = true,
     });
     try root.addCommand(emit_zig_sub);
-
-    const dump_sub = try zli.Command.init(stdout, stdin, gpa, .{
-        .name = "dump",
-        .description = "Dump bytecode from an LLTS source file",
-    }, dump.execute);
-    try flags.addCompileFlags(dump_sub);
-    try dump_sub.addFlag(.{
-        .name = "output",
-        .shortcut = "o",
-        .description = "Output file path",
-        .type = .String,
-        .default_value = .{ .String = "" },
-    });
-    try dump_sub.addPositionalArg(.{
-        .name = "file",
-        .description = "Source file to compile and dump",
-        .required = true,
-    });
-    try root.addCommand(dump_sub);
-
-    const smoke_sub = try zli.Command.init(stdout, stdin, gpa, .{
-        .name = "smoke",
-        .description = "Run the smoke test",
-    }, smoke.execute);
-    try root.addCommand(smoke_sub);
 
     return root;
 }

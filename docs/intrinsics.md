@@ -8,26 +8,26 @@ Compiler intrinsics are built-in hooks recognized directly by the LLTS compiler 
 
 | Intrinsic | Arity | Backend Support | Description |
 | :--- | :---: | :---: | :--- |
-| [`@import`](#import) | 1 | VM & Native | Loads a relative LLTS source module |
-| [`@asm`](#asm) | 1+ | Native Only | Target-specific inline assembly |
-| [`@as`](#as) | 2 | VM & Native | Explicit type casting and width conversion |
-| [`@typeOf`](#typeof) | 1 | VM & Native | Compile-time type introspection |
-| [`@sizeOf`](#sizeof) | 1 | VM & Native | Memory size in bytes of a type or place |
+| [`@import`](#import) | 1 | Native | Loads a relative LLTS source module |
+| [`@asm`](#asm) | 1+ | Native | Target-specific inline assembly |
+| [`@as`](#as) | 2 | Native | Explicit type casting and width conversion |
+| [`@typeOf`](#typeof) | 1 | Native | Compile-time type introspection |
+| [`@sizeOf`](#sizeof) | 1 | Native | Memory size in bytes of a type or place |
 | [`@zeroed`](#zeroed) | 1 | Native | Zero value construction for a type |
-| [`@nameOf`](#nameof) | 1 | VM & Native | String identifier of a variant or symbol |
-| [`@fieldCount`](#fieldcount) | 1 | VM & Native | Number of fields in a struct or shape |
-| [`@fieldName`](#fieldname) | 2 | VM & Native | Name of a field, by index |
-| [`@fieldType`](#fieldtype) | 2 | VM & Native | Declared type of a field, by name |
-| [`@fieldOffset`](#fieldoffset) | 2 | VM & Native | Byte offset of a field, by name |
-| [`@isError`](#iserror) | 1 | VM & Native | Runtime error inspection |
-| [`@addrOf`](#addrof) | 1 | VM & Native | Raw memory address of an aggregate |
+| [`@nameOf`](#nameof) | 1 | Native | String identifier of a variant or symbol |
+| [`@fieldCount`](#fieldcount) | 1 | Native | Number of fields in a struct or shape |
+| [`@fieldName`](#fieldname) | 2 | Native | Name of a field, by index |
+| [`@fieldType`](#fieldtype) | 2 | Native | Declared type of a field, by name |
+| [`@fieldOffset`](#fieldoffset) | 2 | Native | Byte offset of a field, by name |
+| [`@isError`](#iserror) | 1 | Native | Runtime error inspection |
+| [`@addrOf`](#addrof) | 1 | Native | Raw memory address of an aggregate |
 | [`@sliceOf`](#sliceof) | 2 | Native | Borrow a pointer and element count as a slice |
 | [`@bytesOf`](#bytesof) | 1 | Native | Borrow a slice as its raw bytes |
 | [`@fromBytes`](#frombytes) | 2 | Native | View a byte slice as a slice of records |
 | [`@memcpy`](#memcpy) | 2 | Native | Copy a buffer into another, wholesale |
 | [`@memset`](#memset) | 2 | Native | Fill a buffer with one element value |
-| [`@concat`](#concat) | 3 | VM & Native | String and byte span concatenation |
-| [`@extern`](#extern) | — | Native Only | External C symbol binding declaration |
+| [`@concat`](#concat) | 3 | Native | String and byte span concatenation |
+| [`@extern`](#extern) | — | Native | External C symbol binding declaration |
 | [`@new`](#new) | — | Removed | Use `std/mem` (`alloc.create` / `alloc_slice`) |
 
 ---
@@ -35,16 +35,18 @@ Compiler intrinsics are built-in hooks recognized directly by the LLTS compiler 
 ## 1. Module & Systems Intrinsics
 
 ### `@import`
-Loads a relative LLTS source file as a module namespace:
+Loads an LLTS source file as a module namespace. Paths may be relative (`./`, `../`), library (`std/...`), or bare package names (see [Modules](modules.md#packages)):
 
 ```lls
 @const $math = @import("./math.lls");
+@const $io = @import("std/io");
+@const $greeter = @import("greeter");
 ```
 
 - **Signature:** `@import(path: string)`
 - **Constraint:** `path` must be a compile-time string literal.
 - **Return Type:** A module namespace struct containing all symbols declared with `pub` in the target file.
-- **Backend:** Supported in both Bytecode VM and Native compiler.
+- **Backend:** Supported by the native compiler.
 
 ---
 
@@ -68,7 +70,7 @@ $res = @asm(i64, ```
 ```
 
 - **Signature:** `@asm(template: string)` or `@asm(ReturnType, ```<template> : <outputs> : <inputs> : <clobbers>```)`
-- **Backend:** **Native only.** The bytecode VM rejects `@asm` with a compile error.
+- **Backend:** Native compiler.
 - Full details, constraint codes, register clobbers, and syscall examples can be found in the [**Inline Assembly Guide**](./inline-assembly.md).
 
 ---
@@ -377,7 +379,7 @@ $greeting = @concat(0, "Hello, ", "World!");
 ## 7. External Interop
 
 ### `@extern`
-Declares an external C function or data symbol for linking. Extern declarations are file-scope only and are resolved by the native backend; the bytecode VM rejects them.
+Declares an external C function or data symbol for linking. Extern declarations are file-scope only and are resolved by the native backend.
 
 ```lls
 pub @extern "c" @func puts(s: c_str): i32;
@@ -424,7 +426,7 @@ Fixed arguments are checked against the declared C type. For variadic calls, tra
 ## 8. Legacy Allocations
 
 ### `@new` *(Removed)*
-Former heap/arena allocation hook. Both backends **reject** `@new`. Allocate through the standard library instead:
+Former heap/arena allocation hook. The compiler **rejects** `@new`. Allocate through the standard library instead:
 
 ```lls
 @const $mem = @import("std/mem");

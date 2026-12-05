@@ -23,10 +23,11 @@ const state_mod = @import("../../state.zig");
 const reachability = @import("../../reachability.zig");
 const from_ast = @import("../../typecheck/from_ast.zig");
 const ir = @import("../../typecheck/ir.zig");
-const path_mod = @import("../../expr/path.zig");
+const path_mod = @import("../../path.zig");
 const const_eval_mod = @import("../../const_eval.zig");
 const widths = @import("../../widths.zig");
 const compile_errors = @import("../../../errors/compile.zig");
+const resources = @import("../../../resources.zig");
 const root_mod = @import("../root.zig");
 const unit_mod = @import("unit.zig");
 const stmt_mod = @import("stmt.zig");
@@ -864,8 +865,11 @@ pub const Emitter = struct {
             self.state.reachability = try reachability.compute(self.state, self.doc);
         }
         self.reach = &self.state.reachability.?;
-        self.runtime_path = std.fs.cwd().realpathAlloc(self.arena.allocator(), self.options.runtime_path) catch {
-            return self.failNoLoc("runtime path '{s}' not found (looked up from the working directory; pass --runtime-path)", .{self.options.runtime_path});
+        self.runtime_path = std.fs.cwd().realpathAlloc(self.arena.allocator(), self.options.runtime_path) catch blk: {
+            const found = resources.resolveRuntimePath(self.arena.allocator()) catch {
+                return self.failNoLoc("runtime path '{s}' not found (pass --runtime-path or set LLTS_HOME)", .{self.options.runtime_path});
+            };
+            break :blk found;
         };
 
         try unit_mod.collectGlobals(self);

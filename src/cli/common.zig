@@ -14,18 +14,6 @@ pub fn setLogLevel(ctx: zli.CommandContext) void {
     }
 }
 
-pub fn getMaxMemory(allocator: std.mem.Allocator, ctx: zli.CommandContext) usize {
-    if (std.process.getEnvVarOwned(allocator, "LLTS_MAX_MEMORY")) |env_val| {
-        defer allocator.free(env_val);
-        if (std.fmt.parseInt(usize, env_val, 10)) |v| return v else |_| {}
-    } else |_| {}
-    const flag_val = ctx.flag("max-memory", []const u8);
-    if (flag_val.len > 0) {
-        if (std.fmt.parseInt(usize, flag_val, 10)) |v| return v else |_| {}
-    }
-    return 1048576;
-}
-
 /// Maximum collected compile errors before suppressing the rest.
 /// `0` means unlimited; defaults to 100.
 pub fn getMaxErrors(allocator: std.mem.Allocator, ctx: zli.CommandContext) usize {
@@ -76,10 +64,14 @@ pub fn getTarget(ctx: zli.CommandContext) ?[]const u8 {
     return null;
 }
 
-pub fn getRuntimePath(ctx: zli.CommandContext) ?[]const u8 {
+/// Path to the runtime root. Prefer `--runtime-path`, else locate it from
+/// `LLTS_HOME` / the executable / the working directory. Caller owns the slice.
+pub fn getRuntimePath(allocator: std.mem.Allocator, ctx: zli.CommandContext) ![]u8 {
     const flag_val = ctx.flag("runtime-path", []const u8);
-    if (flag_val.len > 0) return flag_val;
-    return null;
+    if (flag_val.len > 0) return try allocator.dupe(u8, flag_val);
+    return llts.resources.resolveRuntimePath(allocator) catch {
+        failExit("runtime not found (pass --runtime-path or set LLTS_HOME)", .{});
+    };
 }
 
 fn appendSplitTokens(allocator: std.mem.Allocator, list: *std.ArrayList([]const u8), text: []const u8) !void {

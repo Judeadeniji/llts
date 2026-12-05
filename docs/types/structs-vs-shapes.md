@@ -22,12 +22,12 @@ the compiler applies.
 | **Methods** | Yes, declared in the body | No; function-typed fields are data, not methods |
 | **Layout** | Inline fields in declaration order | Same inline field layout |
 | **Copying** | Assignment copies the value | Assignment copies the value |
-| **Pointers** | `*Name`, `?*Name` | `*Name` for a named shape; `*Shape` is VM-only today |
+| **Pointers** | `*Name`, `?*Name` | `*Name` for a named shape; `*Shape` is not yet lowered |
 | **Typical use** | Domain types, invariants, methods | Structural interfaces, ad-hoc records, generic records |
 
 > **Backend note:** the typechecker accepts structural shape rules that the
-> native backend does not yet lower. The VM follows the typechecker; the native
-> backend requires the exact emitted layout type. See
+> native backend does not yet lower. The native backend requires the exact
+> emitted layout type. See
 > [§8 Current implementation limits](#8-current-implementation-limits) before
 > relying on cross-spelling shape assignments in native builds.
 
@@ -221,8 +221,8 @@ $n: Point = { x: 3, y: 4 }; # accepted: literal is checked against Point
 
 ### 3.4 Typecheck assignability matrix
 
-The table below describes the **typechecker** result. The VM follows this table;
-the native backend has additional layout restrictions (§8).
+The table below describes the **typechecker** result; the native backend has
+additional layout restrictions (§8).
 
 | Source | Target | Result |
 | :--- | :--- | :--- |
@@ -307,7 +307,7 @@ pub @func main() {
 
 This is a data field containing a function pointer, not a method declaration.
 The field can be reassigned, passed around, and stored independently of the
-record type. See §7 for backend differences in how function-typed fields are
+record type. See §7 for how function-typed fields are
 called.
 
 ### Methods on generic structs
@@ -433,10 +433,10 @@ pub @func main() {
 }
 ```
 
-`*P` for a named shape works on both backends. A pointer to an *anonymous*
-shape (`*{ x: i64; }`) is accepted by the typechecker and runs on the VM, but
-the native backend currently rejects it (`Cannot access field 'x' on type
-'*{x: i64}'`). Prefer a named shape when a pointer type is needed.
+`*P` for a named shape works. A pointer to an *anonymous*
+shape (`*{ x: i64; }`) is accepted by the typechecker, but the native backend
+currently rejects it (`Cannot access field 'x' on type '*{x: i64}'`). Prefer a
+named shape when a pointer type is needed.
 
 ### Recursive records
 
@@ -508,14 +508,8 @@ print(@typeOf(p), @typeOf(s), @typeOf(a));
 # {x: i64; y: i64}
 ```
 
-Formatting differs by backend:
-
-- **Native:** `print` uses the declared name and field values:
-  `Point { x: 1, y: 2, }`, `Shape { ... }`, or `{ x: 1, y: 2, }` for an
-  anonymous shape.
-- **VM:** aggregate values are represented as byte objects, so `print`
-  currently emits the raw bytes rather than a field listing. Print fields
-  individually on the VM (`print(p.x, p.y)`) for readable output.
+`print` uses the declared name and field values: `Point { x: 1, y: 2, }`,
+`Shape { ... }`, or `{ x: 1, y: 2, }` for an anonymous shape.
 
 `@nameOf` is intended for enum/error variants and named declarations; it does
 not accept a `type` value produced by `@typeOf`. Use `@typeOf` directly to
@@ -530,36 +524,33 @@ behavior depends on whether the function is a top-level function pointer or a
 closure literal, and on whether the call is used as an expression or a
 statement.
 
-| Case | Typecheck | VM | Native |
-| :--- | :--- | :--- | :--- |
-| Top-level function pointer field, called in an expression | Accept | Runs | Runs |
-| Top-level function pointer field, `void` call as a statement | Accept | Runs | Codegen error |
-| Closure literal stored in a field, called in an expression | Accept | Runtime error | Runs |
-| Capturing closure stored in a field, called in an expression | Accept | Runtime error | Runs |
-| Closure returned from a function, then called | Accept | Runtime error | Runs |
+| Case | Typecheck | Native |
+| :--- | :--- | :--- |
+| Top-level function pointer field, called in an expression | Accept | Runs |
+| Top-level function pointer field, `void` call as a statement | Accept | Codegen error |
+| Closure literal stored in a field, called in an expression | Accept | Runs |
+| Capturing closure stored in a field, called in an expression | Accept | Runs |
+| Closure returned from a function, then called | Accept | Runs |
 
 Examples:
 
 ```lls
-# Top-level function pointer: works on both backends.
+# Top-level function pointer field.
 @type Adder = { add: @func(i64): i64; };
 @func inc(x: i64): i64 { return x + 1; }
 
 $adder = Adder { add: inc };
 print(adder.add(1)); # 2
 
-# Closure literal in a field: native works, VM does not.
+# Closure literal in a field.
 $closureAdder = Adder {
     add: @func(x: i64): i64 { return x + 1; },
 };
-print(closureAdder.add(1)); # native: 2; VM: runtime error
+print(closureAdder.add(1)); # 2
 ```
 
-The VM error for closure-valued fields is
-`Packed field access requires a byte object, got 'func'` (or `got 'int'` for a
-capturing closure). The native backend does not support a `void` function-field
-call written as a statement; use an expression context or a top-level function
-pointer when targeting native.
+The native backend does not support a `void` function-field call written as a
+statement; use an expression context or a top-level function pointer instead.
 
 ---
 
@@ -568,34 +559,33 @@ pointer when targeting native.
 The typechecker implements structural shape assignability. The native backend
 lowers each distinct display spelling to its own emitted Zig struct, so it
 currently requires the expected and actual values to have the same emitted
-layout type. The VM has no such layout-identity restriction.
+layout type.
 
-| Case | Typecheck | VM | Native |
-| :--- | :--- | :--- | :--- |
-| Struct → shape (same fields) | Reject | Reject | Reject |
-| Anonymous shape → named shape (value) | Accept | Runs | Reject |
-| Named shape → anonymous shape (value) | Accept | Runs | Reject |
-| Anonymous shape → anonymous shape with extra source fields | Accept | Runs | Reject |
-| Anonymous shape → anonymous shape with different field order | Accept | Runs | Reject |
-| Named shape → different named shape (same fields) | Reject; `@as` accepts | Runs after `@as` | `@as` rejects |
-| Pointer to an anonymous shape | Accept | Runs | Reject |
-| Void function-field call as a statement | Accept | Runs | Reject |
-| Closure literal in a field, called | Accept | Reject | Runs |
-| Capturing closure returned and called | Accept | Reject | Runs |
-| Printing an aggregate value | n/a | Raw bytes | Named/structured output |
+| Case | Typecheck | Native |
+| :--- | :--- | :--- |
+| Struct → shape (same fields) | Reject | Reject |
+| Anonymous shape → named shape (value) | Accept | Reject |
+| Named shape → anonymous shape (value) | Accept | Reject |
+| Anonymous shape → anonymous shape with extra source fields | Accept | Reject |
+| Anonymous shape → anonymous shape with different field order | Accept | Reject |
+| Named shape → different named shape (same fields) | Reject; `@as` accepts | `@as` rejects |
+| Pointer to an anonymous shape | Accept | Reject |
+| Void function-field call as a statement | Accept | Reject |
+| Closure literal in a field, called | Accept | Runs |
+| Capturing closure returned and called | Accept | Runs |
+| Printing an aggregate value | n/a | Named/structured output |
 
 Practical guidance:
 
-- For native builds, keep the **exact shape spelling** on both sides of a
-  boundary. If a function expects `{ x: i64; y: i64; }`, pass a value declared
-  as `{ x: i64; y: i64; }` (or a literal), not a named shape.
+- Keep the **exact shape spelling** on both sides of a boundary. If a function
+  expects `{ x: i64; y: i64; }`, pass a value declared as
+  `{ x: i64; y: i64; }` (or a literal), not a named shape.
 - If a named shape must cross a boundary, use the **same named type** on both
-  sides. Do not rely on `@as` between two different named shapes in native
-  builds.
-- Avoid relying on width-subset or field-order compatibility in native builds
-  until the native backend implements structural layout conversion.
-- On the VM, function-typed fields work with top-level function pointers; avoid
-  closure literals in fields if the code must run on both backends.
+  sides. Do not rely on `@as` between two different named shapes.
+- Avoid relying on width-subset or field-order compatibility until the native
+  backend implements structural layout conversion.
+- Function-typed fields work with top-level function pointers and with closure
+  literals called in an expression context.
 - Use `@struct` when the type needs methods or a stable nominal identity; use
   shapes for structural interfaces and ad-hoc records.
 
@@ -610,7 +600,7 @@ Practical guidance:
 | A reusable named structural record | `@type Name = { ... };` (same name on both sides for native) |
 | A transparent synonym for an existing shape | `@alias` |
 | A generic record parameterized by a type | Type function returning a shape, or a generic `@struct` |
-| A record with function-valued fields | Shape or struct; see §7 for backend differences |
+| A record with function-valued fields | Shape or struct; see §7 for function-field behavior |
 
 ---
 

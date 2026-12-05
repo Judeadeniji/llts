@@ -51,7 +51,6 @@ pub const Analyzed = struct {
     state: compiler.state_mod.CompilerState,
 
     pub fn deinit(self: *Analyzed) void {
-        self.state.chunk.deinit();
         compiler.state_mod.deinit(&self.state);
         self.doc.deinit();
     }
@@ -85,10 +84,7 @@ pub fn expectCompileFail(allocator: std.mem.Allocator, source: []const u8) !void
         // Compile/typecheck failed as expected
         return;
     };
-    defer {
-        state.chunk.deinit();
-        compiler.state_mod.deinit(&state);
-    }
+    defer compiler.state_mod.deinit(&state);
 
     return error.ExpectedCompileFailure;
 }

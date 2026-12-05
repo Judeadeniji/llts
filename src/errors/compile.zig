@@ -6,10 +6,10 @@ const state_mod = @import("../compiler/state.zig");
 const CompilerState = state_mod.CompilerState;
 
 fn sourceFor(state: *CompilerState, file_path: []const u8) []const u8 {
-    for (state.chunk.sources.items) |s| {
+    for (state.sources.items) |s| {
         if (std.mem.eql(u8, s.path, file_path)) return s.text;
     }
-    return state.chunk.source;
+    return state.source;
 }
 
 /// Walk persisted import edges from the faulting file outward to the entrypoint.
@@ -65,7 +65,7 @@ pub fn compileFailMsg(state: *CompilerState, message: []const u8) error{CompileE
 }
 
 fn compileFailFromState(state: *CompilerState, message: []const u8) error{CompileError} {
-    const path = if (state.diag_path.len > 0) state.diag_path else state.chunk.file;
+    const path = if (state.diag_path.len > 0) state.diag_path else state.file;
     const line = if (state.diag_line > 0) state.diag_line else 1;
     const column = if (state.diag_column > 0) state.diag_column else 1;
     state_mod.setLastError(state, message, path, line, column);
@@ -116,7 +116,7 @@ pub fn compileNoteNode(
 ) void {
     const loc = node.loc();
     if (loc.line == 0) return;
-    const path = if (loc.path.len > 0) loc.path else state.chunk.file;
+    const path = if (loc.path.len > 0) loc.path else state.file;
     compileNoteAt(state, path, loc.line, loc.column, fmt, args);
 }
 
@@ -139,7 +139,7 @@ pub fn compileWarnAt(
 pub fn compileWarnFmt(state: *CompilerState, comptime fmt: []const u8, args: anytype) void {
     var buf: [1024]u8 = undefined;
     const msg = std.fmt.bufPrint(&buf, fmt, args) catch fmt;
-    const path = if (state.diag_path.len > 0) state.diag_path else state.chunk.file;
+    const path = if (state.diag_path.len > 0) state.diag_path else state.file;
     const line = if (state.diag_line > 0) state.diag_line else 1;
     const column = if (state.diag_column > 0) state.diag_column else 1;
     report.reportSourceWarning(path, sourceFor(state, path), line, column, msg);

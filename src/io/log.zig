@@ -141,8 +141,8 @@ test "formatLine: no scope keeps the plain `LEVEL: body` shape" {
 test "formatLine: a scope renders as LEVEL [scope]: body" {
     color.setEnabled(false);
     var buf: [256]u8 = undefined;
-    const line = try formatLine(&buf, .err, "vm", "stack overflow");
-    try std.testing.expectEqualStrings("ERROR [vm]: stack overflow\n", line);
+    const line = try formatLine(&buf, .err, "runtime", "stack overflow");
+    try std.testing.expectEqualStrings("ERROR [runtime]: stack overflow\n", line);
 }
 
 test "displayScope drops the empty and default scopes" {

@@ -1,0 +1,5 @@
+@const $g = @import("greeter/extra");
+
+pub @func main() {
+    print(g.shout());
+}

@@ -39,13 +39,6 @@ pub const strict = zli.Flag{
     .default_value = .{ .Bool = true },
 };
 
-pub const vm = zli.Flag{
-    .name = "vm",
-    .description = "Use the bytecode VM instead of the native backend",
-    .type = .Bool,
-    .default_value = .{ .Bool = false },
-};
-
 pub const emit_zig = zli.Flag{
     .name = "emit-zig",
     .description = "Emit runtime-driving Zig code (for inspection or compilation)",
@@ -56,13 +49,6 @@ pub const emit_zig = zli.Flag{
 pub const emit_bin = zli.Flag{
     .name = "emit-bin",
     .description = "Emit a native machine code binary (native is the default)",
-    .type = .Bool,
-    .default_value = .{ .Bool = false },
-};
-
-pub const emit_bytecode = zli.Flag{
-    .name = "emit-bytecode",
-    .description = "Emit LLTS bytecode (.llb) (implies --vm)",
     .type = .Bool,
     .default_value = .{ .Bool = false },
 };
@@ -98,14 +84,6 @@ pub const zig_bin = zli.Flag{
 pub const runtime_path = zli.Flag{
     .name = "runtime-path",
     .description = "Path to the LLTS runtime module for the emitted code (default 'src/runtime/root.zig')",
-    .type = .String,
-    .default_value = .{ .String = "" },
-};
-
-pub const max_memory = zli.Flag{
-    .name = "max-memory",
-    .shortcut = "m",
-    .description = "Max memory slots (default 1048576, env LLTS_MAX_MEMORY)",
     .type = .String,
     .default_value = .{ .String = "" },
 };
@@ -146,10 +124,8 @@ pub fn addCompileFlags(cmd: *zli.Command) !void {
     try cmd.addFlag(optimize);
     try cmd.addFlag(target);
     try cmd.addFlag(strict);
-    try cmd.addFlag(vm);
     try cmd.addFlag(emit_zig);
     try cmd.addFlag(emit_bin);
-    try cmd.addFlag(emit_bytecode);
     try cmd.addFlag(emit_asm);
     try cmd.addFlag(emit);
     try cmd.addFlag(zig_args);
@@ -161,7 +137,6 @@ pub fn addCompileFlags(cmd: *zli.Command) !void {
 
 pub fn addRunFlags(cmd: *zli.Command) !void {
     try addCompileFlags(cmd);
-    try cmd.addFlag(max_memory);
     try cmd.addFlag(eval);
 }
 

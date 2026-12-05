@@ -3,11 +3,10 @@
 Status: implemented on the native backend. Companion to `std/syscall/TODO.md`
 blocker 4.
 
-Rollout: steps 1, 3, 4, and 5 landed. Step 2 (VM indirect bindings) was
-dropped: the bytecode backend is no longer maintained, so `**T` targets the
-native emitter only. `*` / `**` dereference expressions and assignment through
-`*p` / `**pp` were added alongside the type rules, and `@sizeOf` / `@alignOf`
-now parse full type expressions (`@sizeOf(**T) == 8`).
+Rollout: all steps landed. `**T` targets the native emitter. `*` / `**`
+dereference expressions and assignment through `*p` / `**pp` were added
+alongside the type rules, and `@sizeOf` / `@alignOf` now parse full type
+expressions (`@sizeOf(**T) == 8`).
 
 One rule from section 3 differs in practice: `&scalar` is accepted (std hands
 C `&buf[0]` for `read`/`getcwd`/`mkstemp`), while `@addrOf` stays
@@ -189,35 +188,6 @@ not leak one cell per iteration.
   parameters stay by-value, so there is no write-back to the caller.
 - Globals are already `var` and live forever; `&global` needs no change.
 
-### 4.4 VM backend
-
-The VM's `&` is currently a no-op (`compileUnary` in
-`src/compiler/expr/binary.zig`: "`&` is type-level only for aggregate
-handles"), because aggregate values already *are* handles to their storage.
-A pointer value is a `.ptr` slot handle, so address-of cannot be identity: it
-must name the slot that holds the pointer.
-
-Design:
-
-- Add an indirect-binding form: the local's slot holds the cell handle, and
-  the binding is flagged indirect.
-- At declaration, if the binding is addressed, allocate a cell (frame cell
-  when non-escaping, immortal when escaping), store the initial pointer
-  there, and bind the name to the cell. An addressed aggregate keeps today's
-  behavior (the value itself is allocated immortal when escaping), so only
-  pointer binds take the new path.
-- Reads of an indirect binding load through the cell; assignment stores
-  through it. Two opcodes are enough: `OP_LOAD_INDIRECT` and
-  `OP_STORE_INDIRECT` (names may change; `OP_GET_LOCAL` plus a load could also
-  be fused later).
-- `&name` on an indirect binding pushes the cell handle without a load. For
-  non-indirect aggregate bindings it stays identity.
-- `OP_ADDR_OF` is untouched: it implements the `@addrOf` intrinsic (an `i64`
-  byte address for aggregates), not `&`.
-
-The distinction between "handle" and "address" does not leak into the
-language; it is a VM lowering detail.
-
 ---
 
 ## 5. Escape analysis
@@ -251,8 +221,8 @@ Both are recorded in `binding_facts.zig`:
 - Closure synchronization in `analyze()` keeps promoting captured,
   addressed bindings exactly as it does now.
 
-This is a compiler fact, consumed by both backends; the emitter must not
-re-derive it from the AST (AGENTS.md, "Compiler Authority").
+This is a compiler fact, consumed by analysis and the emitter; the emitter must
+not re-derive it from the AST (AGENTS.md, "Compiler Authority").
 
 ### 5.2 Escape rules for pointer cells
 
@@ -395,13 +365,6 @@ Native execution:
   caller's cell to be immortal (assert the emitted box, or assert behaviour
   after the caller returns).
 
-VM:
-
-- `&p` followed by a read of `p` sees a value written through the cell by a
-  callee (use a native builtin shim if needed; no C required).
-- A pointer local addressed in a loop keeps one cell per iteration and
-  remains correct after the loop.
-
 Compile-fail fixtures go in `tests/compile_fails/`, native execution tests in
 `tests/native.zig`.
 
@@ -413,14 +376,13 @@ Compile-fail fixtures go in `tests/compile_fails/`, native execution tests in
    `addressed_params`, extend `isAddressableAggregate`, emit `var` for
    addressed non-escaping locals. No new capability yet; all existing tests
    should be unaffected.
-2. VM indirect bindings and the load/store opcodes. Add the VM tests.
-3. Re-add `execve` in `process.lls` and `posix_memalign` in `memory.lls`;
+2. Re-add `execve` in `process.lls` and `posix_memalign` in `memory.lls`;
    add native tests.
-4. `getpwnam_r` family and `timer_create`.
-5. Update the three language docs and the syscall roadmap; drop blocker 4.
+3. `getpwnam_r` family and `timer_create`.
+4. Update the three language docs and the syscall roadmap; drop blocker 4.
 
-Each step is independently shippable. Steps 1 and 2 carry the risk; 3-5 are
-mechanical once the address-of rule and the two backends agree.
+Each step is independently shippable. Step 1 carries the risk; 2-4 are
+mechanical once analysis and lowering agree on the address-of rule.
 
 ---
 

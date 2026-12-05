@@ -74,7 +74,7 @@ pub @func main() {
 
 - The rest parameter must always appear as the final parameter.
 - At runtime, `args` behaves as a slice view whose element count can be inspected with `args.len`.
-- **Backend Lowering:** The bytecode VM packs variadic arguments into dynamic arrays. The native backend (the default, also used by `emit-zig`) lowers rest parameters to Zig slice views (`[]const T`), packing trailing call-site arguments into zero-overhead stack arrays (`&[_]T{ ... }`).
+- **Backend Lowering:** The native backend (also used by `emit-zig`) lowers rest parameters to Zig slice views (`[]const T`), packing trailing call-site arguments into zero-overhead stack arrays (`&[_]T{ ... }`).
 
 ---
 
@@ -188,7 +188,7 @@ pub @func main() {
 }
 ```
 
-> **Backend Note:** First-class function values and function pointers are fully supported on the Bytecode VM backend.
+> **Backend Note:** First-class function values and function pointers are fully supported by the native backend.
 
 ### Anonymous Functions (Closures)
 

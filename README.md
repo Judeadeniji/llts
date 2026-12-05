@@ -45,7 +45,7 @@ Bindings are introduced with `$`; the sigil is only used at the declaration site
 
 Comprehensive guides and specifications are available in the [`docs/`](./docs) directory:
 
-- [**Getting Started**](./docs/getting-started.md) — Prerequisites, building from source, writing your first `.lls` program, and running on the VM vs native compiler.
+- [**Getting Started**](./docs/getting-started.md) — Prerequisites, building from source, writing your first `.lls` program, and running it with the native compiler.
 - [**Language Tour**](./docs/tour.md) — Fast-paced walkthrough of LLTS: bindings, honest widths, arrays/slices, control flow expressions, methods, memory model, errors, and metaprogramming.
 - [**Syntax & Grammar Reference**](./docs/syntax-and-grammar.md) — Formal specification of source encoding, tokens, comments, the `$` sigil, keywords, literal formats, operator precedence (14 levels), and EBNF grammar.
 - [**Variables, Bindings & Scoping**](./docs/variables-and-bindings.md) — The `$` declaration sigil, mutable variables, immutable `@const` bindings, deep struct immutability, lexical scope frames, and labeled block expressions.
@@ -63,7 +63,7 @@ Comprehensive guides and specifications are available in the [`docs/`](./docs) d
 - [**Metaprogramming & Compile-Time**](./docs/metaprogramming.md) — Type introspection (`@typeOf`, `@sizeOf`, `@nameOf`), explicit casting (`@as`), generic type functions, monomorphization, and `@comptime`.
 - [**Compiler Intrinsics**](./docs/intrinsics.md) — Full specification for all builtins: `@import`, `@asm`, `@as`, `@typeOf`, `@sizeOf`, `@nameOf`, `@isError`, `@addrOf`, `@concat`, `@extern` (allocation lives in `std/mem`).
 - [**Modules & Organization**](./docs/modules.md) — Multi-file projects, relative module resolution via `@import`, the `pub` visibility modifier, imported types/methods, circular dependency detection, and diagnostic import stacks.
-- [**Tooling & CLI Reference**](./docs/tooling-and-cli.md) — Complete manual for the `llts` command-line tool (`run`, `build`, `emit-zig`, `dump`), compiler flags (`--vm`, `--strict`, `-O`, `--target`, `--emit`), the `llts-lsp` language server, and the `tree-sitter-llts` grammar.
+- [**Tooling & CLI Reference**](./docs/tooling-and-cli.md) — Complete manual for the `llts` command-line tool (`run`, `build`, `emit-zig`), compiler flags (`--strict`, `-O`, `--target`, `--emit`), the `llts-lsp` language server, and the `tree-sitter-llts` grammar.
 - [**Inline Assembly Guide**](./docs/inline-assembly.md) — Reference for the `@asm` intrinsic in native compilation, including operand constraints, clobbers, register mapping, and verified Linux x86-64 examples.
 - [**Language Reference**](./docs/language-reference.md) — Core language guide covering declarations, control flow, operators, type system, memory semantics, error handling, and modules.
 
@@ -105,17 +105,10 @@ llts emit-zig examples/methods.lls -o methods.zig
 
 Native builds enforce sound typing by default. Run `llts <command> --help` for the full flag set.
 
-### Legacy: Bytecode VM
-The bytecode VM is deprecated. To run via the legacy VM:
-
-```bash
-llts run --vm examples/methods.lls
-```
-
+### Inline assembly
 Native code may embed target-specific, side-effecting assembly with
-`@asm("template")`. The template must be a string literal; the bytecode backend
-rejects this native-only intrinsic. Use a fenced multiline string for
-multi-instruction templates:
+`@asm("template")`. The template must be a string literal. Use a fenced
+multiline string for multi-instruction templates:
 
 ````lls
 @asm(```
@@ -153,6 +146,5 @@ zig build test
 ## Status and limitations
 
 - Standard-library coverage is `std/core`, `std/syscall`, `std/mem`, `std/list`, `std/buffer`, `std/map`, `std/string`, `std/fmt`, and `std/io`; remaining `std/*` is roadmap work.
-- The bytecode VM is deprecated.
 
 See [`TODO.MD`](./TODO.MD) for the detailed capability list and roadmap.

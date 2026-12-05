@@ -3,9 +3,7 @@ const ast = @import("../ast/root.zig");
 const state_mod = @import("state.zig");
 const compile_errors = @import("../errors/compile.zig");
 const from_ast = @import("typecheck/from_ast.zig");
-const path = @import("expr/path.zig");
-const emit = @import("emit.zig");
-const layout = @import("layout.zig");
+const path = @import("path.zig");
 const widths = @import("widths.zig");
 
 const CompilerState = state_mod.CompilerState;
@@ -336,9 +334,9 @@ fn constValueToString(state: *CompilerState, val: ConstValue) anyerror!?[]const 
     };
 }
 
-/// Reject a folded scalar that does not fit `width`. Shared by both backends
-/// so `@const $x: u8 = ...` reports the same diagnostic in VM and native mode
-/// instead of trapping once the program runs.
+/// Reject a folded scalar that does not fit `width`. Shared by analysis and
+/// native lowering so `@const $x: u8 = ...` reports the diagnostic at compile
+/// time instead of trapping once the program runs.
 pub fn checkFitsWidth(state: *CompilerState, value: ConstValue, width: widths.Width) !void {
     if (value != .i64) return;
     if (width.isFloat()) return;
@@ -1213,47 +1211,6 @@ pub fn evalComptimeCall(state: *CompilerState, scope: ?*ComptimeScope, call: *co
     return try evalExpr(state, &call_scope, fdecl.body);
 }
 
-/// Lower a fully-evaluated compile-time value into bytecode, leaving exactly one
-/// runtime value on the stack. Allocations honour `state.alloc_immortal` so
-/// module-level constants live on the immortal heap.
-fn emitArrayValue(state: *CompilerState, elems: []const ConstValue) anyerror!void {
-    const alloc = if (state.alloc_immortal) "__allocImmortalArray" else "__allocArray";
-    try emit.emitNameGet(state, .OP_GET_GLOBAL, alloc);
-    try emit.emitConstant(state, .{ .i64 = @intCast(elems.len) });
-    try emit.emitCall(state, 1);
-    for (elems, 0..) |el, i| {
-        try emit.emitOp(state, .OP_DUP);
-        try emit.emitConstant(state, .{ .i64 = @intCast(i) });
-        try emitConstValue(state, el);
-        try emit.emitOp(state, .OP_SET_ARRAY);
-        try emit.emitOp(state, .OP_POP);
-    }
-}
-
-fn emitStructValue(state: *CompilerState, s: *ConstStruct) anyerror!void {
-    const sd = state.structs.get(s.type_name) orelse {
-        return compile_errors.compileFailFmt(state, "Cannot emit value of unknown comptime struct type '{s}'", .{s.type_name});
-    };
-    const alloc = if (state.alloc_immortal) "__allocImmortalBytes" else "__allocBytes";
-    try emit.emitNameGet(state, .OP_GET_GLOBAL, alloc);
-    try emit.emitConstant(state, .{ .i64 = sd.size });
-    try emit.emitCall(state, 1);
-    var it = s.fields.iterator();
-    while (it.next()) |entry| {
-        const offset = sd.offsets.get(entry.key_ptr.*) orelse continue;
-        // Field kind from canonical IR; display fallback only for legacy defs.
-        const fkind: layout.FieldKind = if (sd.field_irs.get(entry.key_ptr.*)) |fty|
-            layout.fieldKindFromType(fty)
-        else
-            layout.fieldKind(state, sd.types.get(entry.key_ptr.*) orelse "int");
-        const kind: u8 = @intFromEnum(fkind);
-        try emit.emitOp(state, .OP_DUP);
-        try emitConstValue(state, entry.value_ptr.*);
-        try emit.emitStoreField(state, offset, kind);
-        try emit.emitOp(state, .OP_POP);
-    }
-}
-
 /// Recursively release heap owned by a `ConstValue`. Strings and `type_name`s are
 /// borrowed from the AST (or immortal compiler state) and are intentionally not freed.
 pub fn deinitConstValue(v: ConstValue, allocator: std.mem.Allocator) void {
@@ -1274,19 +1231,5 @@ pub fn deinitConstValue(v: ConstValue, allocator: std.mem.Allocator) void {
             allocator.destroy(s);
         },
         else => {},
-    }
-}
-
-pub fn emitConstValue(state: *CompilerState, v: ConstValue) anyerror!void {
-    switch (v) {
-        .null => try emit.emitOp(state, .OP_NULL),
-        .bool => |b| try emit.emitOp(state, if (b) .OP_TRUE else .OP_FALSE),
-        .i64 => |n| try emit.emitConstant(state, .{ .i64 = n }),
-        .f64 => |f| try emit.emitConstant(state, .{ .f64 = f }),
-        .string => |s| try emit.emitString(state, s),
-        .enum_variant => |ev| try emit.emitConstant(state, .{ .i64 = ev.tag }),
-        .array => |a| try emitArrayValue(state, a.elements.items),
-        .tuple => |t| try emitArrayValue(state, t),
-        .struct_val => |s| try emitStructValue(state, s),
     }
 }

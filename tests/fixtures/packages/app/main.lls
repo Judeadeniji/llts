@@ -1,0 +1,5 @@
+@const $greeter = @import("greeter");
+
+pub @func main() {
+    print(greeter.hello());
+}

@@ -33,16 +33,44 @@ pub @func main() {
 ### Path Resolution Rules
 
 When resolving `@import("path")`:
-1. **Extension Optionality:** If the `.lls` extension is omitted, the compiler automatically appends `.lls` (e.g., `@import("./math")` resolves to `./math.lls`).
-2. **Current Working Directory:** The compiler first tests if the path exists relative to the current working directory (`cwd`).
-3. **Workspace Root:** The compiler next checks relative to the parent directory (`../path.lls`) to accommodate standard project directory layouts.
-4. **Importer-Relative Directory:** The compiler checks relative to the directory containing the current source file (`dirname(current_file)/path.lls`).
+1. **Extension:** If `.lls` is omitted, it is appended (`@import("./math")` → `./math.lls`).
+2. **`./` and `../`:** Relative to the importing file only.
+3. **Absolute paths:** Used as given (tests and tooling); not rewritten through packages.
+4. **`std/...`:** Under the LLTS library root (sysroot-style): `LLTS_HOME`, else `<exe>/../lib/llts` when `llts` is in `bin/`, else the path baked in at build time. Not found by searching for a folder named `std`.
+5. **Bare names** (`foo`, `foo/bar`): Resolved through the nearest `llts.mod` package (see [Packages](#packages)), or — when no manifest is present — as a path under the project working directory.
 
-If the target module file cannot be found across any of these paths, the compiler aborts with a diagnostic:
+If the module cannot be found, the compiler reports where it looked:
 ```text
-Error: Unknown module './missing.lls'
+Error: Unknown module 'std/mem' (looked under …)
+Error: Unknown module 'foo' (not a dependency of 'myapp'; add `require foo path …` to llts.mod or use ./)
 ```
 
+---
+
+## Packages
+
+A package is a directory with an `llts.mod` manifest. Bare imports use short Node-style names; the dependency graph is declared like Go/Rust — no `node_modules` walk.
+
+```text
+module myapp
+
+require greeter path ../greeter
+```
+
+- `module <name>` — required; names the current package.
+- `require <name> path <rel-or-abs>` — path dependency relative to the directory that contains `llts.mod`. The target may be a package directory (entry `root.lls`) or a single `.lls` file.
+- Versioned registry deps (`require foo 1.2.3`) are reserved for later.
+
+### Bare import mapping
+
+| Import | Meaning |
+|--------|---------|
+| `@import("greeter")` | Declared dep → `greeter/root.lls` (or the file named in the require) |
+| `@import("greeter/extra")` | File `extra.lls` inside that dependency |
+| `@import("util")` | Same-package file `util.lls`, or an error if undeclared and missing |
+| `@import("./util")` | Always relative to the importing file; no manifest required |
+
+Walk up from the importing file to find `llts.mod`. Without one, bare names still resolve under the process working directory (compat for scripts and tests).
 ### Inline Imports
 
 While top-level `@const` bindings are standard practice, `@import` is an expression and can be evaluated inline where needed:

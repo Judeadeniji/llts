@@ -8,9 +8,9 @@ LLTS features an advanced compile-time flow analysis engine (`src/compiler/typec
 
 LLTS balances rapid prototyping with systems-level safety through two operating modes:
 
-| Dimension | Default Mode (VM) | Strict Mode (`--strict` & Native) |
+| Dimension | Relaxed Mode (`--strict false`) | Strict Mode (`--strict`, default) |
 |---|---|---|
-| **Parameter Annotations** | Optional (defaults to `unknown`) | Mandatory on all `@func` declarations |
+| **Parameter Annotations** | Optional (defaults to `unknown`; lowering needs a concrete type) | Mandatory on all `@func` declarations |
 | **Truthiness Coercion** | Permissive (numbers/strings/pointers in `@if`) | Strictly prohibited (condition must be `bool`) |
 | **Null Access** | Runtime checks / traps | Static compile-time rejection |
 | **Union Access** | Partial fields permitted | Static compile-time rejection without narrowing |
@@ -98,7 +98,7 @@ folder's arithmetic and the declared width:
 
 The width in the message is always the one that overflowed (`u1`, `i8`, `u8`,
 `i16`, `u16`, `i32`, `u32`, `i64`, …), and the same diagnostic is produced by
-the bytecode and native backends. Use the wrapping operators (`+%`, `-%`, `*%`)
+the front end and native lowering. Use the wrapping operators (`+%`, `-%`, `*%`)
 when wraparound is intended.
 
 ---

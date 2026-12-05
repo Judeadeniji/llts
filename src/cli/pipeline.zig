@@ -3,52 +3,6 @@ const llts = @import("llts");
 const io = llts.io;
 const common = @import("common.zig");
 
-pub fn runBytecode(allocator: std.mem.Allocator, path: []const u8, script_args: []const []const u8, max_memory: usize) !void {
-    llts.diag.reset();
-    llts.runBytecodeFile(allocator, path, script_args, max_memory) catch |err| {
-        if (!llts.diag.wasEmitted()) {
-            switch (err) {
-                error.FileNotFound => common.failExit("Cannot read bytecode file \"{s}\": file not found", .{path}),
-                error.AccessDenied => common.failExit("Cannot read bytecode file \"{s}\": permission denied", .{path}),
-                error.TruncatedInput => common.failExit("Bytecode file \"{s}\" is truncated or corrupt; rebuild it with `llts build`", .{path}),
-                error.InvalidMagic => common.failExit("\"{s}\" is not a valid LLTS bytecode file", .{path}),
-                error.UnsupportedVersion => common.failExit("Unsupported bytecode version in \"{s}\"; rebuild it with `llts build`", .{path}),
-                else => common.failExit("Cannot run bytecode \"{s}\": {s}", .{ path, common.reason(err) }),
-            }
-        }
-        std.process.exit(1);
-    };
-}
-
-pub fn compileToFile(
-    allocator: std.mem.Allocator,
-    path: []const u8,
-    release: bool,
-    strict: bool,
-    out_path: []const u8,
-    comptime_max_loop_iterations: ?usize,
-) !void {
-    llts.diag.reset();
-    const source = common.readSourceOrExit(allocator, path);
-    defer allocator.free(source);
-
-    var chunk = llts.compileSource(allocator, path, source, .{
-        .debug = !release,
-        .strict = strict,
-        .comptime_max_loop_iterations = comptime_max_loop_iterations,
-    }) catch |err| {
-        if (!llts.diag.wasEmitted()) {
-            common.failExit("Compilation failed: {s}", .{common.reason(err)});
-        }
-        std.process.exit(1);
-    };
-    defer chunk.deinit();
-
-    llts.writeBytecodeFile(allocator, &chunk, out_path) catch |err| {
-        common.failExit("Cannot write \"{s}\": {s}", .{ out_path, common.reason(err) });
-    };
-}
-
 fn hasMain(allocator: std.mem.Allocator, source: []const u8) bool {
     var scan_res = llts.scanner.scan(allocator, source, "[eval]") catch return false;
     defer llts.scanner.deinitScanResult(&scan_res);
@@ -76,84 +30,6 @@ pub fn prepareEvalSource(allocator: std.mem.Allocator, code: []const u8) ![]u8 {
         return try std.fmt.allocPrint(allocator, "{s};\npub @func main() {{}}\n", .{code});
     } else {
         return try std.fmt.allocPrint(allocator, "{s}\npub @func main() {{}}\n", .{code});
-    }
-}
-
-pub fn runSource(
-    allocator: std.mem.Allocator,
-    path: []const u8,
-    source: []const u8,
-    release: bool,
-    strict: bool,
-    script_args: []const []const u8,
-    max_memory: usize,
-    comptime_max_loop_iterations: ?usize,
-) !void {
-    llts.diag.reset();
-    llts.runSource(allocator, path, source, .{
-        .debug = !release,
-        .strict = strict,
-        .script_args = script_args,
-        .max_memory_slots = max_memory,
-        .comptime_max_loop_iterations = comptime_max_loop_iterations,
-    }) catch |err| {
-        if (!llts.diag.wasEmitted()) {
-            common.failExit("Run failed: {s}", .{common.reason(err)});
-        }
-        std.process.exit(1);
-    };
-}
-
-pub fn runFile(
-    allocator: std.mem.Allocator,
-    path: []const u8,
-    release: bool,
-    strict: bool,
-    script_args: []const []const u8,
-    max_memory: usize,
-    comptime_max_loop_iterations: ?usize,
-) !void {
-    const source = common.readSourceOrExit(allocator, path);
-    defer allocator.free(source);
-    try runSource(allocator, path, source, release, strict, script_args, max_memory, comptime_max_loop_iterations);
-}
-
-pub fn dumpFile(
-    allocator: std.mem.Allocator,
-    path: []const u8,
-    release: bool,
-    strict: bool,
-    output_path: ?[]const u8,
-    comptime_max_loop_iterations: ?usize,
-) !void {
-    llts.diag.reset();
-    const source = common.readSourceOrExit(allocator, path);
-    defer allocator.free(source);
-
-    var chunk = llts.compileSource(allocator, path, source, .{
-        .debug = !release,
-        .strict = strict,
-        .comptime_max_loop_iterations = comptime_max_loop_iterations,
-    }) catch |err| {
-        if (!llts.diag.wasEmitted()) {
-            common.failExit("Compilation failed: {s}", .{common.reason(err)});
-        }
-        std.process.exit(1);
-    };
-    defer chunk.deinit();
-
-    var out: std.ArrayList(u8) = .empty;
-    defer out.deinit(allocator);
-    llts.disasm.dump(&chunk, out.writer(allocator)) catch |err| {
-        common.failExit("Cannot dump bytecode: {s}", .{common.reason(err)});
-    };
-
-    if (output_path) |out_path| {
-        std.fs.cwd().writeFile(.{ .sub_path = out_path, .data = out.items }) catch |err| {
-            common.failExit("Cannot write \"{s}\": {s}", .{ out_path, common.reason(err) });
-        };
-    } else {
-        io.writeStdout(out.items);
     }
 }
 

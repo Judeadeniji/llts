@@ -713,8 +713,8 @@ fn emitTopLevelStatement(self: *Emitter, s: *ast_mod.Node) !void {
         if (g.fn_key != null or g.module_path != null) return;
         if (g.is_static_const) return;
         // Fold `@const` initializers so static faults (overflow, out-of-range
-        // indexes) fail here, with the same diagnostics the bytecode backend
-        // reports, instead of trapping once the built binary runs.
+        // indexes) are diagnosed at compile time instead of trapping once the
+        // built binary runs.
         if (d.is_const and try foldConst(self, d, s)) return;
         try stmt_mod.emitLineMarker(self, s);
         const vt = try self.valTypeFor(s, g.ir_type, g.display);
@@ -886,7 +886,7 @@ pub fn prepareFunction(
         else
             "unknown";
         // Unannotated method `self` is pointer-like (`*T`): mutations through it
-        // are visible to the caller, matching the VM's shared-handle receiver.
+        // are visible to the caller.
         if (i == 0 and method_struct != null and p.type_annotation == null and
             std.mem.eql(u8, p.name, "self"))
         {

@@ -1,16 +1,14 @@
-//! Memory primitives — the native counterparts to the VM heap builtins.
+//! Memory primitives for emitted native code.
 //!
-//! Allocation sites are chosen from `src/compiler/value_clone.zig`'s copy
-//! classification: `[]byte` assignment deep-copies (like `__cloneBytes`),
-//! strings share immutable views, arrays deep-copy via Zig value semantics or
-//! emitter-driven recursion (like `__cloneArray` minus the VM's shallow
-//! inner-handle share, which is a VM bug we do not carry over).
+//! Allocation sites are chosen by the emitter's copy classification: `[]byte`
+//! assignment deep-copies, strings share immutable views, and arrays deep-copy
+//! via Zig value semantics or emitter-driven recursion.
 
 const std = @import("std");
 const Context = @import("context.zig").Context;
 
 /// Deep copy of a byte span into the frame buffer — `[]byte` value semantics
-/// on assignment (`__cloneBytes` parity).
+/// on assignment.
 pub fn cloneBytes(ctx: *Context, src: []const u8) error{OutOfMemory}![]u8 {
     const dst = try ctx.allocFrame(src.len, 1);
     @memcpy(dst, src);
@@ -25,9 +23,8 @@ pub fn cloneBytesImmortal(ctx: *Context, src: []const u8) error{OutOfMemory}![]u
     return dst;
 }
 
-/// Shallow-copy an array's backing bytes into the frame buffer
-/// (`__cloneArray` parity for scalar element types; the emitter recurses for
-/// nested arrays/structs so the overall copy is deep).
+/// Shallow-copy an array's backing bytes into the frame buffer. The emitter
+/// recurses for nested arrays/structs so the overall copy is deep.
 pub fn cloneArrayBytes(ctx: *Context, src: []const u8) error{OutOfMemory}![]u8 {
     const dst = try ctx.allocFrame(src.len, 1);
     @memcpy(dst, src);

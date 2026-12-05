@@ -181,7 +181,7 @@ Inside the function body:
 
 ## 5. Constant Evaluation with `@comptime`
 
-The `@comptime` keyword forces an expression or block to evaluate during compilation. The result is baked directly into the emitted binary or bytecode table as a constant value with zero runtime calculation cost.
+The `@comptime` keyword forces an expression or block to evaluate during compilation. The result is baked directly into the emitted binary as a constant value with zero runtime calculation cost.
 
 ### Precomputed Lookup Tables
 ```lls

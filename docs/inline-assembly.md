@@ -2,8 +2,6 @@
 
 Native builds support target-specific, side-effecting assembly with the `@asm` intrinsic.
 
-> **Note:** The bytecode backend rejects `@asm`, as it is a native-only intrinsic.
-
 ## Basic Syntax
 
 Native code may embed target-specific, side-effecting assembly with `@asm("template")`. The template must be a string literal. Use a fenced multiline string for multi-instruction templates:

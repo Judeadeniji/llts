@@ -1,5 +1,28 @@
 const std = @import("std");
 
+/// Install stdlib + runtime next to the tools so `bin/llts` → `../lib/llts`
+/// matches the release tarball layout (and rustc-style discovery).
+fn installLibraryRoot(b: *std.Build) void {
+    b.installDirectory(.{
+        .source_dir = b.path("std"),
+        .install_dir = .prefix,
+        .install_subdir = "lib/llts/std",
+    });
+    b.installDirectory(.{
+        .source_dir = b.path("src/runtime"),
+        .install_dir = .prefix,
+        .install_subdir = "lib/llts/runtime",
+    });
+}
+
+fn addBuildOptions(b: *std.Build, mod: *std.Build.Module) void {
+    const opts = b.addOptions();
+    // Go-style default: bake the install library path into the binary so
+    // in-process tests (whose selfExe is not `bin/llts`) still resolve.
+    opts.addOption([]const u8, "lib_dir", b.getInstallPath(.prefix, "lib/llts"));
+    mod.addOptions("build_options", opts);
+}
+
 /// Builds each tool a second time in ReleaseSafe and registers the `release`
 /// step that installs them over zig-out/. Modules are separate instances from
 /// the Debug ones because optimize mode is baked into a module at creation time.
@@ -16,6 +39,7 @@ fn addReleaseTools(b: *std.Build, target: std.Build.ResolvedTarget) *std.Build.S
         .optimize = opt,
     });
     llts_mod.link_libc = true;
+    addBuildOptions(b, llts_mod);
 
     const tools = [_]struct { name: []const u8, root: []const u8 }{
         .{ .name = "llts", .root = "src/main.zig" },
@@ -65,6 +89,8 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
     });
     llts_mod.link_libc = true;
+    addBuildOptions(b, llts_mod);
+    installLibraryRoot(b);
 
     const exe = b.addExecutable(.{
         .name = "llts",

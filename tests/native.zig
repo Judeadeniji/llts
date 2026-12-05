@@ -256,7 +256,7 @@ test "compile_fails: fixtures are rejected with their declared diagnostic" {
     var count: usize = 0;
     while (try it.next()) |entry| {
         if (!std.mem.endsWith(u8, entry.name, ".lls")) continue;
-        if (std.mem.eql(u8, entry.name, "non_exhaustive_switch.lls")) continue; // checked in VM bytecode pass
+        if (std.mem.eql(u8, entry.name, "non_exhaustive_switch.lls")) continue; // checked by the compiler suite
         count += 1;
 
         const file = try dir.openFile(entry.name, .{});
@@ -1392,10 +1392,8 @@ test "native execution: syscall time, poll, rlimit, termios" {
         \\
     ;
     try std.testing.expect(std.mem.startsWith(u8, res.stdout, prefix));
-    try std.testing.expect(
-        std.mem.endsWith(u8, res.stdout, "term-is-terminal-and-attrs-read\n") or
-        std.mem.endsWith(u8, res.stdout, "term-not-a-terminal\n")
-    );
+    try std.testing.expect(std.mem.endsWith(u8, res.stdout, "term-is-terminal-and-attrs-read\n") or
+        std.mem.endsWith(u8, res.stdout, "term-not-a-terminal\n"));
 }
 
 test "native execution: syscall facade major type re-exports" {
@@ -2958,9 +2956,7 @@ test "native execution: std/mem bump allocator and arena checkpoints" {
         \\    }
         \\}
     ;
-    try expectNativeStdout(
-        allocator,
-        src,
+    try expectNativeStdout(allocator, src,
         \\init 1 1
         \\bad 1 1
         \\align8 1

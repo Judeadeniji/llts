@@ -25,14 +25,13 @@ Zig implementation. The TypeScript prototype/reference is [`llts-js`](../llts-js
 - [x] Imports: `@import("path")` with module namespacing and `pub` exports.
 - [x] Explicit errors for unsupported / invalid syntax.
 
-### Compiler & VM
+### Compiler
 
-- [x] Bytecode generation and stack execution.
-- [x] `OP_CALL_STATIC` / dynamic `OP_CALL` for first-class functions.
+- [x] Native compilation: emit Zig driving the runtime and build a standalone binary.
+- [x] Direct and first-class function calls.
 - [x] Return-type tracking for fluent method chaining.
-- [x] Struct heap allocation, field offsets, method dispatch.
-- [x] Module import system (`module:` bindings, `OP_GET_MODULE`).
-- [x] Dynamic property get/set on module objects.
+- [x] Struct layout, field offsets, and method dispatch.
+- [x] Module import system (`module:` bindings) with compile-time resolution.
 - [x] Mutual recursion + call graph cycle detection.
 - [x] Gradual typecheck + `@typeOf`; `--release` strips debug type asserts.
 
@@ -58,25 +57,13 @@ Zig implementation. The TypeScript prototype/reference is [`llts-js`](../llts-js
 
 ## 🚧 Roadmap — Ordered by Priority
 
-### P0 — VM hot path (CPU / memory)
-
-Lean interpreter — efficient CPU, less memory, stay light/fast. No JIT.
-Perf gate: `bun benchmarks/run.ts` (1M loop median).
-
-- [x] **Fixed operand stack** — `STACK_MAX` buffer + `sp`; no `ArrayList.append` on push.
-- [x] **Indexed globals** — `OP_GET_GLOBAL` / `OP_SET_GLOBAL` operand = `u16` slot; `.llb` v3 + `global_names[]`.
-- [x] **Fused range `@for`** — `OP_FOR_PREP` + `OP_FOR_LOOP` for `start..end` captures.
-- [x] **Int-specialized ops** — `OP_ADD_I64` / `OP_SUB_I64` / `OP_MUL_I64` / `OP_LT_I64` when both operands are int.
-- [x] **Top-level as locals** — deferred: nested functions need free vars as globals; top-level stays **indexed global slots** (phase 2). Hot loops already use locals via `@for` / functions.
-- [x] **Tighter dispatch** — `ip`/`sp` locals in `execute`; inline tiny stack/local handlers.
-
 ### P0 — Memory model (layout)
 
-Packed byte heap + honest numeric widths.
+Frame/immortal bump storage + honest numeric widths.
 
 - [x] **Write RFC** — memory model design finalized.
-- [x] **Packed heap region** — one byte bump (frame watermark + immortal/pass region policy).
-- [x] **Unify slices** — strings, `[]byte`, structs, and **value arrays** share `vm.bytes` (`.slice` / `.bytes` / `.array`).
+- [x] **Bump storage** — per-call frame storage plus an immortal region with stable pointers.
+- [x] **Unified slices** — strings, `[]byte`, and arrays use pointer + length views with explicit copy semantics.
 - [x] **Widths as real types** — full matrix `u1`/`i8`/`i16`/`i32`/`i64`, `u8`/`u16`/`u32`/`u64`, `f32`/`f64` honest end-to-end; aliases `int`/`number`→`i64`, `byte`→`u8`, `float`→`f64`, `bool`/`boolean`→`u1`; convert only via `@as` / `T(x)` sugar (integer literals may coerce into any integer width that fits; float literals are `f64` and may coerce into `f32`).
 - [x] **`T(x)` cast sugar** — `u8(n)`, `ID(u)` ≡ `@as(T, x)` when `T` is a type and not a function (function names still call).
 
@@ -87,12 +74,12 @@ Packed byte heap + honest numeric widths.
 - [x] **Unary `+`** — identity operator.
 - [x] **`@const` holes** — const values are immutable end-to-end:
   - [x] `ORIGIN.x = 99` — rejected (`Cannot mutate field of constant`)
-  - [x] **Mutating method call on const** — `ORIGIN.shift(5)` now errors `"Method might mutate constant 'ORIGIN'"` at both typecheck (`inferCall` after `resolveMethodCallee`) and emit (`emitMethodCall`). Allowed: `self: T` (caller clones via `__cloneBytes`), no `self` param (skippable — no receiver handle). Pointer-like `self` (unannotated or `*T`) on a const receiver is rejected. Tests: `tests/07_const.test.ts` (4 cases).
+  - [x] **Mutating method call on const** — `ORIGIN.shift(5)` now errors `"Method might mutate constant 'ORIGIN'"` at both typecheck (`inferCall` after `resolveMethodCallee`) and native lowering. Allowed: `self: T` (the callee receives a copy), no `self` param (skippable — no receiver). Pointer-like `self` (unannotated or `*T`) on a const receiver is rejected. Tests: `tests/07_const.test.ts` (4 cases).
   - [x] **Const rebind shadows instead of erroring** — not a bug; shadowing a const binding with a new declaration is by design (warning only, asserted by `tests/07_const.test.ts`). Warning says `'{s}' shadows constant '{s}' declared at line {d}` at the hiding decl (no misleading `unused constant`); see `tests/40_unused.test.ts`. Assignment form (`ORIGIN = …`) errors correctly.
-  - [x] **Aliasing hole** — fixed: aggregate value assignment/declaration emits `__cloneBytes` / `__cloneArray` when the RHS is a binding (`value_clone.cloneBuiltin` in `expr/assign.zig` + `stmt/decl.zig`), giving value semantics for structs, arrays, `[]byte`, and strings. Pointers (`*T` / `&x` / `?*T`) skip the clone and keep sharing. Covers declaration (`$a = ORIGIN`), plain assignment (`a = b`), field store (`box.val = other`), and static global assign. Compound ops (`+=`) unchanged. Method receivers unchanged (`self: T` clones, `self: *T` shares). Function args are still shared handles (pass `*T` explicitly to mutate caller's storage).
+  - [x] **Aliasing hole** — fixed: aggregate value assignment/declaration deep-copies the RHS binding, giving value semantics for structs, arrays, `[]byte`, and strings. Pointers (`*T` / `&x` / `?*T`) skip the copy and keep sharing. Covers declaration (`$a = ORIGIN`), plain assignment (`a = b`), field store (`box.val = other`), and static global assign. Compound ops (`+=`) unchanged. Method receivers unchanged (`self: T` copies, `self: *T` shares). Function arguments use the declared parameter mode (pass `*T` explicitly to mutate caller's storage).
   - [x] **Const-ness through pointers / nested places** — `&ORIGIN` is rejected (`Cannot take the address of constant`); nested writes (`O.i.v = …`) and method calls on nested const places use `placeRoot` / `constPlaceRoot`.
-  - [x] **Array / string `@const` writes** — `@const` globals and locals emit `__freeze` so packed storage traps on write (`Cannot mutate a constant`), including through parameters (`poke(A)`). Assigning `$r = A` now **copies**, so mutating `r` does not touch `A` (and does not need the freeze trap).
-- [x] **Returning a param-derived local panicked the VM** — fixed in `9c283ae`: `$out: S = s; return out;` compiled but the caller's field read panicked heap-OOB (`readI64` past `vm.bytes`) because decl/assign recorded the local's `alloc_region` from the RHS while the emitted `__cloneBytes` / `__cloneArray` copy lives in the callee frame, so auto-clone-on-return never fired and the frame rewind freed the returned handle. The receiving local is now `.frame` whenever a clone was emitted: flat/nested value-struct copies auto-clone into immortal storage on return; slice/pointer-bearing copies get the honest escape compile error. Tests: `tests/16_escape_region.test.ts` (5 cases). Found 2026-10-26 while probing type-fn data structures.
+  - [x] **Array / string `@const` writes** — `@const` globals and locals are immutable bindings, so writes are rejected at compile time (`Cannot mutate a constant`), including through parameters (`poke(A)`). Assigning `$r = A` now **copies**, so mutating `r` does not touch `A`.
+- [x] **Returning a param-derived local used to dangle** — fixed in `9c283ae`: `$out: S = s; return out;` copied the value into the callee frame, so returning it outlived the frame rewind. Return copies are now placed appropriately: flat/nested value-struct copies are immortalized on return; slice/pointer-bearing copies get the honest escape compile error. Tests: `tests/16_escape_region.test.ts` (5 cases). Found 2026-10-26 while probing type-fn data structures.
 
 ### P0 — Compiler Authority (Native Emitter)
 
@@ -118,7 +105,7 @@ Rule: the native emitter lowers compiler facts and never re-derives them. See `.
   - [x] **17. Migrate escape/reachability consumers** — done (`7f0b38c`): deep-clone/nested-struct checks and method-target discovery read `field_irs`/`ir.structNameOf`; display path kept only for missing IR.
   - [x] **18. Final invariant test** — done (`9973535`): `verifyTypeCaches` now also rejects display-only records in `type_of_results`, `type_call_results`, and `StructDef.types`, and `60_type_identity` covers typedef + field + return identities. Focused suites (`60_type_identity`, `13_typecheck`, `14_modules`, `33_typedef`) run 53 pass / 19 fail with no invariant panic; the full suite was not run (requested to run only relevant tests).
 - [x] **Persist typed nodes for codegen** — done (`valTypeFromIR`): typecheck already stores `ir.Type` per expression in `state.type_ir_of_results` (dual-written with the derived display cache, enforced by `verifyTypeCaches`), and the emitter now *consumes* it: `Emitter.valueType` reads `recordedType(node)` and projects a `ValType` straight from the IR (widths, bool, string/slice/array, pointer, struct, enum, optional, error union, `@type`-wrapped underlying) instead of re-deriving the type from a display string. Nodes the emitter still resolves through a recorded display (tuples, anonymous shapes, function values, plain unions) fall back to `classify` unchanged, so lowering behaviour is preserved. Remaining display parsing lives on annotation/param/field/global paths — the next item.
-  - Verified 2026-11-09: `zig build` clean; VM-vs-native parity over hand-written programs (structs, nested structs + methods, pointers/`&`/pointer params, typedefs/aliases/shapes, error values, `.?`/`??`/`@if (x) |v|` optionals, string slicing, `[4]byte` arrays) unchanged from HEAD; `examples/` native build set identical apart from `enums.lls` now reaching a later lowering gap (`@nameOf`) instead of failing to resolve the enum type.
+  - Verified 2026-11-09: `zig build` clean; hand-written programs (structs, nested structs + methods, pointers/`&`/pointer params, typedefs/aliases/shapes, error values, `.?`/`??`/`@if (x) |v|` optionals, string slicing, `[4]byte` arrays) behave unchanged from HEAD; `examples/` native build set identical apart from `enums.lls` now reaching a later lowering gap (`@nameOf`) instead of failing to resolve the enum type.
 - [x] **Delete the emitter's type parser** — done (`396409f` + `valTypeFromIR`/`valTypeFor`): `classify`, `expandTypedefs`, `isErrorDisplay`, `childType`, `parseArrayShape`, `optionalPayloadDisplay`, `isConstByteSequenceDisplay`, and `displayForExpr` are gone. Every emitter type entry point (`valueType`, locals, params, globals, struct fields, assignment targets, range refinement, returns, captures) lowers the typecheck-recorded `ir.Type`, including anonymous shapes (projected through the registered shape layout) and optionals via `ir.optionalPayload`. Synthesized capture bindings (`@if (x) |v|`, loop/switch captures) now carry `ir_type` too. Missing or unrepresentable records produce the unsupported-type diagnostic with the recorded display, never a re-parse. Typecheck also types `.?` (`inferUnwrapExprType`).
 - [x] **Use recorded expression types everywhere** — done: `valueType` is now a single `recordedType` → `valTypeFromIR` step. The `displayForExpr`/`classify` fallback and the `unwrap_expr` / `index` / `member` / devirtualized-`call` re-inference arms are deleted (the last removed dangling comment and NUL padding is gone too). The only remaining re-resolution is IR-only: a call recorded while its callee was still unrefined (mutual recursion) re-resolves through the callee's final `return_ir`. `root.zig`.
 - [x] **Use the compiler's function return types** — done: `Emitter.functionReturnType` consumes `FunctionDef.return_type` (display) + `return_ir` only; `bodyHasValuedReturn`, `bodyReturnsOnlyErrors`, and `isPureErrorDisplay` are deleted from `unit.zig` along with the `"unknown | error"` body scan. Gradual `unknown | error` (functions whose body only returns `error(...)`) now projects to a bare error value in `valTypeFromIR`, so unannotated error-only functions (`paths.lls`) compile natively instead of failing with `does not support return type 'error'` — an improvement over the pre-refactor baseline. (Typecheck's own `bodyHasValuedReturn` remains: it is internal to return refinement.)
@@ -126,13 +113,13 @@ Rule: the native emitter lowers compiler facts and never re-derives them. See `.
 - [x] **Use compiler mutation/read facts** — done: compiler records `read`, `assigned`, `reassigned`, and pointer-receiver mutation facts in `state.binding_facts`, `state.param_facts`, `state.for_capture_facts`, and `state.if_capture_facts` during analysis (`src/compiler/analyze/binding_facts.zig`). Native emitter directly consumes these facts to drive `var` vs `const` and `_ =` suppression; `prescan.zig`'s walks are deleted, and `stmtTerminates` is relocated to `stmt.zig`.
 - [x] **Use compiler control-flow facts** — done: compiler records `terminates` on `CompilerState` during typecheck/analysis (`recordControlFlowFacts`). Native emitter directly consumes `self.state.terminates.get(node)`; deleted `stmtTerminates` from `stmt.zig`, `root.zig`, and `unit.zig`.
 - [x] **Use compiler constant folding** — done: range evaluation and proven arithmetic facts moved to compiler analysis (`src/compiler/analyze/range.zig`) and recorded in `state.proven_arithmetic`. Emitter consumes `state.proven_arithmetic`, `state.size_of_results`, `state.name_of_plans`, `state.type_eq_folds`, and `state.type_call_results`; deleted `src/compiler/codegen/emitter/range.zig` and `Emitter.int_ranges`.
-- [x] **Use compiler reachability** — done: computed once in `analyze`, stored on `state.reachability`, and shared with bytecode and native emission; emitter consumes `self.state.reachability`.
+- [x] **Use compiler reachability** — done: computed once in `analyze`, stored on `state.reachability`, and consumed by native emission.
 - [x] **Remove dead/duplicate intrinsic handling** — done: removed unreachable duplicate `@typeOf` branch in `emitCall` (`expr.zig`), routed `type_call_results` at call entry, and removed `staticTypeArgSize` fallback from `@sizeOf`.
 - [x] **Enforce the contract in tests** — done: added contract unit tests in `tests/integration.zig` and `tests/57.4_compiler_authority.test.ts` asserting (a) explicit lowering failure diagnostics, (b) total absence of display-string type parsers, `range_mod`, and `prescan` in the emitter, and (c) deterministic emitted code across runs.
 
 ### Native Backend Lowering Gaps
 
-Tracked lowering differences and remaining parity gaps between bytecode VM and native emitter:
+Tracked remaining lowering gaps in the native emitter:
 
 - [x] **Runtime `@nameOf` on enums** — native emitter now lowers `.enum_type` plans to exhaustive tag→name switches (numeric enums) and `rt.arith.eqStr` chains (string enums), with a `""` fallback. Also fixed `prepareFunction` taking `&p` of a by-value param copy so `param_facts` actually matched (unused-parameter discards were emitted for read params). Tests: `tests/15_enums.test.ts` nameOf group (6 pass).
 - [x] **Top-level global type propagation for computed expressions** — `seedGlobalValueTypes` infers unannotated/computed top-level globals before function bodies are checked and persists every resolved non-unit type in `state.global_types` / `global_type_irs`; module-alias bindings (`$lib = @import(...)`) are seeded from the import table so imported constants resolve. Also fixed a key-replacement leak in `range.zig` when module statements are visited twice. Tests: `tests/55_emit_zig.test.ts` value-producing `@if` and module parity.
@@ -151,7 +138,6 @@ Tracked lowering differences and remaining parity gaps between bytecode VM and n
 - [ ] **Standard library modules for native (`std/*`)** — deferred: no standard library in llts-zig for now. The native backend will expose syscalls through extern declarations and build `std/*` on top of that foundation. Examples importing `std/*` (23 of 39) require stdlib modules when designed.
 - [x] **Printing pointers and nested aggregates** — struct values, struct pointers, nested struct fields, and aggregates containing structs are printed as Node.js/Bun-compatible objects with struct name prefix and field indentation; pointer values to structs are dereferenced and formatted recursively; arrays containing structs format each element as an object. Tests: `tests/55_emit_zig.test.ts`.
 - [ ] **Standalone library compilation mode** — compiling modules without `pub @func main()` fails with `native backend requires a pub @func main() entry point` (`examples/import_test_lib.lls`). Solution: support library/module emission mode in `emit-zig`.
-- [ ] **Retire the bytecode VM** — native is now the default with strict typing on by default; keep `--vm` and `.llb` execution working until the native syscall externs, stdlib, and the remaining parity gaps above land, then remove the VM and bytecode toolchain.
 
 ### Documentation Gaps
 
@@ -166,7 +152,6 @@ Discrepancies where current documentation in `docs/` differs from compiler capab
 - [x] **`@nameOf` on runtime enums** — implemented in `dbaf7be`; documentation in `docs/intrinsics.md` matches.
 - [x] **Union return types & general unions** — implemented in native backend; supports discriminated struct unions with `@switch` narrowing, common field access, variant coercion, and general union returns. Matches `docs/types/algebraic-types.md`.
 - [x] **Value-producing `@if` with captures** — implemented in `6f38a2a`; documentation in `docs/control-flow.md` matches.
-- [ ] **Backend compatibility matrix** — `docs/tooling-and-cli.md` and `docs/getting-started.md` explain the native default and `--vm`, but lack a feature compatibility matrix distinguishing VM-supported vs native-ready features.
 
 #### Undocumented Compiler Features
 - [ ] **Value parameters on type functions** — type functions can take integer value parameters evaluated at compile time (`@func Pick(T: type, n: i64): type { @if (n == 1) { return T; } return ?T; }`). Missing from `docs/metaprogramming.md`.
@@ -183,8 +168,8 @@ Discrepancies where current documentation in `docs/` differs from compiler capab
 - [x] **Explicit error handling** — `error(msg)` and `?`.
 - [x] **`@const` enforcement** — reassignment is a compile / runtime error.
 - [x] **`@const` initializers** — compile-time constant expressions only.
-- [x] **Native C extern functions** — `@extern "c" @func` with fixed signatures, `c_str`/`?c_str`, pointers, and variadic calls. VM rejects extern declarations.
-- [x] **Native C extern data symbols** — `@extern "c" name: Type;` emits mutable `extern var` bindings, supports reads/writes and module-qualified access, and is rejected by the VM.
+- [x] **Native C extern functions** — `@extern "c" @func` with fixed signatures, `c_str`/`?c_str`, pointers, and variadic calls.
+- [x] **Native C extern data symbols** — `@extern "c" name: Type;` emits mutable `extern var` bindings, supports reads/writes and module-qualified access.
 - [ ] **Extern completeness** — link-symbol aliases (`@extern "c" @func puts as "puts"` or similar) and non-C ABIs (`stdcall`, `sysv`, `win64`, `zig`). Extern structs passed by value and implicit `string`→`c_str` conversion remain unplanned until a C layout model exists.
 
 ### P2 — Standard Library
@@ -196,7 +181,7 @@ Discrepancies where current documentation in `docs/` differs from compiler capab
 ### P3 — Safety & Correctness
 
 - [x] **Array bounds checking**
-- [x] **`@const` at VM level**
+- [x] **`@const` enforcement**
 - [x] **LLTS source locations in runtime errors**
 
 ### P4 — Type System
@@ -209,7 +194,7 @@ Discrepancies where current documentation in `docs/` differs from compiler capab
 - [x] **Structs as types** — including imported `mod.Name` (e.g. `mem.Arena`).
 - [x] **Debug type asserts**; strip with `--release`.
 - [x] **`@typeOf(expr)`** — returns a compile-time `type` value; operand never evaluated.
-- [x] **`@sizeOf(T_or_expr)`** — static sizes for types / typed values; runtime `OP_SIZEOF` fallback (`tests/26_sizeof.test.ts`).
+- [x] **`@sizeOf(T_or_expr)`** — static sizes for types / typed values (`tests/26_sizeof.test.ts`).
 - [x] **Types as compile-time values** — meta type `type`; `@typeOf(...)` usable anywhere a type is (annotations, params, returns, struct fields, `@alias`, composites, `@as`, `@new`, `@sizeOf`); type `==`/`!=` folded at compile time; type values rejected in runtime slots (`tests/50_type_values.test.ts`).
 - [x] **User-defined type functions and generics** — `@func Opt(T: type): type { return ?T; }` evaluated at compile time; `@func max(T: type, a: T, b: T): T` monomorphized per type argument (`src/compiler/generics.zig`, `tests/52_type_functions.test.ts`). Gaps tracked below.
 - [ ] **Type functions / generics follow-ups** — gaps verified 2026-10-26:
@@ -227,14 +212,13 @@ Discrepancies where current documentation in `docs/` differs from compiler capab
 
 ### P5 — Memory
 
-- [x] **VM arenas + allocators (legacy)** — growable `Arena` (Zig-style chunks) + `defer`.
+- [x] **Arenas + allocators** — growable `Arena` (Zig-style chunks) + `defer`.
 - [x] **`defer` / `errdefer`** — LIFO scope-exit cleanup; `errdefer` on error path only (`?` / error returns).
 - [x] **No tracing GC** — ownership is explicit (allocator + defer).
-- [x] **Frame regions** — VM rewinds heap bump on return; bare `Foo{}` / `[…]` are frame-local.
-- [x] **Escape = compile error** — cannot return frame-local heap (except flat scalar structs, which auto-clone into immortal storage on return).
-- [x] **Remove native `@new`** — native compilation rejects the intrinsic instead of ignoring its allocator and placing every result in immortal storage. The bytecode compiler retains it temporarily for VM compatibility.
+- [x] **Frame storage** — the frame buffer rewinds on return; bare `Foo{}` / `[…]` are frame-local.
+- [x] **Escape = compile error** — cannot return frame-local storage (except flat scalar structs, which are immortalized on return).
+- [x] **Remove `@new`** — compilation rejects the intrinsic with a diagnostic pointing at `std/mem` instead of ignoring its allocator and placing every result in immortal storage.
 - [x] **Move allocation to the standard library** — `std/mem` provides the unified `Allocator` interface plus `pages` / `arena` / `heap`, with typed helpers `create` / `destroy` / `alloc_slice` built as ordinary library code.
-- [x] **Remove legacy VM `@new`** — both backends reject `@new` with a diagnostic pointing at `std/mem`; examples migrated to `alloc.create` / `alloc_slice`. `__arena_alloc*` natives remain in the VM only as dead code until a later cleanup.
 
 ### P6 — Language (make the low-level story honest)
 
@@ -242,16 +226,16 @@ Forcing function: keep writing the self-hosted compiler. Whatever that parser ca
 
 #### Pointers vs values
 
-- [x] **`*T` / `?*T` as types** — pointer IR + parse; field/index access auto-resolves through `*` / `?*`; `?Node` still works as optional struct (compat). The legacy VM `@new` yields `*T` for structs and arrays.
-- [x] **Address-of (`&x`)** — `&aggregate` → `*T` for structs, arrays (`[N]T` / `[]T` / `[]byte`), tuples, shapes (same packed handle; type-level). Indexing auto-derefs `*T` / `?*T`. Rejects scalars, optionals, and already-`*T` (no `**T` / interiors / stack scalars yet).
-- [x] **`@addrOf(x)`** — packed-heap identity as `i64` (offset); equal for aliases, diverges after value copy. Exhaustive suite: structs/arrays/`[]byte`/tuples/shapes/`@new`/`@const`/`*T` params; rejects scalars/enums/optionals (`tests/53_addr_of.test.ts`, 37).
-- [x] **`void` / `null` / `never`** — distinct roles: `void` = unit (no result), `null` = optional absence only, `never` = noreturn/bottom. `Value.void` + `OP_VOID`; reject `: null` returns and `void`/`never` in unions. Exhaustive: `tests/54.1_void`, `54.2_null`, `54.3_never`.
-- [x] **Packed `@sizeOf` layout** — struct/primitive sizes use real field layout (`src/compiler/layout.zig`); `@sizeOf(*T)` is handle-sized (8).
+- [x] **`*T` / `?*T` as types** — pointer IR + parse; field/index access auto-resolves through `*` / `?*`; `?Node` still works as optional struct (compat).
+- [x] **Address-of (`&x`)** — `&aggregate` → `*T` for structs, arrays (`[N]T` / `[]T` / `[]byte`), tuples, and shapes. Indexing auto-derefs `*T` / `?*T`. Rejects optionals.
+- [x] **`@addrOf(x)`** — raw memory address as `i64`; equal for aliases of the same storage, differs after a value copy. Exhaustive suite: structs/arrays/`[]byte`/tuples/shapes/`@const`/`*T` params; rejects scalars/enums/optionals (`tests/53_addr_of.test.ts`, 37).
+- [x] **`void` / `null` / `never`** — distinct roles: `void` = unit (no result), `null` = optional absence only, `never` = noreturn/bottom. Reject `: null` returns and `void`/`never` in unions. Exhaustive: `tests/54.1_void`, `54.2_null`, `54.3_never`.
+- [x] **Aggregate `@sizeOf` layout** — struct/primitive sizes use real field layout (`src/compiler/layout.zig`); `@sizeOf(*T)` is pointer-sized (8).
 - [x] **Methods vs pointers** — unannotated method `self` defaults to `*T`; `self: T` / `self: *T` allowed; call sites auto-`&` / auto-deref receivers.
 
 #### Bytes and slices
 
-- [ ] **One `[]T` model (ptr + len)** — interned strings and arena packed `@new(a, []byte, n)` already share `vm.bytes`; value arrays are `.array` in the same heap. Remaining: unify slice headers end-to-end.
+- [ ] **One `[]T` model (ptr + len)** — slices and strings are pointer + length views; remaining: use one representation end-to-end.
 - [x] **Slice syntax `arr[i..j]`** — exclusive-end views on `[]byte` / `[N]byte` / string (`.bytes` / `.slice`); bounds-checked; not assignable.
 - [x] **Open-ended slices `arr[i..]` / `arr[..j]`** — Zig-style; same for strings (`s[i..]`, `s[..j]`, `s[..]`); missing start → 0, missing end → len.
 - [ ] **Compile-time bounds for constants** — when length and index/slice bounds are both known literals (string / `[N]T`), reject OOB at compile time. Runtime checks stay; no general const-eval.
@@ -259,7 +243,7 @@ Forcing function: keep writing the self-hosted compiler. Whatever that parser ca
 - [ ] **UTF-8 vs byte length** — clarify `len` / `[N]byte` as bytes (not code points) once strings are `[]byte`.
 - [x] **String comparison boundary** — `==` / `!=` compare byte content in the core language; ordered comparisons (`<`, `<=`, `>`, `>=`) are rejected. Ordering policy belongs in the standard library.
 
-#### Types that match the VM
+#### Numeric widths
 
 - [x] **Numeric width matrix** — `u1`, `i8`…`i64`, `u8`…`u64`, `f32`/`f64`; aliases `int`/`number`→`i64`, `byte`→`u8`, `float`→`f64`, `bool`/`boolean`→`u1`; no implicit cross-width ops (use `@as`).
 
@@ -352,7 +336,7 @@ Preferred tagged-data spelling with `@type`:
 
 ### P7 — Tooling
 
-- [ ] **Broader test coverage** — more Zig unit/integration cases for parser, compiler, and VM edge paths.
+- [ ] **Broader test coverage** — more Zig unit/integration cases for parser, compiler, and backend edge paths.
 - [x] **Runtime stack traces** — LLTS call stacks on stderr with source context.
 - [x] **CLI improvements** — `--help`, `--version`, richer diagnostics.
 - [ ] **LSP** — syntax highlighting and basic diagnostics for editors.

@@ -79,9 +79,8 @@ which entries below are marked `[!]`.
    element is `*?*c_str`. Addressed locals are emitted writable, so a callee
    storing through the pointer is observed by the binding, and extern
    signatures accept `*T`, `?*T`, `**T`, and `*?*T` parameters and returns.
-   `*` and `**` dereference expressions exist for reading values back. The
-   bytecode backend is no longer maintained, so this work targets the native
-   backend only. Shipped wrappers: `exec*`, `posix_spawn*`,
+   `*` and `**` dereference expressions exist for reading values back. This
+   work targets the native backend. Shipped wrappers: `exec*`, `posix_spawn*`,
    `posix_memalign` (`aligned_alloc`), `getpwnam_r`/`getpwuid_r`,
    `getgrnam_r`/`getgrgid_r`, and the `timer_*` family. `getaddrinfo` walks its
    result list through `ai_next` (no pointer arithmetic).

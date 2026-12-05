@@ -3,16 +3,13 @@ const typecheck = @import("typecheck/root.zig");
 pub const state_ext = @import("state.zig");
 pub const typecheck_ext = @import("typecheck/root.zig");
 const ast = @import("../ast/root.zig");
-const chunk_mod = @import("../bytecode/chunk.zig");
-const emit = @import("emit.zig");
 const modules = @import("modules.zig");
 const local_types = @import("local_types.zig");
 const generics = @import("generics.zig");
-const scope = @import("scope.zig");
 pub const state_mod = @import("state.zig");
-const stmt = @import("stmt/root.zig");
+const decl_types = @import("decl_types.zig");
 
-const path_mod = @import("expr/path.zig");
+const path_mod = @import("path.zig");
 const reachability = @import("reachability.zig");
 pub const types = @import("typecheck/from_ast.zig");
 pub const from_ast = @import("typecheck/from_ast.zig");
@@ -42,23 +39,20 @@ pub fn analyze(
     opts: CompileOptions,
 ) !state_mod.CompilerState {
     var state = try state_mod.create(allocator);
-    errdefer {
-        state.chunk.deinit();
-        state_mod.deinit(&state);
-    }
+    errdefer state_mod.deinit(&state);
 
     state.debug = opts.debug;
     state.strict = opts.strict;
-    // Bytecode builds typecheck what they emit; strict/native builds stay
-    // whole-program so soundness never depends on reachability.
+    // Non-strict builds typecheck only what the emitter lowers; strict builds
+    // stay whole-program so soundness never depends on reachability.
     state.typecheck_reachable_only = !opts.strict;
     if (opts.comptime_max_loop_iterations) |lim| {
         state.comptime_max_loop_iterations = lim;
     }
-    state.chunk.file = doc.path;
-    state.chunk.source = doc.source;
+    state.file = doc.path;
+    state.source = doc.source;
     state.diag_path = doc.path;
-    _ = try state.chunk.addSource(doc.path, doc.source);
+    _ = try state.addSource(doc.path, doc.source);
 
     // Recovery reports into the shared collector instead of aborting at the
     // first fault, so analysis needs a collector even when the caller did not
@@ -88,7 +82,7 @@ pub fn analyze(
 
     for (doc.statements) |s| {
         if (s.* == .struct_decl and s.struct_decl.params.len > 0) continue; // instantiated on use
-        if (s.* == .struct_decl or s.* == .enum_decl or s.* == .error_decl or s.* == .type_decl) try stmt.compileStatement(&state, s);
+        try decl_types.compileDeclaration(&state, s);
     }
     // Extern signatures can name `@type` aliases (`*Gid`), so their RHS must be
     // resolved before the signatures are validated.
@@ -120,10 +114,10 @@ pub fn analyze(
 /// a `pub main` are normal in an editor.
 pub fn prepareForTypecheck(state: *state_mod.CompilerState, doc: *ast.Document) !void {
     state.debug = false;
-    state.chunk.file = doc.path;
-    state.chunk.source = doc.source;
+    state.file = doc.path;
+    state.source = doc.source;
     state.diag_path = doc.path;
-    _ = try state.chunk.addSource(doc.path, doc.source);
+    _ = try state.addSource(doc.path, doc.source);
 
     // Import resolution is best-effort for tooling: failures surface later
     // through typecheck on the resolved decls.
@@ -133,117 +127,10 @@ pub fn prepareForTypecheck(state: *state_mod.CompilerState, doc: *ast.Document) 
     try registerModuleDecls(state, doc);
 
     for (doc.statements) |s| {
-        if (s.* == .struct_decl or s.* == .enum_decl or s.* == .error_decl or s.* == .type_decl) try stmt.compileStatement(state, s);
+        try decl_types.compileDeclaration(state, s);
     }
     try registerExterns(state, doc);
     try local_types.hoist(state, doc.statements);
-}
-
-pub fn emitBytecode(state: *state_mod.CompilerState, doc: *ast.Document) !chunk_mod.Chunk {
-    if (state.reachability == null) {
-        state.reachability = try reachability.compute(state, doc);
-    }
-    const reach = &state.reachability.?;
-
-    // Skip over function bodies to top-level. OP_JUMP is u16-relative, so chain
-    // trampolines every ~60KiB when the function blob exceeds one hop.
-    var skip_jump = try emit.emitJump(state, .OP_JUMP);
-    var skip_base: usize = 0; // code index of the jump operand being chained from
-
-    var fit = state.functions.iterator();
-    while (fit.next()) |e| {
-        const name = e.key_ptr.*;
-        const def = e.value_ptr;
-        if (!reach.isFunctionReachable(name)) continue;
-
-        // Near the u16 jump limit from the current skip hop — land here and hop again.
-        const dist = state.chunk.code.items.len -% skip_base;
-        if (dist > 0xf000) {
-            emit.patchJump(state, skip_jump);
-            skip_jump = try emit.emitJump(state, .OP_JUMP);
-            skip_base = state.chunk.code.items.len - 2;
-        }
-
-        def.address = @intCast(state.chunk.code.items.len);
-
-        const arity = fnArity(def.node);
-        const is_variadic = fnVariadic(def.node);
-        const owned_name = try state.chunk.internString(name);
-        try state.chunk.functions.put(owned_name, .{
-            .name = owned_name,
-            .address = def.address.?,
-            .arity = arity,
-            .is_variadic = is_variadic,
-            .source_index = def.source_index,
-        });
-
-        for (def.forward_jumps.items) |patch| {
-            const addr = def.address.?;
-            if (addr > 0xffff) {
-                return compile_errors.compileFailFmt(
-                    state,
-                    "Function '{s}' address {d} exceeds CALL_STATIC u16 limit (forward ref)",
-                    .{ name, addr },
-                );
-            }
-            state.chunk.code.items[patch] = @intCast((addr >> 8) & 0xff);
-            state.chunk.code.items[patch + 1] = @intCast(addr & 0xff);
-        }
-
-        try emit.emitSource(state, def.source_index);
-        try stmt.compileFunction(state, &def.node.function_decl, def.node);
-    }
-
-    emit.patchJump(state, skip_jump);
-
-    for (doc.statements) |s| {
-        if (s.* != .function_decl and s.* != .struct_decl and s.* != .enum_decl and s.* != .error_decl and s.* != .type_decl) {
-            if (reach.shouldEmitTopLevel(doc, s)) {
-                try stmt.compileStatement(state, s);
-            }
-        }
-    }
-
-    // Language entry: pub zero-arg `main` runs after top-level statements.
-    const main_fn = state.chunk.functions.get("main").?;
-    if (main_fn.address <= 0xffff) {
-        try emit.emitCallStatic(state, @intCast(main_fn.address), 0);
-    } else {
-        try emit.emitNameGet(state, .OP_GET_FUNCTION, "main");
-        try emit.emitCall(state, 0);
-    }
-    // Return main's result directly from the root chunk.
-    try emit.emitOp(state, .OP_RETURN);
-
-    // Export keys borrow compiler-owned strings; intern them into the chunk before teardown.
-    {
-        var old_exports = state.chunk.exports;
-        state.chunk.exports = std.StringHashMap(void).init(state.allocator);
-        var exp_it = old_exports.keyIterator();
-        while (exp_it.next()) |name| {
-            const owned = try state.chunk.internString(name.*);
-            try state.chunk.exports.put(owned, {});
-        }
-        old_exports.deinit();
-    }
-
-    const result = state.chunk;
-    // Prevent errdefer from freeing the returned chunk; deinit tables only.
-    state.chunk = chunk_mod.Chunk.init(state.allocator);
-    return result;
-}
-
-pub fn compile(
-    allocator: std.mem.Allocator,
-    doc: *ast.Document,
-    opts: CompileOptions,
-) !chunk_mod.Chunk {
-    var state = try analyze(allocator, doc, opts);
-    defer {
-        state.chunk.deinit();
-        state_mod.deinit(&state);
-    }
-    return try emitBytecode(&state, doc);
 }
 
 fn requireEntryMain(state: *state_mod.CompilerState, doc: *ast.Document) !void {
@@ -565,17 +452,6 @@ fn refineErrorReturns(state: *state_mod.CompilerState) !void {
     }
 }
 
-fn sourceTextForPath(state: *state_mod.CompilerState, path: []const u8) []const u8 {
-    for (state.chunk.sources.items) |s| {
-        if (std.mem.eql(u8, s.path, path)) return s.text;
-    }
-    if (std.mem.eql(u8, state.chunk.file, path)) return state.chunk.source;
-    for (state.module_docs.items) |md| {
-        if (std.mem.eql(u8, md.path, path)) return md.source;
-    }
-    return state.chunk.source;
-}
-
 /// Register a function node built after `registerFunctions` (generic instances).
 pub fn registerFunction(state: *state_mod.CompilerState, node: *ast.Node) anyerror!void {
     try collectFuncs(state, node, null);
@@ -603,18 +479,12 @@ fn collectFuncs(state: *state_mod.CompilerState, node: *ast.Node, struct_name: ?
                 return_type = typecheck.typeAstToDisplayQualified(rt, state) catch null;
             }
             try analyzeBody(state, fn_decl.body, &calls, &has_loop, &has_return, &return_type, fn_decl.name);
-            const loc = node.loc();
-            const src_idx: u16 = if (loc.path.len > 0)
-                try state.chunk.addSource(loc.path, sourceTextForPath(state, loc.path))
-            else
-                0;
             try state.functions.put(fn_decl.name, .{
                 .node = node,
                 .has_loop = has_loop,
                 .has_return = has_return,
                 .calls = calls,
                 .return_type = return_type,
-                .source_index = src_idx,
             });
         },
         .struct_decl => |s| {

@@ -1,11 +1,11 @@
 # LLTS Documentation
 
-Welcome to the documentation for LLTS — a small systems language with a compact type system, explicit memory management, and a hand-written compiler with bytecode and native backends.
+Welcome to the documentation for LLTS — a small systems language with a compact type system, explicit memory management, and a hand-written compiler with a native backend.
 
 ## Contents
 
 - [**Getting Started**](getting-started.md)  
-  Toolchain prerequisites, building from source, writing your first program, running on the VM vs compiling to a native binary, and editor configuration.
+  Toolchain prerequisites, building from source, writing your first program, compiling to a native binary, and editor configuration.
 
 - [**Language Tour**](tour.md)  
   A fast-paced walkthrough of LLTS features: bindings, honest widths, arrays/slices, control flow expressions, methods, memory model, errors, and metaprogramming.
@@ -35,8 +35,8 @@ Welcome to the documentation for LLTS — a small systems language with a compac
 
 - [**Structs vs. Shapes**](types/structs-vs-shapes.md)
   A dedicated comparison of nominal `@struct` records and structural shapes,
-  including type identity, assignability rules, method support, layout, function
-  fields, and current VM/native backend differences.
+  including type identity, assignability rules, method support, layout, and
+  function fields.
 
 - [**Type Soundness, Flow Analysis & Discriminated Unions**](type-soundness-and-flow.md)  
   Strict mode invariants (`--strict`), truthiness coercion prohibition, flow-sensitive type narrowing, branch join semantics, partial union access rules, discriminated unions with kind matching, and literal singleton types (`const <lit>`).
@@ -66,10 +66,10 @@ Welcome to the documentation for LLTS — a small systems language with a compac
   Exhaustive reference of all `@`-prefixed builtins: `@import`, `@asm`, `@as`, `@typeOf`, `@sizeOf`, `@nameOf`, `@isError`, `@addrOf`, `@concat`, `@extern` (allocation lives in `std/mem`).
 
 - [**Modules & Organization**](modules.md)  
-  Multi-file project architecture, relative module resolution via `@import`, the `pub` visibility modifier, imported types/methods, circular dependency detection, and diagnostic import stacks.
+  Multi-file project architecture, `@import` path rules (`./`, `std/…`, bare package names), `llts.mod` path dependencies, the `pub` visibility modifier, imported types/methods, circular dependency detection, and diagnostic import stacks.
 
 - [**Tooling & CLI Reference**](tooling-and-cli.md)  
-  Complete manual for the `llts` command-line tool (`run`, `build`, `emit-zig`, `dump`), compiler flags (`--vm`, `--strict`, `-O`, `--target`, `--emit`), the `llts-lsp` language server, and the `tree-sitter-llts` grammar.
+  Complete manual for the `llts` command-line tool (`run`, `build`, `emit-zig`), compiler flags (`--strict`, `-O`, `--target`, `--emit`), the `llts-lsp` language server, and the `tree-sitter-llts` grammar.
 
 - [**Language Reference**](language-reference.md)  
   Core language guide covering declarations, control flow, operators, types, frame-local memory semantics, typed error handling, and modules.

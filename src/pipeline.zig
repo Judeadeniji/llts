@@ -2,30 +2,13 @@ const std = @import("std");
 const scanner = @import("scanner/root.zig");
 const parser = @import("parser/root.zig");
 const compiler = @import("compiler/root.zig");
-const chunk_mod = @import("bytecode/chunk.zig");
-const serialize = @import("bytecode/serialize.zig");
-const vm_state = @import("vm/state.zig");
-const execute = @import("vm/execute/root.zig");
-const builtins = @import("vm/builtins/root.zig");
 const zig_backend = @import("compiler/codegen/root.zig");
-const print_fmt = @import("vm/builtins/print.zig");
 const report = @import("errors/report.zig");
 const diag = @import("errors/diag.zig");
 const collector_mod = @import("errors/collector.zig");
 const io = @import("io/root.zig");
 const ast = @import("ast/root.zig");
-
-pub const RunOptions = struct {
-    debug: bool = true,
-    strict: bool = false,
-    comptime_max_loop_iterations: ?usize = null,
-    /// Extra argv forwarded to `os.args()` as argv[1..] (argv[0] is the script path).
-    script_args: []const []const u8 = &.{},
-    max_memory_slots: usize = 1048576,
-    /// Maximum diagnostics collected before suppression (0 = unlimited).
-    /// `null` uses the process default (`--max-errors` / `LLTS_MAX_ERRORS`).
-    max_errors: ?usize = null,
-};
+const resources = @import("resources.zig");
 
 pub const EmitZigOptions = struct {
     debug: bool = true,
@@ -62,160 +45,6 @@ pub const EmitZigOptions = struct {
         zig_source,
     };
 };
-
-pub fn compileSource(
-    allocator: std.mem.Allocator,
-    path: []const u8,
-    source: []const u8,
-    options: RunOptions,
-) !chunk_mod.Chunk {
-    var coll = collector_mod.Collector.init(allocator, options.max_errors orelse collector_mod.getDefaultCap());
-    defer coll.deinit();
-    diag.reset();
-    collector_mod.setActive(&coll);
-    defer collector_mod.clearActive();
-
-    var scan_result = try scanner.scan(allocator, source, path);
-    defer scanner.deinitScanResult(&scan_result);
-    if (coll.hasErrors()) {
-        coll.reportAll();
-        return error.CompilationFailed;
-    }
-
-    var parse_diags: std.ArrayList(ast.Diagnostic) = .empty;
-    defer parse_diags.deinit(allocator);
-    var doc = try parser.parse(allocator, scan_result.tokens.items, path, source, &parse_diags);
-    defer doc.deinit();
-
-    // Copy parser diagnostics into the shared collector (path/source from the doc).
-    for (doc.diagnostics) |d| {
-        _ = coll.add(doc.path, doc.source, d.line, d.column, d.message, .err);
-    }
-    if (coll.hasErrors()) {
-        coll.reportAll();
-        return error.CompilationFailed;
-    }
-
-    // --- typecheck / analyze ----------------------------------------------
-    var state = compiler.analyze(allocator, &doc, .{
-        .debug = options.debug,
-        .strict = options.strict,
-        .comptime_max_loop_iterations = options.comptime_max_loop_iterations,
-    }) catch |err| {
-        if (coll.hasErrors()) coll.reportAll();
-        return err;
-    };
-    // On success `analyze`'s errdefer did not run: we own `state` and must deinit it.
-
-    if (coll.hasErrors()) {
-        state.chunk.deinit();
-        compiler.state_mod.deinit(&state);
-        coll.reportAll();
-        return error.CompilationFailed;
-    }
-
-    // --- bytecode emit -----------------------------------------------------
-    // Emitting can still fail (const evaluation, unsupported constructs), and
-    // those faults are recorded in the collector rather than printed, so this
-    // path must flush them too or the CLI only reports `CompileError`.
-    const chunk = compiler.emitBytecode(&state, &doc) catch |err| {
-        if (coll.items.items.len > 0) coll.reportAll();
-        return err;
-    };
-    state.chunk.deinit();
-    compiler.state_mod.deinit(&state);
-
-    // Flush any recorded warnings on a clean compile.
-    if (coll.items.items.len > 0) coll.reportAll();
-    return chunk;
-}
-
-pub fn runChunk(
-    allocator: std.mem.Allocator,
-    chunk: *chunk_mod.Chunk,
-    script_path: []const u8,
-    script_args: []const []const u8,
-    max_memory_slots: usize,
-) !void {
-    var state = try vm_state.VMState.init(allocator, chunk, max_memory_slots);
-    defer state.deinit();
-    state.script_path = script_path;
-    state.script_args = script_args;
-    try builtins.registerBuiltins(&state, chunk);
-    execute.execute(&state, 0) catch |err| {
-        if (err == error.TypeError) {
-            const f = if (state.frame_count > 0) state.frame() else null;
-            if (f) |frame| {
-                std.debug.print("runtime TypeError in {s} ({s}:{d}:{d})\n", .{
-                    frame.func_name,
-                    if (frame.file.len > 0) frame.file else script_path,
-                    frame.line,
-                    frame.column,
-                });
-            } else {
-                std.debug.print("runtime TypeError before first frame\n", .{});
-            }
-        }
-        return err;
-    };
-
-    if (state.sp > 0 and state.isErrorValue(state.stack_buf[0])) {
-        const err_val = state.stack_buf[0];
-        const p: i32 = switch (err_val) {
-            .ptr => |x| x,
-            .i64 => |x| @intCast(x),
-            else => unreachable,
-        };
-        var msg_buf: std.ArrayList(u8) = .empty;
-        defer msg_buf.deinit(state.allocator);
-        try print_fmt.writeValue(&state, &msg_buf, state.slot(p).*);
-
-        const file = if (state.current_source_index < state.chunk.sources.items.len)
-            state.chunk.sources.items[state.current_source_index].path
-        else if (state.chunk.file.len > 0)
-            state.chunk.file
-        else
-            script_path;
-        const source = state.sourceForFile(file);
-        if (state.current_line > 0 and source.len > 0) {
-            report.reportSourceErrorWithFrame(file, source, state.current_line, state.current_column, msg_buf.items, "main");
-        } else {
-            report.reportRuntimeError(msg_buf.items);
-            report.reportLocationFrameCol(file, 1, 1, "main");
-        }
-        return error.RuntimeError;
-    }
-}
-
-pub fn runSource(
-    allocator: std.mem.Allocator,
-    path: []const u8,
-    source: []const u8,
-    options: RunOptions,
-) !void {
-    var chunk = try compileSource(allocator, path, source, options);
-    defer chunk.deinit();
-    try runChunk(allocator, &chunk, path, options.script_args, options.max_memory_slots);
-}
-
-pub fn writeBytecodeFile(allocator: std.mem.Allocator, chunk: *const chunk_mod.Chunk, path: []const u8) !void {
-    try serialize.writeFile(allocator, chunk, path);
-}
-
-pub fn readBytecodeFile(allocator: std.mem.Allocator, path: []const u8) !chunk_mod.Chunk {
-    return try serialize.readFile(allocator, path);
-}
-
-pub fn runBytecodeFile(
-    allocator: std.mem.Allocator,
-    path: []const u8,
-    script_args: []const []const u8,
-    max_memory_slots: usize,
-) !void {
-    var chunk = try readBytecodeFile(allocator, path);
-    defer chunk.deinit();
-    try runChunk(allocator, &chunk, path, script_args, max_memory_slots);
-}
 
 /// Emit a source file as runtime-driving Zig code (the native backend output).
 /// Pass any `std.io` writer; the result is a monolithic `.zig` compilation unit.
@@ -262,7 +91,6 @@ pub fn emitZigCode(
     };
 
     if (coll.hasErrors()) {
-        state.chunk.deinit();
         compiler.state_mod.deinit(&state);
         coll.reportAll();
         return error.CompilationFailed;
@@ -272,12 +100,10 @@ pub fn emitZigCode(
         .release = !options.debug,
         .runtime_path = options.runtime_path,
     }) catch |err| {
-        state.chunk.deinit();
         compiler.state_mod.deinit(&state);
         if (coll.items.items.len > 0) coll.reportAll();
         return err;
     };
-    state.chunk.deinit();
     compiler.state_mod.deinit(&state);
 
     // The emitter recovers per declaration, so it can return success while
@@ -343,7 +169,7 @@ fn zigArgsSetCacheDir(zig_args: []const []const u8) bool {
     return false;
 }
 
-/// A generated Zig unit written under the build cache, deleted after zig exits.
+/// A generated Zig unit written under the native cache, deleted after zig exits.
 const StagedUnit = struct {
     dir: []u8,
     path: []u8,
@@ -355,7 +181,7 @@ const StagedUnit = struct {
     }
 };
 
-/// Write `source` to a unique directory under the build cache.
+/// Write `source` to a unique directory under the native cache.
 ///
 /// The unit must not live in the working directory: a read-only cwd cannot
 /// host it, and a crash used to leave `.llts_native_*.zig` behind. The runtime
@@ -363,14 +189,14 @@ const StagedUnit = struct {
 /// contain the runtime.
 fn stageNativeUnit(allocator: std.mem.Allocator, source: []const u8) !StagedUnit {
     const cache = try resolveNativeCacheDir(allocator) orelse {
-        std.debug.print("error: no directory for build files (set TMPDIR or LLTS_NATIVE_CACHE_DIR)\n", .{});
+        std.debug.print("error: no directory for native build files (set TMPDIR or LLTS_NATIVE_CACHE_DIR)\n", .{});
         diag.markEmitted();
         return error.NativeBuildFailed;
     };
     defer allocator.free(cache);
 
     const abs_cache = std.fs.cwd().realpathAlloc(allocator, cache) catch |err| {
-        std.debug.print("error: cannot resolve build directory '{s}': {s}\n", .{ cache, @errorName(err) });
+        std.debug.print("error: cannot resolve native build directory '{s}': {s}\n", .{ cache, @errorName(err) });
         diag.markEmitted();
         return error.NativeBuildFailed;
     };
@@ -379,7 +205,7 @@ fn stageNativeUnit(allocator: std.mem.Allocator, source: []const u8) !StagedUnit
     const dir = try std.fmt.allocPrint(allocator, "{s}/unit-{x}", .{ abs_cache, std.crypto.random.int(u64) });
     errdefer allocator.free(dir);
     std.fs.cwd().makePath(dir) catch |err| {
-        std.debug.print("error: cannot create build directory '{s}': {s}\n", .{ dir, @errorName(err) });
+        std.debug.print("error: cannot create native build directory '{s}': {s}\n", .{ dir, @errorName(err) });
         diag.markEmitted();
         return error.NativeBuildFailed;
     };
@@ -388,14 +214,14 @@ fn stageNativeUnit(allocator: std.mem.Allocator, source: []const u8) !StagedUnit
     errdefer allocator.free(path);
     const file = std.fs.createFileAbsolute(path, .{}) catch |err| {
         std.fs.deleteTreeAbsolute(dir) catch {};
-        std.debug.print("error: cannot write build file '{s}': {s}\n", .{ path, @errorName(err) });
+        std.debug.print("error: cannot write native build file '{s}': {s}\n", .{ path, @errorName(err) });
         diag.markEmitted();
         return error.NativeBuildFailed;
     };
     file.writeAll(source) catch |err| {
         file.close();
         std.fs.deleteTreeAbsolute(dir) catch {};
-        std.debug.print("error: cannot write build file '{s}': {s}\n", .{ path, @errorName(err) });
+        std.debug.print("error: cannot write native build file '{s}': {s}\n", .{ path, @errorName(err) });
         diag.markEmitted();
         return error.NativeBuildFailed;
     };
@@ -406,11 +232,16 @@ fn stageNativeUnit(allocator: std.mem.Allocator, source: []const u8) !StagedUnit
 /// Absolute path of the runtime root file. Zig's `-Mrt` needs a path that does
 /// not depend on the directory the generated unit happens to occupy.
 fn resolveRuntimeFile(allocator: std.mem.Allocator, path: []const u8) ![]u8 {
-    return std.fs.cwd().realpathAlloc(allocator, path) catch {
-        std.debug.print("error: runtime path '{s}' not found (looked up from the working directory; pass --runtime-path)\n", .{path});
-        diag.markEmitted();
-        return error.NativeBuildFailed;
-    };
+    if (std.fs.cwd().realpathAlloc(allocator, path)) |abs| {
+        return abs;
+    } else |_| {}
+    // Default relative path when the compiler is invoked outside the checkout.
+    if (resources.resolveRuntimePath(allocator)) |abs| {
+        return abs;
+    } else |_| {}
+    std.debug.print("error: runtime path '{s}' not found (pass --runtime-path or set LLTS_HOME)\n", .{path});
+    diag.markEmitted();
+    return error.NativeBuildFailed;
 }
 
 /// `-target`, `-O`, and `-lc` apply to the next `-M` only. Zig resets them
@@ -449,12 +280,13 @@ fn appendZigModules(
     try args.append(allocator, rt_flag);
 }
 
-/// Compile an LLTS source file by emitting runtime Zig and invoking `zig build-exe`.
+/// Compile an LLTS source file to a native binary by emitting runtime Zig and
+/// invoking `zig build-exe`.
 ///
 /// The full front half (scan → parse → strict typecheck → emit) runs here, so
-/// soundness is enforced before LLVM is invoked.
+/// soundness is enforced at the native entry point before LLVM is invoked.
 ///
-/// The emitted unit is staged under the build cache and deleted after the
+/// The emitted unit is staged under the native cache and deleted after the
 /// build. The runtime is a named Zig module (`@import("rt")`, `-Mrt`), so it
 /// can live outside the generated file's directory.
 ///

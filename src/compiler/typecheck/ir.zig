@@ -1031,7 +1031,7 @@ pub fn typeTag(t: Type) ?TypeTag {
         .bool_lit => .u1,
         .str_lit => .string,
         .union_ => |u| if (isErrorUnion(.{ .union_ = u })) .error_union else null,
-        // Native-only ABI type; no runtime tag/bytecode representation.
+        // Native-only ABI type; no runtime tag representation.
         .c_str => null,
         else => null,
     };

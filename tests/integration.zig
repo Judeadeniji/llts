@@ -3,11 +3,6 @@ const std = @import("std");
 const RunResult = struct { stdout: []u8, stderr: []u8, code: u8 };
 
 fn runLlts(allocator: std.mem.Allocator, source: []const u8) !RunResult {
-    return runLltsWith(allocator, source, &.{});
-}
-
-/// Run LLTS source through `llts run`, with extra flags (e.g. `--vm`).
-fn runLltsWith(allocator: std.mem.Allocator, source: []const u8, flags: []const []const u8) !RunResult {
     const tmp_path = "/tmp/llts_zig_test.lls";
     {
         const f = try std.fs.createFileAbsolute(tmp_path, .{});
@@ -19,7 +14,6 @@ fn runLltsWith(allocator: std.mem.Allocator, source: []const u8, flags: []const 
     defer args.deinit(allocator);
     try args.append(allocator, "zig-out/bin/llts");
     try args.append(allocator, "run");
-    try args.appendSlice(allocator, flags);
     try args.append(allocator, tmp_path);
 
     var child = std.process.Child.init(args.items, allocator);
@@ -61,64 +55,6 @@ test "function main" {
     defer allocator.free(result.stderr);
     try std.testing.expectEqual(@as(u8, 0), result.code);
     try std.testing.expect(std.mem.indexOf(u8, result.stdout, "42") != null);
-}
-
-test "compile and run bytecode file" {
-    const allocator = std.testing.allocator;
-    const src_path = "/tmp/llts_zig_core_src.lls";
-    const llb_path = "/tmp/llts_zig_core_out.llb";
-    const src =
-        \\pub @func main() {
-        \\  print(99);
-        \\}
-        \\
-    ;
-    {
-        const f = try std.fs.createFileAbsolute(src_path, .{});
-        defer f.close();
-        try f.writeAll(src);
-    }
-
-    var compile_child = std.process.Child.init(&.{
-        "zig-out/bin/llts",
-        "build",
-        "--vm",
-        "-o",
-        llb_path,
-        src_path,
-    }, allocator);
-    compile_child.stdout_behavior = .Ignore;
-    compile_child.stderr_behavior = .Pipe;
-    try compile_child.spawn();
-    const compile_stderr = try compile_child.stderr.?.readToEndAlloc(allocator, 1024 * 1024);
-    defer allocator.free(compile_stderr);
-    const compile_term = try compile_child.wait();
-    const compile_code: u8 = switch (compile_term) {
-        .Exited => |c| @intCast(c),
-        else => 1,
-    };
-    try std.testing.expectEqual(@as(u8, 0), compile_code);
-
-    var run_child = std.process.Child.init(&.{
-        "zig-out/bin/llts",
-        "run",
-        "--vm",
-        llb_path,
-    }, allocator);
-    run_child.stdout_behavior = .Pipe;
-    run_child.stderr_behavior = .Pipe;
-    try run_child.spawn();
-    const stdout = try run_child.stdout.?.readToEndAlloc(allocator, 1024 * 1024);
-    defer allocator.free(stdout);
-    const stderr = try run_child.stderr.?.readToEndAlloc(allocator, 1024 * 1024);
-    defer allocator.free(stderr);
-    const run_term = try run_child.wait();
-    const run_code: u8 = switch (run_term) {
-        .Exited => |c| @intCast(c),
-        else => 1,
-    };
-    try std.testing.expectEqual(@as(u8, 0), run_code);
-    try std.testing.expect(std.mem.indexOf(u8, stdout, "99") != null);
 }
 
 test "range for" {
@@ -187,33 +123,6 @@ test "eval flag run subcommand" {
     try std.testing.expect(std.mem.indexOf(u8, stdout, "42") != null);
 }
 
-test "eval flag with args" {
-    const allocator = std.testing.allocator;
-    var child = std.process.Child.init(&.{
-        "zig-out/bin/llts",
-        "--vm",
-        "--strict",
-        "false",
-        "-e",
-        "print(__args()[1])",
-        "hello_from_arg",
-    }, allocator);
-    child.stdout_behavior = .Pipe;
-    child.stderr_behavior = .Pipe;
-    try child.spawn();
-    const stdout = try child.stdout.?.readToEndAlloc(allocator, 1024 * 1024);
-    defer allocator.free(stdout);
-    const stderr = try child.stderr.?.readToEndAlloc(allocator, 1024 * 1024);
-    defer allocator.free(stderr);
-    const term = try child.wait();
-    const code: u8 = switch (term) {
-        .Exited => |c| @intCast(c),
-        else => 1,
-    };
-    try std.testing.expectEqual(@as(u8, 0), code);
-    try std.testing.expect(std.mem.indexOf(u8, stdout, "hello_from_arg") != null);
-}
-
 test "eval flag native default" {
     const allocator = std.testing.allocator;
     var child = std.process.Child.init(&.{
@@ -263,11 +172,10 @@ test "strict false opts out of strict mode" {
     var child = std.process.Child.init(&.{
         "zig-out/bin/llts",
         "run",
-        "--vm",
         "--strict",
         "false",
         "-e",
-        "@func add(a, b) { return a + b; } pub @func main() { print(add(1, 2)); }",
+        "pub @func main() { $big: i64 = 300; $small: i32 = big; print(small); }",
     }, allocator);
     child.stdout_behavior = .Pipe;
     child.stderr_behavior = .Pipe;
@@ -282,7 +190,7 @@ test "strict false opts out of strict mode" {
         else => 1,
     };
     try std.testing.expectEqual(@as(u8, 0), code);
-    try std.testing.expect(std.mem.indexOf(u8, stdout, "3") != null);
+    try std.testing.expect(std.mem.indexOf(u8, stdout, "300") != null);
 }
 
 test "compiler authority: emitter contains no display-string type parser or AST re-evaluators" {
@@ -371,7 +279,7 @@ test "compiler authority: generated code is deterministic across multiple emits"
     try std.testing.expectEqualStrings(stdout1, stdout2);
 }
 
-test "layout contract: VM and native agree on ordinary aggregate sizes" {
+test "layout contract: aggregate sizes and alignments" {
     const allocator = std.testing.allocator;
     const src =
         \\@struct One { a: u8; }
@@ -392,14 +300,8 @@ test "layout contract: VM and native agree on ordinary aggregate sizes" {
     defer allocator.free(native.stderr);
     try std.testing.expectEqual(@as(u8, 0), native.code);
 
-    const vm = try runLltsWith(allocator, src, &.{"--vm"});
-    defer allocator.free(vm.stdout);
-    defer allocator.free(vm.stderr);
-    try std.testing.expectEqual(@as(u8, 0), vm.code);
-
     const expected = "1 1\n2 1\n12 4\n24 8\n200 1\n8 8\n";
     try std.testing.expectEqualStrings(expected, native.stdout);
-    try std.testing.expectEqualStrings(expected, vm.stdout);
 }
 
 test "untyped numeric literals and const expressions coerce to target widths" {

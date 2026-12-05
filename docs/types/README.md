@@ -10,7 +10,7 @@ LLTS features a sound, explicit, and compact type system designed for systems pr
    Every numeric type declares its exact bit-width and signedness (`i8`–`i64`, `u1`–`u64`, `f32`, `f64`). Implicit promotions and silent truncations do not exist; width conversions require explicit `@as(Target, value)` casts.
 
 2. **Gradual at the Boundary, Sound at the Core**  
-   Untyped code can execute on the bytecode VM for rapid experimentation, but strict mode (`--strict`, on by default) enforces sound type checking, mandatory signatures, and strict null/union safety.
+   Relaxed mode (`--strict false`) uses gradual `unknown` types for rapid experimentation, but strict mode (`--strict`, on by default) enforces sound type checking, mandatory signatures, and strict null/union safety.
 
 3. **Structural and Nominal Coexistence**  
    - **Structural:** Tuples (`[A, B]`), slices (`[]T`), anonymous shapes (`{ x: i64; y: i64; }`), and function types (`@func(T): R`) match by their shape and composition.
@@ -63,7 +63,7 @@ Dive deeper into specific areas of the LLTS type system:
    Covers nominal structs (`@struct`), field `pub` / `readonly` / defaults and cross-module behavior, instance method `pub`, `static` (always public), receivers (`self` vs `self: *T`), enumerations (`@enum`), closed error sets (`@error`), distinct nominal types (`@type`), and transparent aliases (`@alias`).
 
 5. [**Structs vs. Shapes**](structs-vs-shapes.md)
-   Compares nominal `@struct` records with structural shapes (`{ ... }` and `@type Name = { ... }`): type identity, assignability, methods, layout and copying, pointers, function-typed fields, and current VM/native backend limits.
+   Compares nominal `@struct` records with structural shapes (`{ ... }` and `@type Name = { ... }`): type identity, assignability, methods, layout and copying, pointers, and function-typed fields.
 
 ---
 

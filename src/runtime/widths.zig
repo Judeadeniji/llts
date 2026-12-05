@@ -1,11 +1,10 @@
 //! Shared integer / float width table — canonical copy owned by the
-//! native runtime. `src/compiler/widths.zig` re-exports these plus the
-//! `Value`-dependent helpers so every existing `widths.X` import keeps working.
-//! Honest end-to-end: type IR, packed layout, `@as`, and `Value` tags agree.
+//! native runtime. `src/compiler/widths.zig` re-exports these so the
+//! front end, type IR, and packed layout agree.
 
 const std = @import("std");
 
-/// Operand for `OP_AS`, `OP_ADD_TYPED` etc. and layout field kinds for numeric storage.
+/// Numeric cast/arithmetic operand and layout field kinds for numeric storage.
 pub const Width = enum(u8) {
     i8 = 0,
     i16 = 1,

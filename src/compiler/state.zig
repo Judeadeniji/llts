@@ -1,11 +1,11 @@
 const std = @import("std");
-const chunk_mod = @import("../bytecode/chunk.zig");
 const ast = @import("../ast/root.zig");
 pub const const_eval = @import("const_eval.zig");
 pub const ConstValue = const_eval.ConstValue;
 const layout = @import("layout.zig");
 const ir = @import("typecheck/ir.zig");
 const reachability = @import("reachability.zig");
+const package_mod = @import("../package/root.zig");
 
 /// C-compatible type accepted in a native `@extern` signature.
 pub const CType = union(enum) {
@@ -59,31 +59,9 @@ pub fn cTypeEquals(a: CType, b: CType) bool {
     };
 }
 
-pub const Local = struct {
-    name: []const u8,
-    depth: i32,
-    type_name: ?[]const u8 = null,
-    is_const: bool = false,
-    /// True for function parameters (and unannotated method `self`). A parameter
-    /// may carry memory that outlives the call, so `@new(param, …)` results may
-    /// escape the frame; an arena that is a *body-local* may not (Phase 4.1).
-    is_param: bool = false,
-    /// Where heap data bound to this local came from (escape analysis).
-    /// `.frame` = bare struct/array literal — must not be returned.
-    /// `.arena_local` = `@new(body_local_arena, …)` — frame-bound by ownership.
-    /// `.pass` = `@new(allocator, …)` with an escaping allocator — may escape.
-    alloc_region: AllocRegion = .unknown,
-};
-
-/// Heap lifetime color for escape checking (region model, not GC).
-pub const AllocRegion = enum {
-    unknown,
-    frame,
-    /// `@new` into an arena whose owner is a local of the current function.
-    /// The arena (and everything it owns) is unreachable once the function
-    /// returns, so a pointer into it must not escape the frame.
-    arena_local,
-    pass,
+pub const SourceFile = struct {
+    path: []const u8,
+    text: []const u8,
 };
 
 /// Receiver passing mode for a recorded method call.
@@ -112,7 +90,6 @@ pub const CallTarget = struct {
 
 pub const FunctionDef = struct {
     node: *ast.Node,
-    address: ?u32 = null,
     has_loop: bool = false,
     has_return: bool = false,
     calls: std.StringHashMap(void),
@@ -120,8 +97,6 @@ pub const FunctionDef = struct {
     /// Canonical return type, dual-written while displays are migrated.
     return_ir: ?ir.Type = null,
     is_recursive: bool = false,
-    forward_jumps: std.ArrayList(usize) = .empty,
-    source_index: u16 = 0,
     param_irs: ?[]const ir.Type = null,
     rest_ir: ?ir.Type = null,
     is_variadic: bool = false,
@@ -233,49 +208,6 @@ pub const TypeDef = struct {
     stub: bool = false,
 };
 
-pub const LoopTracker = struct {
-    start: usize = 0,
-    scope_depth: i32,
-    label: ?[]const u8 = null,
-    break_jumps: std.ArrayList(usize) = .empty,
-    continue_jumps: std.ArrayList(usize) = .empty,
-};
-
-/// Labeled `@switch` compiled as a loop head: `continue :label value` stores
-/// `value` into the scrutinee slot and jumps back to dispatch.
-pub const SwitchTracker = struct {
-    /// Bytecode offset of the first prong comparison.
-    head: usize,
-    /// Scope depth of the switch's scrutinee local.
-    scope_depth: i32,
-    /// Local slot holding the scrutinee.
-    scrut_slot: u8,
-    label: []const u8,
-};
-
-/// One active labeled control-flow target. Loops and switches share a stack so
-/// a label used by both resolves innermost-first.
-pub const LabelTarget = struct {
-    name: []const u8,
-    target: union(enum) {
-        loop: usize,
-        switch_: usize,
-    },
-};
-
-/// Value-producing `@if` / `@switch` / labeled block — `break <value>` targets these.
-pub const ExprTracker = struct {
-    scope_depth: i32,
-    result_slot: u8,
-    label: ?[]const u8 = null,
-    break_jumps: std.ArrayList(usize) = .empty,
-};
-
-pub const DeferEntry = struct {
-    body: *ast.Node,
-    is_errdefer: bool,
-};
-
 pub const ImportFrame = struct {
     /// File that contains the `@import`.
     path: []const u8,
@@ -314,15 +246,15 @@ pub const ClosureValueRef = struct {
 
 pub const CompilerState = struct {
     allocator: std.mem.Allocator,
-    chunk: chunk_mod.Chunk,
     debug: bool = true,
     strict: bool = false,
-    locals: std.ArrayList(Local) = .empty,
-    scope_depth: i32 = 0,
-    /// Stack slots occupied above the current frame base (locals + temporaries).
-    /// Local index `i` must address `base + i`, so temps below a new local have
-    /// to be claimed as anonymous locals first (see `scope.claimStackTemps`).
-    stack_depth: u32 = 0,
+    /// Entry script path and text.
+    file: []const u8 = "<anonymous>",
+    source: []const u8 = "",
+    /// All source files (entry + imports), owned copies.
+    sources: std.ArrayList(SourceFile) = .empty,
+    /// Names exported from imported modules, keyed by qualified spelling.
+    exports: std.StringHashMap(void),
     functions: std.StringHashMap(FunctionDef),
     structs: std.StringHashMap(StructDef),
     /// Declaration site of each named struct, keyed like `structs`, so
@@ -367,10 +299,10 @@ pub const CompilerState = struct {
     /// Instantiation nesting of the code being checked (0 = not in an instance).
     instance_depth: u32 = 0,
     /// Typecheck only functions reachable from `main` / exported top-level code.
-    /// `emitBytecode` already skips unreachable functions, so checking them was
+    /// The emitter only lowers reachable functions, so checking the rest was
     /// wasted work — a 2-line file importing the stdlib pulled in ~420 dead
-    /// functions. Off for strict (native) builds and for the LSP, which must
-    /// still diagnose code nobody calls yet.
+    /// functions. Off for strict builds and for the LSP, which must still
+    /// diagnose code nobody calls yet.
     typecheck_reachable_only: bool = false,
     /// Makes type-parameter alias keys unique per instantiation.
     instance_counter: u32 = 0,
@@ -381,13 +313,6 @@ pub const CompilerState = struct {
     type_arena: std.heap.ArenaAllocator,
     /// Owns heap allocations for compile-time evaluated constants (arrays, structs, tuples).
     comptime_arena: std.heap.ArenaAllocator,
-    loops: std.ArrayList(LoopTracker) = .empty,
-    exprs: std.ArrayList(ExprTracker) = .empty,
-    /// Labeled `@switch` loop heads, innermost last.
-    switches: std.ArrayList(SwitchTracker) = .empty,
-    /// Labels of active loops and switches, innermost last.
-    label_targets: std.ArrayList(LabelTarget) = .empty,
-    defer_stacks: std.AutoHashMap(i32, std.ArrayListUnmanaged(DeferEntry)),
     global_vars: std.StringHashMap(void),
     global_types: std.StringHashMap([]const u8),
     /// Canonical types for module-level bindings, dual-written while display
@@ -402,10 +327,9 @@ pub const CompilerState = struct {
     externs: std.StringHashMap(ExternInfo),
     /// Extern call nodes → qualified extern name, filled by typecheck.
     extern_calls: std.AutoHashMap(*ast.Node, []const u8),
-    /// Name → global slot for OP_GET/SET_GLOBAL emit.
-    global_slots: std.StringHashMap(u16),
-    inline_return_jumps: std.ArrayList(std.ArrayList(usize)) = .empty,
     owned: std.ArrayList([]const u8) = .empty,
+    /// Loaded `llts.mod` manifests for bare `@import` resolution.
+    packages: package_mod.Cache,
     /// Module prefix (`std/log.lls`) of the declaration currently being
     /// resolved. Used to disambiguate bare type names that suffix-match
     /// structs from several modules (e.g. `Logger` in both `log` and `slog`).
@@ -482,15 +406,10 @@ pub const CompilerState = struct {
     closure_counter: u32 = 0,
     top_level_closure_ids: std.ArrayList(u32) = .empty,
     devirtualized_closures: std.AutoHashMap(*ast.Node, u32),
-    last_emitted_line: i32 = -1,
-    last_emitted_column: i32 = -1,
-    /// When true, bare struct/array literals use immortal heap (globals / return of literals).
-    alloc_immortal: bool = false,
     /// Initializer node of every local declaration whose address is taken by
     /// `&name` in its function body (computed by `binding_facts`). The storage
-    /// must outlive the frame: the bytecode backend allocates such a local's
-    /// aggregate literal immortal, and the native emitter boxes the local in
-    /// immortal heap instead of the Zig stack.
+    /// must outlive the frame, so the emitter boxes the local in immortal heap
+    /// instead of the Zig stack.
     addr_taken_decls: std.AutoHashMap(*const ast.Node, void),
     /// Initializer node of every local that is the root of an `&place`
     /// expression in its function body, whether or not the pointer escapes.
@@ -543,6 +462,26 @@ pub const CompilerState = struct {
     /// Max loop iterations allowed during constant evaluation.
     comptime_max_loop_iterations: usize = const_eval.DEFAULT_COMPTIME_MAX_LOOP_ITERATIONS,
 
+    /// Register a source file; returns its index. Dedupes by path.
+    /// Owns copies of path and text so they survive after imports are freed.
+    pub fn addSource(self: *CompilerState, path: []const u8, text: []const u8) !u16 {
+        for (self.sources.items, 0..) |s, i| {
+            if (std.mem.eql(u8, s.path, path)) return @intCast(i);
+        }
+        if (self.sources.items.len >= 65536) return error.TooManyConstants;
+        const owned_path = try self.allocator.dupe(u8, path);
+        errdefer self.allocator.free(owned_path);
+        const owned_text = try self.allocator.dupe(u8, text);
+        errdefer self.allocator.free(owned_text);
+        try self.sources.append(self.allocator, .{ .path = owned_path, .text = owned_text });
+        return @intCast(self.sources.items.len - 1);
+    }
+
+    pub fn sourceAt(self: *const CompilerState, idx: u16) SourceFile {
+        if (idx < self.sources.items.len) return self.sources.items[idx];
+        return .{ .path = self.file, .text = self.source };
+    }
+
     /// Type IR allocator with compile-lifetime ownership.
     pub fn typeAlloc(self: *CompilerState) ir.TypeAlloc {
         return .{ .allocator = self.type_arena.allocator() };
@@ -588,7 +527,7 @@ pub fn create(allocator: std.mem.Allocator) !CompilerState {
         .closure_value_ids = std.AutoHashMap(*ast.Node, ClosureValueRef).init(allocator),
         .closure_member_ids = std.AutoHashMap(*ast.Node, ClosureValueRef).init(allocator),
         .closure_index_ids = std.AutoHashMap(*ast.Node, ClosureValueRef).init(allocator),
-        .chunk = chunk_mod.Chunk.init(allocator),
+        .exports = std.StringHashMap(void).init(allocator),
         .comptime_max_loop_iterations = max_iters,
         .functions = std.StringHashMap(FunctionDef).init(allocator),
         .structs = std.StringHashMap(StructDef).init(allocator),
@@ -609,7 +548,6 @@ pub fn create(allocator: std.mem.Allocator) !CompilerState {
         .generic_arena = std.heap.ArenaAllocator.init(allocator),
         .type_arena = std.heap.ArenaAllocator.init(allocator),
         .comptime_arena = std.heap.ArenaAllocator.init(allocator),
-        .defer_stacks = std.AutoHashMap(i32, std.ArrayListUnmanaged(DeferEntry)).init(allocator),
         .global_vars = std.StringHashMap(void).init(allocator),
         .global_types = std.StringHashMap([]const u8).init(allocator),
         .global_type_irs = std.StringHashMap(ir.Type).init(allocator),
@@ -620,7 +558,7 @@ pub fn create(allocator: std.mem.Allocator) !CompilerState {
         .native_globals = std.StringHashMap(void).init(allocator),
         .externs = std.StringHashMap(ExternInfo).init(allocator),
         .extern_calls = std.AutoHashMap(*ast.Node, []const u8).init(allocator),
-        .global_slots = std.StringHashMap(u16).init(allocator),
+        .packages = package_mod.Cache.init(allocator),
         .type_of_results = std.AutoHashMap(*ast.Node, []const u8).init(allocator),
         .type_ir_of_results = std.AutoHashMap(*ast.Node, ir.Type).init(allocator),
         .call_targets = std.AutoHashMap(*ast.Node, CallTarget).init(allocator),
@@ -707,27 +645,22 @@ pub fn clearLastError(self: *CompilerState) void {
     self.last_error_column = 0;
 }
 
-/// Free compiler tables. Does **not** free `chunk` — caller owns it after `compile`.
+/// Free compiler tables and owned source copies.
 pub fn deinit(self: *CompilerState) void {
+    self.packages.deinit();
     for (self.module_docs.items) |mod_doc| {
         mod_doc.deinit();
         self.allocator.destroy(mod_doc);
     }
     self.module_docs.deinit(self.allocator);
+    for (self.sources.items) |s| {
+        self.allocator.free(s.path);
+        self.allocator.free(s.text);
+    }
+    self.sources.deinit(self.allocator);
+    self.exports.deinit();
     for (self.owned.items) |s| self.allocator.free(s);
     self.owned.deinit(self.allocator);
-    self.locals.deinit(self.allocator);
-    for (self.loops.items) |*loop| {
-        loop.break_jumps.deinit(self.allocator);
-        loop.continue_jumps.deinit(self.allocator);
-    }
-    self.loops.deinit(self.allocator);
-    for (self.exprs.items) |*ex| {
-        ex.break_jumps.deinit(self.allocator);
-    }
-    self.exprs.deinit(self.allocator);
-    self.switches.deinit(self.allocator);
-    self.label_targets.deinit(self.allocator);
     var mit = self.method_index.iterator();
     while (mit.next()) |e| {
         e.value_ptr.deinit(self.allocator);
@@ -736,7 +669,6 @@ pub fn deinit(self: *CompilerState) void {
     var fit = self.functions.iterator();
     while (fit.next()) |e| {
         e.value_ptr.calls.deinit();
-        e.value_ptr.forward_jumps.deinit(self.allocator);
         e.value_ptr.closure_ids.deinit(self.allocator);
     }
     self.functions.deinit();
@@ -775,11 +707,6 @@ pub fn deinit(self: *CompilerState) void {
     self.generic_arena.deinit();
     self.type_arena.deinit();
     self.comptime_arena.deinit();
-    var dit = self.defer_stacks.iterator();
-    while (dit.next()) |e| e.value_ptr.deinit(self.allocator);
-    self.defer_stacks.deinit();
-    for (self.inline_return_jumps.items) |*j| j.deinit(self.allocator);
-    self.inline_return_jumps.deinit(self.allocator);
     self.global_vars.deinit();
     self.global_types.deinit();
     self.global_type_irs.deinit();
@@ -792,7 +719,6 @@ pub fn deinit(self: *CompilerState) void {
     while (exit.next()) |e| self.allocator.free(e.params);
     self.externs.deinit();
     self.extern_calls.deinit();
-    self.global_slots.deinit();
     self.type_of_results.deinit();
     self.type_ir_of_results.deinit();
     self.call_targets.deinit();
@@ -837,8 +763,4 @@ pub fn deinit(self: *CompilerState) void {
     self.closure_value_ids.deinit();
     self.closure_member_ids.deinit();
     self.closure_index_ids.deinit();
-}
-
-pub fn currentChunk(state: *CompilerState) *chunk_mod.Chunk {
-    return &state.chunk;
 }

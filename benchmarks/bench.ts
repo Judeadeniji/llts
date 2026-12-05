@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 /**
- * Before/after benchmark harness for llts-zig VM optimizations.
+ * Before/after benchmark harness for llts-zig performance work.
  *
  * Usage:
  *   # Step 1 – capture BEFORE baseline (run this BEFORE applying any changes):

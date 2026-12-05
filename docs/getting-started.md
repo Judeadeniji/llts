@@ -1,6 +1,6 @@
 # Getting Started with LLTS
 
-Welcome to LLTS! This guide will walk you through setting up the LLTS toolchain, writing and running your first program, understanding the two compiler backends, and configuring your editor.
+Welcome to LLTS! This guide will walk you through setting up the LLTS toolchain, writing and running your first program, understanding the compiler pipeline, and configuring your editor.
 
 ---
 
@@ -39,7 +39,7 @@ This compiles two binaries in `zig-out/bin/`:
 
 | Binary | Description |
 | :--- | :--- |
-| `zig-out/bin/llts` | The compiler CLI, native driver, and bytecode VM |
+| `zig-out/bin/llts` | The compiler CLI and native driver |
 | `zig-out/bin/llts-lsp` | The Language Server Protocol (LSP) daemon |
 
 ### Fast Everyday Builds (`release`)
@@ -85,7 +85,7 @@ In LLTS:
 - `pub` marks symbols visible as the module entry point.
 - `print(...)` is a built-in function that prints to standard output with a trailing newline.
 
-### Option A: Run Natively (Default)
+### Run Natively
 
 LLTS lowers your code to optimized Zig and invokes the Zig compiler to produce a standalone machine-code binary:
 
@@ -108,29 +108,11 @@ llts build hello.lls -o hello
 ./hello
 ```
 
-### Option B: Run on the Bytecode VM
-
-The bytecode VM is available with `--vm` for rapid iteration and tooling:
-
-```bash
-llts run --vm hello.lls
-```
-
-You can also precompile to a bytecode container (`.llb`) and execute it:
-
-```bash
-# Compile to bytecode
-llts build --vm hello.lls -o hello.llb
-
-# Run the bytecode (bytecode always uses the VM)
-llts run hello.llb
-```
-
 ---
 
-## 4. Understanding the Two Backends
+## 4. Understanding the Compiler Pipeline
 
-LLTS provides two execution pipelines that share the same front end (scanner, parser, and typechecker):
+LLTS has a single execution pipeline: a shared front end (scanner, parser, typechecker) feeds the native emitter, which produces Zig that the Zig compiler builds into a standalone binary.
 
 ```
                    ┌──────────┐
@@ -140,37 +122,28 @@ LLTS provides two execution pipelines that share the same front end (scanner, pa
                 ┌───────▼───────┐
                 │ Typecheck/IR  │
                 └───────┬───────┘
-           ┌────────────┴────────────┐
-           ▼                         ▼
-   ┌───────────────┐         ┌───────────────┐
-   │ Bytecode Gen  │         │ Zig Emitter   │
-   └───────┬───────┘         └───────┬───────┘
-           ▼                         ▼
-   ┌───────────────┐         ┌───────────────┐
-   │ Stack VM      │         │ Zig Compiler  │
-   │ (.llb)        │         │ (Native EXE)  │
-   └───────────────┘         └───────────────┘
+                        ▼
+                ┌───────────────┐
+                │ Zig Emitter   │
+                └───────┬───────┘
+                        ▼
+                ┌───────────────┐
+                │ Zig Compiler  │
+                │ (Native EXE)  │
+                └───────────────┘
 ```
 
-1. **Native Backend (Default)**
-   - Compiles down to optimized machine code with zero VM overhead.
-   - Strictly enforces sound type safety (`--strict` is on by default; pass `--strict false` to opt out).
-   - Supports hardware-level intrinsics such as inline assembly (`@asm`).
-   - Accepts native build flags:
-     ```bash
-     llts build hello.lls -O ReleaseFast --target x86_64-linux -o hello
-     ```
-   - Inspect the generated Zig code with:
-     ```bash
-     llts emit-zig hello.lls -o hello.zig
-     ```
-
-2. **Bytecode Compiler & Stack VM (`--vm`)**
-   - Available for rapid testing, tooling, and `.llb` containers.
-   - Inspect bytecode instructions with:
-     ```bash
-     llts dump hello.lls
-     ```
+- Compiles down to optimized machine code.
+- Strictly enforces sound type safety (`--strict` is on by default; pass `--strict false` to opt out).
+- Supports hardware-level intrinsics such as inline assembly (`@asm`).
+- Accepts native build flags:
+  ```bash
+  llts build hello.lls -O ReleaseFast --target x86_64-linux -o hello
+  ```
+- Inspect the generated Zig code with:
+  ```bash
+  llts emit-zig hello.lls -o hello.zig
+  ```
 
 ---
 

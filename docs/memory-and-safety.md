@@ -182,11 +182,10 @@ print(@sizeOf(Mixed), @alignOf(Mixed)); # 24 8
 for `One` and `Tiny`, which would both have been 8 bytes under a minimum-size
 rule.
 
-Because the same rule is applied by the bytecode VM and the native backend,
-`@sizeOf` and `@alignOf` return the same values under `--vm` and in compiled
-programs. Arrays multiply the element size exactly: `@sizeOf([100]Tiny)` is 200,
-not 800, so an array of small records costs `N * @sizeOf(T)` with no per-element
-slack.
+The compiler applies this rule consistently, so `@sizeOf` and `@alignOf` return
+the same values in analysis and in compiled programs. Arrays multiply the
+element size exactly: `@sizeOf([100]Tiny)` is 200, not 800, so an array of small
+records costs `N * @sizeOf(T)` with no per-element slack.
 
 `@extern @struct` declarations are the exception in intent, not in result: they
 follow the platform C ABI. For the field types LLTS supports, the C ABI rule is
@@ -196,8 +195,8 @@ structs such as `Timespec` and `Pollfd` keep their documented C sizes.
 `@sizeOf` and `@alignOf` are compiler intrinsics: they are folded to integer
 constants during compilation and never reach the runtime.
 
-One backend note: `@sizeOf` always reports the LLTS layout above. The native
-backend stores an ordinary aggregate in its own Zig struct type, whose internal
+One implementation note: `@sizeOf` always reports the LLTS layout above. The
+native backend stores an ordinary aggregate in its own Zig struct type, whose internal
 layout is an implementation detail and may be more compact for mixed-width
 fields. That never changes the `@sizeOf`/`@alignOf` constants a program sees, nor
 field access, indexing, or copies, which go through the backend's representation.
@@ -212,4 +211,4 @@ field access, indexing, or copies, which go through the backend's representation
 | **No Double Free / GC Pauses** | Stack frames rewind automatically on scope exit. There is no implicit heap; long-lived or shared storage comes from an explicit allocator (`std/mem`: the unified `Allocator` interface, the `std/mem/pages` mmap primitive, and `std/mem/arena`) or from the raw mappings in `std/syscall/memory`. |
 | **Guaranteed Cleanup** | `defer` statements execute on every exit path; `errdefer` runs on error returns. |
 | **Safe Immutability** | `@const` variables cannot be rebound, have their address borrowed with `&`, or be mutated through slices. |
-| **Predictable Layout** | Aggregates keep declaration order and pack to natural field alignment with no 8-byte minimum; the VM and native backends report identical `@sizeOf`/`@alignOf` values. |
+| **Predictable Layout** | Aggregates keep declaration order and pack to natural field alignment with no 8-byte minimum; `@sizeOf`/`@alignOf` values are compiler-computed and stable. |

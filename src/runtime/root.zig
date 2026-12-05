@@ -1,19 +1,18 @@
 //! LLTS Runtime — native support library for emitted Zig code.
 //!
-//! Typed Zig API only: no `Value`, no `VMState`, no dispatch tables. The
-//! bytecode VM keeps its own copy paths (`src/vm/**`); both share the width
-//! table (`widths.zig`, re-exported by `src/compiler/widths.zig`) so numeric
-//! semantics cannot drift.
+//! Typed Zig API only: no dynamic `Value`, no dispatch tables. The width table
+//! (`widths.zig`, re-exported by `src/compiler/widths.zig`) is shared with the
+//! front end so numeric semantics cannot drift.
 //!
 //! Substrates:
 //!   * `context` — two-buffer bump heap (frame + immortal) with fixed
 //!     capacity and stable pointers, plus the LLTS shadow call stack.
-//!   * `mem`     — allocation/clone/concat primitives (VM heap builtins).
-//!   * `arith`   — arithmetic/bitwise/comparison ops with VM-exact traps.
+//!   * `mem`     — allocation/clone/concat primitives.
+//!   * `arith`   — arithmetic/bitwise/comparison ops with exact traps.
 //!   * `err`     — LLTS error values (`error(code)`).
-//!   * `print`   — VM-parity value formatting and `print(...)`.
+//!   * `print`   — value formatting and `print(...)`.
 //!   * `io`      — minimal fd writes + trap reporting + process exit.
-//!   * `trace`   — shadow-stack frames and VM-parity trace formatting.
+//!   * `trace`   — shadow-stack frames and trace formatting.
 //!
 //! Native traps are LLTS-owned: the runtime prints the diagnostic and the
 //! shadow call stack, then the emitted `main` glue exits 1. Zig never panics

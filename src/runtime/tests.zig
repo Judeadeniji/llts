@@ -1,6 +1,4 @@
-//! Native runtime unit tests — semantics and trap messages verified against
-//! the VM oracles (`src/vm/execute/arith.zig`, `compare.zig`,
-//! `src/vm/builtins/print.zig`, `src/errors/stack_trace.zig`).
+//! Native runtime unit tests — semantics and trap messages.
 
 const std = @import("std");
 const testing = std.testing;
@@ -13,9 +11,9 @@ const Context = rt.Context;
 const io = rt.io;
 const trace = rt.trace;
 
-// --- arith: overflow message format (VM byte-exact) ------------------------
+// --- arith: overflow message format ---------------------------------------
 
-test "arith: overflow messages match VM exactly" {
+test "arith: overflow messages are exact" {
     var buf: [192]u8 = undefined;
     const add_msg = try arith.formatOverflow(&buf, .add, "i64");
     try testing.expectEqualStrings(
@@ -37,7 +35,7 @@ test "arith: overflow messages match VM exactly" {
     try testing.expectEqualStrings("Integer overflow: division exceeds 'i64'", div_msg);
 }
 
-test "arith: shift range message matches VM exactly" {
+test "arith: shift range message is exact" {
     var buf: [64]u8 = undefined;
     const msg = try arith.formatShiftOutOfRange(&buf, 64);
     try testing.expectEqualStrings("Shift amount out of range 0..63 (got 64)", msg);
@@ -220,7 +218,7 @@ test "arith: comparisons" {
     try testing.expect(arith.leI64(2, 2));
     try testing.expect(arith.gtI64(3, 2));
     try testing.expect(arith.geI64(2, 2));
-    // Exact beyond 2^53 (VM untyped path loses this via f64 — native is exact).
+    // Exact beyond 2^53 (comparison does not route through f64).
     const big = @as(i64, 1) << 62;
     try testing.expect(arith.gtI64(big + 1, big));
     try testing.expect(arith.ltF64(1.5, 2.5));
@@ -423,8 +421,8 @@ test "print: scalars" {
     try expectFmt("255", @as(u64, 255));
 }
 
-test "print: floats use VM formatting" {
-    // Exact ints within i32 print without a decimal point (VM special case).
+test "print: floats use LLTS formatting" {
+    // Exact ints within i32 print without a decimal point.
     try expectFmt("3", @as(f64, 3.0));
     try expectFmt("-2", @as(f64, -2.0));
     // Non-exact / out-of-i32-range floats go through {d}.
@@ -445,7 +443,7 @@ test "print: strings raw, byte buffers printable-checked" {
     // ...non-printable falls back to the decimal list.
     var binary = [_]u8{ 1, 2, 3 };
     try expectFmt("[1, 2, 3]", @as([]u8, &binary));
-    // Empty byte buffer prints nothing (VM writePackedBytes parity).
+    // Empty byte buffer prints nothing.
     const empty: []u8 = &.{};
     try expectFmt("", empty);
 }
@@ -546,20 +544,20 @@ test "trace: shadow stack stores one u32 per frame" {
     try testing.expect(@sizeOf(trace.ShadowStack) <= 2048);
 }
 
-// --- Frame formatting (VM `formatVmStackTrace` parity) --------------------
+// --- Frame formatting -----------------------------------------------------
 
-test "trace: frames format like the VM stack trace" {
+test "trace: frames format with source locations" {
     var buf: [96]u8 = undefined;
     try testing.expectEqualStrings(
         "    at mul (functions.lls:5:8)\n",
         trace.formatFrame(&buf, .{ .func_name = "mul", .file = "functions.lls", .line = 5, .column = 8 }),
     );
-    // Unknown location (release builds strip line ops, like OP_LINE).
+    // Unknown location (release builds omit line updates).
     try testing.expectEqualStrings(
         "    at main (app.lls:?:?)\n",
         trace.formatFrame(&buf, .{ .func_name = "main", .file = "app.lls" }),
     );
-    // Empty file mirrors the VM's `<anonymous>` fallback.
+    // Empty file falls back to `<anonymous>`.
     try testing.expectEqualStrings(
         "    at f (<anonymous>:?:?)\n",
         trace.formatFrame(&buf, .{ .func_name = "f" }),

@@ -97,20 +97,3 @@ pub @func main() {
     },
   );
 }, 60_000);
-
-test("bytecode backend rejects native-only @asm", () => {
-  withSource(
-    `
-pub @func main() {
-    @asm("nop");
-}
-`,
-    (sourcePath) => {
-      const result = runCli(["run", "--vm", sourcePath]);
-      expect(result.exitCode).not.toBe(0);
-      expect(result.stderr).toContain(
-        "@asm is only supported by the native backend",
-      );
-    },
-  );
-});

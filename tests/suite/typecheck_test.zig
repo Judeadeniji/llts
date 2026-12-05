@@ -512,25 +512,6 @@ test "extern: reachability treats extern calls as terminal" {
     try std.testing.expectEqual(@as(usize, 2), analyzed.state.extern_calls.count());
 }
 
-test "extern: bytecode backend rejects extern declarations" {
-    const allocator = std.testing.allocator;
-    const compiler = helpers.compiler;
-    const src =
-        \\pub @extern "c" @func puts(s: c_str): i32;
-        \\pub @func main() {
-        \\    $r: i32 = puts("hello");
-        \\}
-    ;
-    var doc = try helpers.parseSource(allocator, src, null);
-    defer doc.deinit();
-    var state = try compiler.analyze(allocator, &doc, .{ .debug = true, .strict = true });
-    defer {
-        state.chunk.deinit();
-        compiler.state_mod.deinit(&state);
-    }
-    try std.testing.expectError(error.CompileError, compiler.emitBytecode(&state, &doc));
-}
-
 test "parser: rejects required parameter after optional parameter" {
     const allocator = std.testing.allocator;
     const src =
@@ -827,7 +808,6 @@ test "typecheck: address-of an argv element yields *?c_str" {
     var analyzed = try helpers.analyzeSource(allocator, src, null, true);
     defer analyzed.deinit();
 }
-
 
 test "typecheck: unary * dereferences *T to T and **T to *T" {
     const allocator = std.testing.allocator;

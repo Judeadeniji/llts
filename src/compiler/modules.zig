@@ -4,6 +4,8 @@ const ir = @import("typecheck/ir.zig");
 const ast = @import("../ast/root.zig");
 const scanner = @import("../scanner/root.zig");
 const parser = @import("../parser/root.zig");
+const resources = @import("../resources.zig");
+const package_mod = @import("../package/root.zig");
 
 const CompilerState = state_mod.CompilerState;
 const ModuleError = error{ OutOfMemory, CompileError };
@@ -86,7 +88,21 @@ pub fn getImportSite(node: *ast.Node) ?ImportSite {
 pub fn resolveImportKey(state: *CompilerState, from_path: []const u8, import_path: []const u8) ModuleError![]const u8 {
     const resolved = try resolvePath(state, from_path, import_path);
     try state.owned.append(state.allocator, resolved);
-    return moduleKey(resolved);
+    return moduleKeyForImport(state, import_path, resolved);
+}
+
+/// Module keys identify a file in diagnostics and qualified names. Standard
+/// library modules keep their logical `std/...lls` spelling even though they
+/// are read from the installed toolchain; that keeps output stable regardless
+/// of where LLTS is installed.
+fn moduleKeyForImport(state: *CompilerState, import_path: []const u8, resolved: []const u8) ModuleError![]const u8 {
+    if (!isStdImport(import_path)) return moduleKey(resolved);
+    const key = if (std.mem.endsWith(u8, import_path, ".lls"))
+        try state.allocator.dupe(u8, import_path)
+    else
+        try std.fmt.allocPrint(state.allocator, "{s}.lls", .{import_path});
+    try state.owned.append(state.allocator, key);
+    return key;
 }
 
 fn treeContainsImport(node: *ast.Node) bool {
@@ -235,7 +251,7 @@ fn loadImportsInTree(
                     if (current_module) |parent| {
                         const exp_key = try std.fmt.allocPrint(state.allocator, "{s}::{s}", .{ parent, d.name });
                         try state.owned.append(state.allocator, exp_key);
-                        try state.chunk.exports.put(exp_key, {});
+                        try state.exports.put(exp_key, {});
                     }
                 }
             } else {
@@ -380,11 +396,20 @@ fn loadModule(
     import_loc: ast.Location,
 ) ModuleError!void {
     const resolved = resolvePath(state, doc.path, import_path) catch {
-        return compile_err.compileFailAt(state, doc.path, import_loc.line, import_loc.column, "Unknown module '{s}'", .{import_path});
+        const hint = try unresolvedImportHint(state, doc.path, import_path);
+        defer state.allocator.free(hint);
+        return compile_err.compileFailAt(
+            state,
+            doc.path,
+            import_loc.line,
+            import_loc.column,
+            "Unknown module '{s}'{s}",
+            .{ import_path, hint },
+        );
     };
     try state.owned.append(state.allocator, resolved);
 
-    const key = moduleKey(resolved);
+    const key = try moduleKeyForImport(state, import_path, resolved);
     if (bind_name) |name| {
         const mod_val = try std.fmt.allocPrint(state.allocator, "module:{s}", .{key});
         try state.owned.append(state.allocator, mod_val);
@@ -419,8 +444,8 @@ fn loadModule(
     defer _ = state.import_stack.pop();
 
     // Persist edge so later compile failures in this file can still print the import chain.
-    if (!state.import_from.contains(resolved)) {
-        try state.import_from.put(resolved, state.import_stack.items[state.import_stack.items.len - 1]);
+    if (!state.import_from.contains(key)) {
+        try state.import_from.put(key, state.import_stack.items[state.import_stack.items.len - 1]);
     }
 
     // A module that cannot be read is recorded and treated as an empty
@@ -436,10 +461,10 @@ fn loadModule(
     };
     try state.owned.append(state.allocator, source);
 
-    _ = state.chunk.addSource(resolved, source) catch {};
+    _ = state.addSource(key, source) catch {};
 
     const errors_before = collectedErrorCount();
-    var scan_result = scanner.scan(state.allocator, source, resolved) catch |err| {
+    var scan_result = scanner.scan(state.allocator, source, key) catch |err| {
         // Only OOM reaches here: the scanner recovers from lexical errors.
         if (err == error.OutOfMemory) return error.OutOfMemory;
         return;
@@ -452,12 +477,12 @@ fn loadModule(
 
     var parse_diags: std.ArrayList(ast.Diagnostic) = .empty;
     defer parse_diags.deinit(state.allocator);
-    const mod_doc = parser.parse(state.allocator, scan_result.tokens.items, resolved, source, &parse_diags) catch {
+    const mod_doc = parser.parse(state.allocator, scan_result.tokens.items, key, source, &parse_diags) catch {
         reportImportStack(state);
         return;
     };
     for (mod_doc.diagnostics) |d| {
-        report.reportSourceErrorWithFrame(resolved, source, d.line, d.column, d.message, "<parse>");
+        report.reportSourceErrorWithFrame(key, source, d.line, d.column, d.message, "<parse>");
         reportImportStack(state);
     }
     const owned_doc = try state.allocator.create(ast.Document);
@@ -483,36 +508,108 @@ fn loadModule(
     }
 }
 
+fn isPathImport(import_path: []const u8) bool {
+    return std.mem.startsWith(u8, import_path, "./") or std.mem.startsWith(u8, import_path, "../");
+}
+
+fn isAbsoluteImport(import_path: []const u8) bool {
+    return std.fs.path.isAbsolute(import_path);
+}
+
+fn isStdImport(import_path: []const u8) bool {
+    return std.mem.startsWith(u8, import_path, "std/") or std.mem.eql(u8, import_path, "std");
+}
+
+fn unresolvedImportHint(state: *CompilerState, from: []const u8, import_path: []const u8) error{OutOfMemory}![]u8 {
+    if (isPathImport(import_path)) {
+        return try state.allocator.dupe(u8, " (path imports resolve relative to the importing file)");
+    }
+    if (isAbsoluteImport(import_path)) {
+        return try state.allocator.dupe(u8, " (absolute import path not found)");
+    }
+    if (isStdImport(import_path)) {
+        const roots = resources.formatSearchRoots(state.allocator) catch {
+            return try state.allocator.dupe(u8, " (looked under the LLTS library root)");
+        };
+        defer state.allocator.free(roots);
+        return try std.fmt.allocPrint(state.allocator, " (looked under {s})", .{roots});
+    }
+    if (state.packages.forFile(from) catch null) |pkg| {
+        const head = if (std.mem.indexOfScalar(u8, import_path, '/')) |at| import_path[0..at] else import_path;
+        if (pkg.findDep(head) == null and std.mem.indexOfScalar(u8, import_path, '/') == null) {
+            return try std.fmt.allocPrint(
+                state.allocator,
+                " (not a dependency of '{s}'; add `require {s} path …` to {s} or use ./)",
+                .{ pkg.name, import_path, package_mod.ManifestName },
+            );
+        }
+        return try std.fmt.allocPrint(state.allocator, " (looked in package '{s}' at {s})", .{ pkg.name, pkg.dir });
+    }
+    const root = std.fs.cwd().realpathAlloc(state.allocator, ".") catch {
+        return try state.allocator.dupe(u8, " (bare imports resolve from the project root)");
+    };
+    defer state.allocator.free(root);
+    return try std.fmt.allocPrint(state.allocator, " (looked under project root {s})", .{root});
+}
+
+/// Resolve an `@import` path.
+///
+/// - `./x` / `../x` — relative to the importing file
+/// - absolute path — as given (optional `.lls` appended)
+/// - `std/...` — under the LLTS library root (sysroot)
+/// - bare `name` / `name/path` — package dependency or file under the current package
 fn resolvePath(state: *CompilerState, from: []const u8, import_path: []const u8) ModuleError![]const u8 {
-    const with_ext = if (std.mem.endsWith(u8, import_path, ".lls"))
-        try state.allocator.dupe(u8, import_path)
-    else
-        try std.fmt.allocPrint(state.allocator, "{s}.lls", .{import_path});
-
-    // 1. relative to cwd
-    if (std.fs.cwd().access(with_ext, .{})) |_| {
-        return try normalizePath(state, with_ext);
-    } else |_| {}
-
-    // 2. parent of cwd (zig/ → repo root)
-    const up = try std.fmt.allocPrint(state.allocator, "../{s}", .{with_ext});
-    if (std.fs.cwd().access(up, .{})) |_| {
+    if (isPathImport(import_path)) {
+        const with_ext = if (std.mem.endsWith(u8, import_path, ".lls"))
+            try state.allocator.dupe(u8, import_path)
+        else
+            try std.fmt.allocPrint(state.allocator, "{s}.lls", .{import_path});
+        const dir = std.fs.path.dirname(from) orelse ".";
+        const joined = try std.fs.path.join(state.allocator, &.{ dir, with_ext });
         state.allocator.free(with_ext);
-        return try normalizePath(state, up);
-    } else |_| {
-        state.allocator.free(up);
+        if (std.fs.cwd().access(joined, .{})) |_| {
+            return try normalizePath(state, joined);
+        } else |_| {}
+        state.allocator.free(joined);
+        return error.CompileError;
     }
 
-    // 3. relative to importer
-    const dir = std.fs.path.dirname(from) orelse ".";
-    const joined = try std.fs.path.join(state.allocator, &.{ dir, with_ext });
-    state.allocator.free(with_ext);
-    if (std.fs.cwd().access(joined, .{})) |_| {
-        return try normalizePath(state, joined);
-    } else |_| {}
+    if (isAbsoluteImport(import_path)) {
+        const with_ext = if (std.mem.endsWith(u8, import_path, ".lls"))
+            try state.allocator.dupe(u8, import_path)
+        else
+            try std.fmt.allocPrint(state.allocator, "{s}.lls", .{import_path});
+        std.fs.accessAbsolute(with_ext, .{}) catch {
+            state.allocator.free(with_ext);
+            return error.CompileError;
+        };
+        return try normalizePath(state, with_ext);
+    }
 
-    state.allocator.free(joined);
-    return error.CompileError;
+    if (isStdImport(import_path)) {
+        const with_ext = if (std.mem.endsWith(u8, import_path, ".lls"))
+            try state.allocator.dupe(u8, import_path)
+        else
+            try std.fmt.allocPrint(state.allocator, "{s}.lls", .{import_path});
+        const abs = resources.resolveInHome(state.allocator, with_ext) catch {
+            state.allocator.free(with_ext);
+            return error.OutOfMemory;
+        };
+        state.allocator.free(with_ext);
+        return abs orelse error.CompileError;
+    }
+
+    // Bare import: declared package dep, or path inside the current package /
+    // project root when there is no llts.mod.
+    if (state.packages.forFile(from) catch null) |pkg| {
+        const path = package_mod.resolveBare(state.allocator, pkg, import_path) catch return error.CompileError;
+        return path;
+    }
+
+    const project = std.fs.cwd().realpathAlloc(state.allocator, ".") catch return error.CompileError;
+    defer state.allocator.free(project);
+    const path = package_mod.resolveBareInDir(state.allocator, project, import_path) catch return error.CompileError;
+    return path;
 }
 
 /// Collapse `.` / `..` so diagnostics show `dir/leaf.lls` instead of `dir/././leaf.lls`.
@@ -583,7 +680,7 @@ fn qualifyNode(
                 try state.owned.append(state.allocator, q);
                 break :blk q;
             };
-            if (f.is_public) try state.chunk.exports.put(f.name, {});
+            if (f.is_public) try state.exports.put(f.name, {});
         },
         .declaration => |*d| {
             if (std.mem.indexOf(u8, d.name, "::") != null) return;
@@ -592,7 +689,7 @@ fn qualifyNode(
                 try state.owned.append(state.allocator, q);
                 break :blk q;
             };
-            if (d.is_public) try state.chunk.exports.put(d.name, {});
+            if (d.is_public) try state.exports.put(d.name, {});
         },
         .extern_decl => |*e| {
             if (std.mem.indexOf(u8, e.name, "::") != null) return;
@@ -607,7 +704,7 @@ fn qualifyNode(
             }
             if (e.return_type) |rt| rewriteRefs(rt, local_map);
             if (e.data_type) |dt| rewriteRefs(dt, local_map);
-            if (e.is_public) try state.chunk.exports.put(e.name, {});
+            if (e.is_public) try state.exports.put(e.name, {});
         },
         .struct_decl => |*st| {
             if (std.mem.indexOf(u8, st.name, "::") != null) return;
@@ -617,7 +714,7 @@ fn qualifyNode(
                 try state.owned.append(state.allocator, q);
                 break :blk q;
             };
-            if (st.is_public) try state.chunk.exports.put(st.name, {});
+            if (st.is_public) try state.exports.put(st.name, {});
             for (st.methods) |m| {
                 if (m.* != .function_decl) continue;
                 const mn = m.function_decl.name;
@@ -627,12 +724,12 @@ fn qualifyNode(
                     const q = try std.fmt.allocPrint(state.allocator, "{s}::{s}", .{ st.name, method_short });
                     try state.owned.append(state.allocator, q);
                     m.function_decl.name = q;
-                    if (st.is_public and m.function_decl.is_public) try state.chunk.exports.put(q, {});
+                    if (st.is_public and m.function_decl.is_public) try state.exports.put(q, {});
                 } else {
                     const q = try std.fmt.allocPrint(state.allocator, "{s}::{s}", .{ st.name, mn });
                     try state.owned.append(state.allocator, q);
                     m.function_decl.name = q;
-                    if (st.is_public and m.function_decl.is_public) try state.chunk.exports.put(q, {});
+                    if (st.is_public and m.function_decl.is_public) try state.exports.put(q, {});
                 }
             }
         },
@@ -644,7 +741,7 @@ fn qualifyNode(
                 try state.owned.append(state.allocator, q);
                 break :blk q;
             };
-            if (en.is_public) try state.chunk.exports.put(en.name, {});
+            if (en.is_public) try state.exports.put(en.name, {});
         },
         .error_decl => |*ed| {
             if (std.mem.indexOf(u8, ed.name, "::") != null) return;
@@ -654,7 +751,7 @@ fn qualifyNode(
                 try state.owned.append(state.allocator, q);
                 break :blk q;
             };
-            if (ed.is_public) try state.chunk.exports.put(ed.name, {});
+            if (ed.is_public) try state.exports.put(ed.name, {});
         },
         .type_decl => |*td| {
             if (std.mem.indexOf(u8, td.name, "::") != null) return;
@@ -664,7 +761,7 @@ fn qualifyNode(
                 try state.owned.append(state.allocator, q);
                 break :blk q;
             };
-            if (td.is_public) try state.chunk.exports.put(td.name, {});
+            if (td.is_public) try state.exports.put(td.name, {});
             rewriteRefs(td.type_expr, local_map);
         },
         else => {},

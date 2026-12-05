@@ -1,7 +1,7 @@
 const std = @import("std");
 const ast_mod = @import("../../../ast/root.zig");
 const state_mod = @import("../../state.zig");
-const path_mod = @import("../../expr/path.zig");
+const path_mod = @import("../../path.zig");
 const from_ast = @import("../../typecheck/from_ast.zig");
 const ir = @import("../../typecheck/ir.zig");
 const widths = @import("../../widths.zig");
@@ -1288,8 +1288,8 @@ pub fn emitExpr(self: *Emitter, node: *ast_mod.Node) anyerror![]const u8 {
                         if (rec_peeled != .union_) {
                             // A flow-narrowed optional (`x != null` guards this
                             // use) is not a user union: the variable still holds
-                            // a Zig optional, so unwrap the payload. Trapping on
-                            // null matches what the VM does.
+                            // a Zig optional, so unwrap the payload. Flow
+                            // narrowing guarantees it is non-null here.
                             if (ir.optionalPayload(bind_peeled)) |payload| {
                                 if (ir.isSubtype(rec_peeled, ir.peelDefined(payload))) {
                                     return std.fmt.allocPrint(self.arena.allocator(), "({s} orelse unreachable)", .{resolved.zig_name});
@@ -1933,7 +1933,7 @@ pub fn emitAddressOf(self: *Emitter, node: *ast_mod.Node, arg: *ast_mod.Node) ![
 pub fn emitUnary(self: *Emitter, node: *ast_mod.Node, u: *const ast_mod.Unary) ![]const u8 {
     const a = self.arena.allocator();
     if (std.mem.eql(u8, u.operator, "const")) return emitExpr(self, u.arg);
-    // Unary `+` is identity, matching the VM (no opcode).
+    // Unary `+` is identity.
     if (std.mem.eql(u8, u.operator, "+")) return emitExpr(self, u.arg);
     if (std.mem.eql(u8, u.operator, "&")) {
         return emitAddressOf(self, node, u.arg);
@@ -2268,8 +2268,8 @@ fn emitValueCoercedFrom(self: *Emitter, node: *ast_mod.Node, src_override: ?ValT
         if (std.mem.eql(u8, src.zig, target.zig)) return code;
         return coerceStructValue(self, node, code, src, target);
     }
-    // `return self` from a pointer-receiver method: the VM reports the struct
-    // display, so native copies the pointee to match the declared type.
+    // `return self` from a pointer-receiver method: the declared type reports
+    // the struct display, so copy the pointee to match it.
     if (target.kind == .struct_ and src.kind == .pointer and src.payload != null and
         src.payload.?.kind == .struct_ and std.mem.eql(u8, src.payload.?.zig, target.zig))
     {

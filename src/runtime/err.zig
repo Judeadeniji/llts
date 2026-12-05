@@ -1,8 +1,7 @@
-//! LLTS error values — native counterpart to the VM's tagged error pointers
-//! (`ERROR_TAG` header + message slot). Errors carry a single message string
-//! and nothing else; callers that need structured data wrap the error themselves.
+//! LLTS error values. Errors carry a single message string and nothing else;
+//! callers that need structured data wrap the error themselves.
 //!
-//! Rendering parity lives in `print.zig`: `Error: <message>`.
+//! Rendering lives in `print.zig`: `Error: <message>`.
 
 const std = @import("std");
 

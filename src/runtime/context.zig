@@ -1,5 +1,4 @@
-//! Execution context — the native counterpart to `VMState`'s memory model and
-//! call stack.
+//! Execution context — the memory model and call stack for emitted code.
 //!
 //! Two append-only bump buffers with fixed capacity (pointers handed out by
 //! the runtime never move, so emitted code can hold raw slices/pointers across
@@ -22,10 +21,10 @@ const std = @import("std");
 const io = @import("io.zig");
 const trace = @import("trace.zig");
 
-/// Matches the VM packed-heap capacity: max_memory_slots (1<<20) * 16 bytes.
+/// Default per-program frame capacity: 16 MiB of scratch storage.
 pub const DEFAULT_FRAME_CAPACITY: usize = 1024 * 1024 * 16;
-/// VM immortal window is 1 GiB; native default is a modest 16 MiB that
-/// programs can raise via `Options` when they need large literal pools.
+/// Default immortal capacity is 16 MiB; programs can raise it via `Options`
+/// when they need large literal pools.
 pub const DEFAULT_IMMORTAL_CAPACITY: usize = 1024 * 1024 * 16;
 
 pub const Context = struct {
@@ -34,7 +33,7 @@ pub const Context = struct {
     frame_len: usize = 0,
     immortal: []u8 = &.{},
     immortal_len: usize = 0,
-    /// LLTS call frames for trap stack traces (`VMState.frames` parity).
+    /// LLTS call frames for trap stack traces.
     trace_stack: trace.ShadowStack = .{},
 
     pub const Options = struct {
@@ -86,7 +85,7 @@ pub const Context = struct {
     }
 
     /// Prologue: watermark + compact shadow-stack site push. Traps when the
-    /// LLTS frame cap is hit (the VM's `TooManyFrames`, one clear message).
+    /// LLTS frame cap is hit (`TooManyFrames`, one clear message).
     pub inline fn enterFunction(self: *Context, entry_site: u32) error{RuntimeError}!FunctionMark {
         const frame = self.enterFrame();
         self.trace_stack.push(entry_site) catch {
@@ -102,8 +101,8 @@ pub const Context = struct {
         self.leaveFrame(mark);
     }
 
-    /// `OP_LINE` equivalent: keep the innermost frame's location current.
-    /// Release builds omit these calls, exactly like stripped `OP_LINE`s.
+    /// Keep the innermost frame's location current. Release builds omit these
+    /// calls.
     pub fn setSite(self: *Context, site_id: u32) void {
         self.trace_stack.setSite(site_id);
     }

@@ -115,7 +115,7 @@ A slice `[]T` is a dynamically sized, non-owning **borrowed view** over contiguo
 
 ### 3.1 Memory Layout: The Fat Pointer
 
-In both the VM and the native backend, a slice `[]T` is represented as a 16-byte fat pointer structure:
+A slice `[]T` is represented as a 16-byte fat pointer structure:
 
 ```text
 +-----------------------+-----------------------+
@@ -133,7 +133,7 @@ $copy = arr;    # copies the array elements
 $view = arr[..]; # borrows arr's existing storage
 ```
 
-The native backend lowers a slice of an array place to a pointer into that array's storage; the VM records a reference to the backing buffer. Neither copies elements.
+The native backend lowers a slice of an array place to a pointer into that array's storage; it does not copy elements.
 
 ### 3.2 Slicing Range Expressions
 
@@ -182,7 +182,7 @@ pub @func main() {
 }
 ```
 
-This aliasing applies in both the VM and the native backend. A writable slice requires mutable backing storage; the compiler keeps the backing array mutable so writes through the view are well-defined.
+This aliasing is part of the language. A writable slice requires mutable backing storage; the compiler keeps the backing array mutable so writes through the view are well-defined.
 
 Slices of `@const` arrays are still allowed, but they are read-only views. Slicing does not bypass the binding's immutability:
 

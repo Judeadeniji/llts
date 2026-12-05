@@ -31,7 +31,7 @@ LLTS takes a strict, honest approach to machine-level scalar types. There are no
 Assigning between integer widths is allowed, but never silently lossy at runtime:
 
 - **Same signedness, widening** (`i32` → `i64`, `u8` → `u32`, `f32` → `f64`) compiles with a warning.
-- **Same signedness, narrowing** (`i64` → `i32`) compiles with a warning in the default mode and is rejected in strict mode. The emitted cast is range-checked: an out-of-range value traps.
+- **Same signedness, narrowing** (`i64` → `i32`) compiles with a warning in relaxed mode (`--strict false`) and is rejected in strict mode. The emitted cast is range-checked: an out-of-range value traps.
 - **Cross-signedness** (`i64` → `u8`, `u32` → `i32`, e.g. loop indices or lengths into a narrower slot) compiles with a warning and a range-checked cast, so it traps rather than reinterpreting bits.
 - **Bool, nominal `@type` widths, and untyped literals** keep strict rules; convert them with `@as`.
 - An **exact literal that fits** needs no cast, whatever the signedness (`$n: u32 = 4294967295;`).
@@ -165,5 +165,5 @@ pub @func main() {
 - Used to define type functions (generic constructors).
 
 ### `unknown`
-`unknown` is the gradual type used when type annotations are omitted in untyped VM mode:
+`unknown` is the gradual type used when type annotations are omitted with `--strict false`:
 - In strict mode (`--strict`), top-level functions and public bindings require explicit type annotations, ensuring gradual boundaries remain sound.

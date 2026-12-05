@@ -7,12 +7,9 @@ const typecheck_root = @import("typecheck/root.zig");
 const ir = @import("typecheck/ir.zig");
 const from_ast = @import("typecheck/from_ast.zig");
 
-const emit = @import("emit.zig");
-const expr = @import("expr/root.zig");
-const path = @import("expr/path.zig");
+const path = @import("path.zig");
 const modules = @import("modules.zig");
 const compile_errors = @import("../errors/compile.zig");
-const scope = @import("scope.zig");
 
 const layout = @import("layout.zig");
 const widths = @import("widths.zig");
@@ -134,7 +131,7 @@ pub fn typecheck(state: *CompilerState, env: *typecheck_root.Env, ta: ir.TypeAll
             const arg_type = try typecheck_root.inferExpr(state, env, ta, arg);
             try typecheck_root.requireAssign(state, arg_type, ir.TString, "@import path");
             if (arg.* != .literal or arg.literal.literal_type != .string) return ir.TUnknown;
-            const from = if (state.diag_path.len > 0) state.diag_path else state.chunk.file;
+            const from = if (state.diag_path.len > 0) state.diag_path else state.file;
             const key = modules.resolveImportKey(state, from, arg.literal.value) catch return ir.TUnknown;
             const mod_val = try std.fmt.allocPrint(state.allocator, "module:{s}", .{key});
             try state.owned.append(state.allocator, mod_val);
@@ -229,7 +226,7 @@ pub fn typecheck(state: *CompilerState, env: *typecheck_root.Env, ta: ir.TypeAll
                 .error_lit => |e| .{ .fold = e.variant },
                 .error_set => |ename| blk: {
                     // `@nameOf(IoError)` — bare error set type: fold to its name.
-                    // `@nameOf(err)` — runtime error value: emit OP_ERROR_NAME.
+                    // `@nameOf(err)` — runtime error value: lower to its message.
                     if (isBareName(c.args[0], ename)) break :blk .{ .decl_name = ename };
                     break :blk .error_code;
                 },
@@ -252,8 +249,8 @@ pub fn typecheck(state: *CompilerState, env: *typecheck_root.Env, ta: ir.TypeAll
         },
         .concat => {
             // `@concat(dest, a, b)` — `dest` is an allocator placeholder (like
-            // `@new`) or a `*[]byte` buffer. Operands are stringified like the
-            // old VM `+` (ints/bools/etc. render, then join). Result is `[]byte`.
+            // `@new`) or a `*[]byte` buffer. Operands are stringified
+            // (ints/bools/etc. render, then join). Result is `[]byte`.
             _ = try typecheck_root.inferExpr(state, env, ta, c.args[0]);
             const a_t = try typecheck_root.inferExpr(state, env, ta, c.args[1]);
             const b_t = try typecheck_root.inferExpr(state, env, ta, c.args[2]);
@@ -396,157 +393,6 @@ pub fn typecheck(state: *CompilerState, env: *typecheck_root.Env, ta: ir.TypeAll
     }
 }
 
-pub fn compile(state: *CompilerState, intr: Intrinsic, node: *ast.Node, c: *const ast.Call) !void {
-    const name = c.callee.primary.name;
-    if (intr == .@"asm" and c.inline_asm != null) {
-        return compile_errors.compileFailFmt(state, "Extended @asm is only supported by the native backend", .{});
-    }
-    // We assume arity was checked in typecheck, but we can assert or just check again.
-    // In debug builds we could assert. For now let's just do it.
-    try checkArity(state, intr, name, c.args.len);
-
-    switch (intr) {
-        .import => {
-            // side-effect import or bound import; in Phase 1 this might not be called directly
-            // since parser still splits @import, but for uniformity we add it.
-            // Do nothing if it's just a call, or we could compile the arg.
-            try expr.compileExpression(state, c.args[0]);
-            try emit.emitOp(state, .OP_POP);
-        },
-        .@"asm" => {
-            return compile_errors.compileFailFmt(state, "@asm is only supported by the native backend", .{});
-        },
-        .sliceOf, .bytesOf, .fromBytes, .ptrFromInt, .memcpy, .memset => {
-            return compile_errors.compileFailFmt(state, "{s} is only supported by the native backend", .{name});
-        },
-        .isError => {
-            try expr.compileExpression(state, c.args[0]);
-            try emit.emitOp(state, .OP_IS_ERROR);
-        },
-        .typeOf => {
-            // Purely static: the operand is never evaluated.
-            try emit.emitString(state, state.type_of_results.get(node) orelse "unknown");
-        },
-        .sizeOf => {
-            if (state.size_of_results.get(node)) |size| {
-                try emit.emitConstant(state, .{ .i64 = size });
-                return;
-            }
-            if (try staticTypeArgSize(state, c.args[0])) |size| {
-                try emit.emitConstant(state, .{ .i64 = size });
-                return;
-            }
-
-            if (from_ast.resolveType(state, c.args[0])) |type_name| {
-                if (from_ast.lookupStruct(state, type_name)) |sd| {
-                    try expr.compileExpression(state, c.args[0]);
-                    try emit.emitOp(state, .OP_POP);
-                    try emit.emitConstant(state, .{ .i64 = sd.size });
-                    return;
-                }
-            }
-
-            try expr.compileExpression(state, c.args[0]);
-            try emit.emitOp(state, .OP_SIZEOF);
-        },
-        .alignOf => {
-            if (state.align_of_results.get(node)) |al| {
-                try emit.emitConstant(state, .{ .i64 = al });
-                return;
-            }
-            if (from_ast.resolveType(state, c.args[0])) |type_name| {
-                if (from_ast.lookupStruct(state, type_name)) |sd| {
-                    try expr.compileExpression(state, c.args[0]);
-                    try emit.emitOp(state, .OP_POP);
-                    try emit.emitConstant(state, .{ .i64 = sd.alignment });
-                    return;
-                }
-            }
-            try emit.emitConstant(state, .{ .i64 = 8 });
-        },
-        .zeroed => {
-            const t = state.zeroed_results.get(node) orelse {
-                return compile_errors.compileFailFmt(state, "Internal error: @zeroed missing type", .{});
-            };
-            try emitZeroValue(state, t);
-        },
-        .fieldCount => {
-            const n = state.field_count_results.get(node) orelse 0;
-            try emit.emitConstant(state, .{ .i64 = n });
-        },
-        .fieldName => {
-            const field_name = state.field_name_results.get(node) orelse "";
-            try emit.emitString(state, field_name);
-        },
-        .fieldType => {
-            const disp = state.type_call_results.get(node) orelse "unknown";
-            try emit.emitString(state, disp);
-        },
-        .fieldOffset => {
-            const off = state.field_offset_results.get(node) orelse 0;
-            try emit.emitConstant(state, .{ .i64 = off });
-        },
-        .nameOf => {
-            const plan = state.name_of_plans.get(node) orelse {
-                return compile_errors.compileFailFmt(state, "Internal error: @nameOf missing type plan", .{});
-            };
-            switch (plan) {
-                .fold => |spelling| {
-                    try expr.compileExpression(state, c.args[0]);
-                    try emit.emitOp(state, .OP_POP);
-                    try emit.emitString(state, spelling);
-                },
-                .enum_type => |ename| try compileNameOfEnum(state, ename, c.args[0]),
-                .error_code => {
-                    try expr.compileExpression(state, c.args[0]);
-                    try emit.emitOp(state, .OP_ERROR_NAME);
-                },
-                .decl_name => |spelling| {
-                    // Pure type names (enum, struct, typedef, error_set) have no runtime
-                    // representation — skip evaluation and emit the name directly.
-                    // For actual runtime declarations (vars, functions) evaluate-and-pop
-                    // to preserve any side-effects in the expression.
-                    const arg = c.args[0];
-                    const is_type_name = arg.* == .primary and
-                        arg.primary.kind == .identifier and
-                        (state.enums.contains(arg.primary.name) or
-                            state.structs.contains(arg.primary.name) or
-                            state.typedefs.contains(arg.primary.name) or
-                            state.error_sets.contains(arg.primary.name));
-                    if (!is_type_name) {
-                        try expr.compileExpression(state, arg);
-                        try emit.emitOp(state, .OP_POP);
-                    }
-                    try emit.emitString(state, spelling);
-                },
-            }
-        },
-        .as => {
-            try compileCast(state, c.args[0], c.args[1]);
-        },
-        .concat => {
-            // Bytecode: evaluate dest for effect (allocator / buffer), then
-            // string-add the two operands. Native emits a real frame/buffer path.
-            try expr.compileExpression(state, c.args[0]);
-            try emit.emitOp(state, .OP_POP);
-            try expr.compileExpression(state, c.args[1]);
-            try expr.compileExpression(state, c.args[2]);
-            try emit.emitOp(state, .OP_STRING_ADD);
-        },
-        .new => {
-            return compile_errors.compileFailFmt(
-                state,
-                "@new is removed; allocate with std/mem (`alloc.create(a, T)`, `alloc_slice`, `Buffer`)",
-                .{},
-            );
-        },
-        .addrOf => {
-            try expr.compileExpression(state, c.args[0]);
-            try emit.emitOp(state, .OP_ADDR_OF);
-        },
-    }
-}
-
 fn typecheckExtendedAsm(
     state: *CompilerState,
     env: *typecheck_root.Env,
@@ -679,7 +525,7 @@ fn asmOperandSize(state: *CompilerState, t: ir.Type) !?i64 {
 pub fn staticTypeArgSize(state: *CompilerState, node: *ast.Node) !?i32 {
     const is_type = switch (node.*) {
         .pointer_type, .array_type, .union_type, .intersection_type, .func_type, .tuple_type, .shape_type => true,
-        .primary => |p| p.kind == .identifier and scope.resolveLocal(state, p.name) == -1 and
+        .primary => |p| p.kind == .identifier and
             !state.global_vars.contains(p.name) and isTypeName(state, p.name),
         .member => (try path.tryResolveStaticPath(state, node)) != null and !isEnumOrErrorMember(state, node),
         else => false,
@@ -1028,8 +874,6 @@ fn tryResolveNameOfDecl(state: *CompilerState, node: *ast.Node) ?[]const u8 {
         .primary => |p| {
             if (p.kind != .identifier and p.kind != .register) return null;
             const name = p.name;
-            // Local variable or parameter.
-            if (scope.resolveLocal(state, name) != -1) return name;
             // Global variable, constant, or function.
             if (state.global_vars.contains(name)) return name;
             if (state.global_consts.contains(name)) return name;
@@ -1071,47 +915,6 @@ fn tryResolveNameOfDecl(state: *CompilerState, node: *ast.Node) ?[]const u8 {
     }
 }
 
-fn compileNameOfEnum(state: *CompilerState, ename: []const u8, arg: *ast.Node) !void {
-    const ed = state.enums.get(ename) orelse {
-        return compile_errors.compileFailFmt(state, "@nameOf: unknown enum '{s}'", .{ename});
-    };
-
-    const Entry = struct { name: []const u8, val: i32 };
-    var variants: std.ArrayList(Entry) = .empty;
-    defer variants.deinit(state.allocator);
-    var it = ed.variants.iterator();
-    while (it.next()) |e| {
-        try variants.append(state.allocator, .{ .name = e.key_ptr.*, .val = e.value_ptr.* });
-    }
-    std.mem.sort(Entry, variants.items, {}, struct {
-        fn less(_: void, a: Entry, b: Entry) bool {
-            return a.val < b.val;
-        }
-    }.less);
-
-    try expr.compileExpression(state, arg);
-
-    var end_jumps: std.ArrayList(usize) = .empty;
-    defer end_jumps.deinit(state.allocator);
-
-    for (variants.items) |item| {
-        try emit.emitOp(state, .OP_DUP);
-        try emit.emitConstant(state, .{ .i64 = item.val });
-        try emit.emitOp(state, .OP_EQUAL);
-        const miss = try emit.emitJump(state, .OP_JUMP_IF_FALSE);
-        try emit.emitOp(state, .OP_POP);
-        try emit.emitOp(state, .OP_POP);
-        try emit.emitString(state, item.name);
-        const done = try emit.emitJump(state, .OP_JUMP);
-        try end_jumps.append(state.allocator, done);
-        emit.patchJump(state, miss);
-        try emit.emitOp(state, .OP_POP);
-    }
-    try emit.emitOp(state, .OP_POP);
-    try emit.emitString(state, "");
-    for (end_jumps.items) |j| emit.patchJump(state, j);
-}
-
 /// `Name(expr)` cast sugar when `Name` is a type and not a function/native.
 /// Returns the type AST node (the callee) on match.
 pub fn tryTypeCastCall(state: *CompilerState, c: *const ast.Call) !?*ast.Node {
@@ -1138,7 +941,6 @@ pub fn tryTypeCastCall(state: *CompilerState, c: *const ast.Call) !?*ast.Node {
 
 fn isCallableName(state: *CompilerState, name: []const u8) bool {
     if (state.functions.contains(name)) return true;
-    if (state.chunk.functions.contains(name)) return true;
     if (state.externs.get(name)) |ext| {
         if (ext.kind == .func) return true;
     }
@@ -1188,30 +990,6 @@ pub fn typecheckCast(state: *CompilerState, env: *typecheck_root.Env, ta: ir.Typ
         compile_errors.compileWarnFmt(state, "redundant @as: expression already has type '{s}'", .{dt});
     }
     return target;
-}
-
-/// Emit `T(x)` / `@as(T, x)`.
-pub fn compileCast(state: *CompilerState, type_node: *ast.Node, value: *ast.Node) !void {
-    if (try asCastKind(state, type_node)) |kind| {
-        try expr.compileExpression(state, value);
-        try emit.emitOp(state, .OP_AS);
-        try emit.emitByte(state, kind);
-    } else {
-        try expr.compileExpression(state, value);
-    }
-}
-
-/// Operand for `OP_AS`: `widths.Width` discriminant, or null when no runtime cast needed.
-pub fn asCastKind(state: *CompilerState, type_node: *ast.Node) !?u8 {
-    var arena = std.heap.ArenaAllocator.init(state.allocator);
-    defer arena.deinit();
-    const ta = ir.TypeAlloc{ .allocator = arena.allocator() };
-    const target = try from_ast.typeFromAst(type_node, state, ta);
-    const peeled = ir.peelDefined(target);
-    if (ir.widthOf(peeled)) |w| return @intFromEnum(w);
-    if (peeled == .enum_ or peeled == .enum_lit) return @intFromEnum(widths.Width.i64);
-    // Same-layout nominal / string / struct / etc. — no OP_AS.
-    return null;
 }
 
 pub fn checkAsCast(state: *CompilerState, src: ir.Type, target: ir.Type, value: ?*ast.Node) !void {
@@ -1519,108 +1297,5 @@ fn zeroCheck(ctx: *ZeroCheck, t: ir.Type, part: []const u8) anyerror!void {
         // Scalars are handled by `widthOf` above; `defined` is peeled first.
         .u1, .i8, .i16, .i32, .i64, .u8, .u16, .u32, .u64, .f32, .f64, .isize, .usize, .fsize => return,
         .int_lit, .bool_lit, .defined => return,
-    }
-}
-
-/// Bytecode: push the zero value of `t` on the stack. Aggregates are built in
-/// the current allocation region (frame bump, or immortal for module-level
-/// bindings), never in a program-lifetime arena of their own.
-fn emitZeroValue(state: *CompilerState, t: ir.Type) anyerror!void {
-    const p = ir.peelDefined(t);
-    if (ir.widthOf(p)) |w| {
-        if (w.isFloat()) {
-            try emit.emitConstant(state, .{ .f64 = 0 });
-        } else if (w == .u1) {
-            try emit.emitOp(state, .OP_FALSE);
-        } else {
-            try emit.emitConstant(state, .{ .i64 = 0 });
-        }
-        return;
-    }
-
-    switch (p) {
-        .null, .union_ => try emit.emitOp(state, .OP_NULL),
-        .enum_, .enum_lit => try emit.emitConstant(state, .{ .i64 = 0 }),
-        .array => |a| {
-            // `string` is a const `[]u8`; its zero value is the empty string,
-            // not a fresh zero-length buffer.
-            if (a.length == null and a.is_const and a.elem.* == .u8) {
-                try emit.emitString(state, "");
-                return;
-            }
-            const len: i32 = @intCast(a.length orelse 0);
-            try emitZeroArray(state, len, a.elem.*);
-        },
-        .tuple => |elems| {
-            const alloc = if (state.alloc_immortal) "__allocImmortalArray" else "__allocArray";
-            try emit.emitNameGet(state, .OP_GET_GLOBAL, alloc);
-            try emit.emitConstant(state, .{ .i64 = @intCast(elems.len) });
-            try emit.emitCall(state, 1);
-            for (elems, 0..) |elem, i| {
-                try emit.emitOp(state, .OP_DUP);
-                try emit.emitConstant(state, .{ .i64 = @intCast(i) });
-                try emitZeroValue(state, elem);
-                try emit.emitOp(state, .OP_SET_ARRAY);
-                try emit.emitOp(state, .OP_POP);
-            }
-        },
-        .struct_ => |name| {
-            if (state.enums.contains(name)) {
-                try emit.emitConstant(state, .{ .i64 = 0 });
-                return;
-            }
-            const sd = state.structs.get(name) orelse {
-                return compile_errors.compileFailFmt(state, "@zeroed: unknown struct '{s}'", .{name});
-            };
-            try emitZeroStruct(state, sd);
-        },
-        .shape => {
-            const disp = try typecheck_root.ownDisplay(state, t);
-            const sd = from_ast.lookupStruct(state, disp) orelse {
-                return compile_errors.compileFailFmt(state, "@zeroed: unknown shape '{s}'", .{disp});
-            };
-            try emitZeroStruct(state, sd);
-        },
-        else => return compile_errors.compileFailFmt(state, "@zeroed: type has no runtime zero value", .{}),
-    }
-}
-
-fn emitZeroArray(state: *CompilerState, len: i32, elem: ir.Type) anyerror!void {
-    const alloc = if (state.alloc_immortal) "__allocImmortalArray" else "__allocArray";
-    try emit.emitNameGet(state, .OP_GET_GLOBAL, alloc);
-    try emit.emitConstant(state, .{ .i64 = len });
-    try emit.emitCall(state, 1);
-    var i: i32 = 0;
-    while (i < len) : (i += 1) {
-        try emit.emitOp(state, .OP_DUP);
-        try emit.emitConstant(state, .{ .i64 = i });
-        try emitZeroValue(state, elem);
-        try emit.emitOp(state, .OP_SET_ARRAY);
-        try emit.emitOp(state, .OP_POP);
-    }
-}
-
-fn emitZeroStruct(state: *CompilerState, sd: state_mod.StructDef) anyerror!void {
-    const alloc = if (state.alloc_immortal) "__allocImmortalBytes" else "__allocBytes";
-    try emit.emitNameGet(state, .OP_GET_GLOBAL, alloc);
-    try emit.emitConstant(state, .{ .i64 = sd.size });
-    try emit.emitCall(state, 1);
-
-    var field_names: std.ArrayList([]const u8) = .empty;
-    defer field_names.deinit(state.allocator);
-    if (sd.field_names.len > 0) {
-        try field_names.appendSlice(state.allocator, sd.field_names);
-    } else {
-        var it = sd.field_irs.keyIterator();
-        while (it.next()) |k| try field_names.append(state.allocator, k.*);
-    }
-    for (field_names.items) |field_name| {
-        const field_ir = sd.field_irs.get(field_name) orelse continue;
-        const offset = sd.offsets.get(field_name) orelse continue;
-        const kind: u8 = @intFromEnum(layout.fieldKindFromType(field_ir));
-        try emit.emitOp(state, .OP_DUP);
-        try emitZeroValue(state, field_ir);
-        try emit.emitStoreField(state, offset, kind);
-        try emit.emitOp(state, .OP_POP);
     }
 }

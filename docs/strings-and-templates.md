@@ -232,7 +232,5 @@ pub @func handle_route(path: string): string {
       @else => {},
   }
   ```
-- **Backend lowering:** 
-  - **VM:** Uses `OP_GET_LOCAL` and `OP_EQUAL` with byte slice comparison.
-  - **Native backend:** Because Zig's native `switch` statement only permits integers and enums, the LLTS native backend automatically lowers string `@switch` statements into optimized equality branch chains (`rt.arith.eqStr(...)`).
+- **Backend lowering:** Because Zig's native `switch` statement only permits integers and enums, the LLTS native backend automatically lowers string `@switch` statements into optimized equality branch chains (`rt.arith.eqStr(...)`).
 

@@ -6,7 +6,7 @@ This document defines the formal lexical structure, tokens, literal formats, ope
 
 ## 1. Source Text and Encoding
 
-- **File Extension:** LLTS source files use the `.lls` extension (compiled bytecode containers use `.llb`).
+- **File Extension:** LLTS source files use the `.lls` extension.
 - **Character Encoding:** Source files must be valid UTF-8 encoded text.
 - **Whitespace:** Spaces, tabs (`\t`), and newlines (`\n`, `\r\n`) are treated as whitespace. Whitespace separates tokens and is otherwise insignificant.
 - **Statement Termination:** Statements are terminated with a semicolon (`;`).

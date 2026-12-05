@@ -12,7 +12,7 @@
 const std = @import("std");
 const ast = @import("../ast/root.zig");
 const state_mod = @import("state.zig");
-const decl = @import("stmt/decl.zig");
+const decl_types = @import("decl_types.zig");
 const compile_errors = @import("../errors/compile.zig");
 
 const CompilerState = state_mod.CompilerState;
@@ -179,7 +179,7 @@ const Scoped = struct {
     fn finish(self: *Scoped) !void {
         for (self.decls.items) |td| {
             noteLoc(self.state, td.loc);
-            try decl.compileTypeDecl(self.state, td);
+            try decl_types.compileTypeDecl(self.state, td);
             try self.state.local_type_decls.put(td, {});
         }
     }

@@ -1,10 +1,10 @@
 const std = @import("std");
 const ast = @import("../../ast/root.zig");
-const scope = @import("../scope.zig");
+
 const state_mod = @import("../state.zig");
 const from_ast = @import("from_ast.zig");
 const ir = @import("ir.zig");
-const path = @import("../expr/path.zig");
+const path = @import("../path.zig");
 const intrinsics = @import("../intrinsics.zig");
 const compiler_errors = @import("../../errors/compile.zig");
 const widths = @import("../widths.zig");
@@ -15,6 +15,19 @@ const cfg_mod = @import("cfg.zig");
 const flow_mod = @import("flow.zig");
 const reachability = @import("../reachability.zig");
 const const_eval = @import("../const_eval.zig");
+
+/// Binding at the root of a place expression: `a`, `a.b.c`, `a[i].b` → `a`.
+fn placeRoot(node: *const ast.Node) ?[]const u8 {
+    var n = node;
+    while (true) {
+        switch (n.*) {
+            .primary => |p| return if (p.kind == .identifier or p.kind == .register) p.name else null,
+            .member => |m| n = m.object,
+            .index => |ix| n = ix.object,
+            else => return null,
+        }
+    }
+}
 
 pub fn typeOfConstValue(state: *state_mod.CompilerState, ta: ir.TypeAlloc, val: const_eval.ConstValue) anyerror!ir.Type {
     return switch (val) {
@@ -223,7 +236,7 @@ pub const Env = struct {
 
     /// Module-level `@const` at the root of a place expression (`C`, `C.a.b`, `C[i].x`).
     fn constPlaceRoot(self: *const Env, node: *const ast.Node) ?[]const u8 {
-        const name = scope.placeRoot(node) orelse return null;
+        const name = placeRoot(node) orelse return null;
         if (self.isLocalBinding(name)) return null;
         if (self.hasConstName(name)) return name;
         if (name.len > 0 and name[0] == '$' and self.hasConstName(name[1..])) return name;
@@ -234,7 +247,7 @@ pub const Env = struct {
     /// function and block locals. A nearer mutable binding shadows an outer
     /// constant of the same name.
     pub fn anyConstPlaceRoot(self: *const Env, node: *const ast.Node) ?[]const u8 {
-        const name = scope.placeRoot(node) orelse return null;
+        const name = placeRoot(node) orelse return null;
         var i = self.locals.items.len;
         while (i > 0) {
             i -= 1;
@@ -582,7 +595,7 @@ fn requireAssignAt(state: *state_mod.CompilerState, got: ir.Type, expected: ir.T
     if (state.strict and ir.peelDefined(got) == .unknown and ir.peelDefined(expected) != .unknown) {
         const g = try ownDisplay(state, got);
         const e = try ownDisplay(state, expected);
-        const file_path = if (loc.path.len > 0) loc.path else state.chunk.file;
+        const file_path = if (loc.path.len > 0) loc.path else state.file;
         const line = if (loc.line > 0) loc.line else 1;
         const col = if (loc.column > 0) loc.column else 1;
         return compiler_errors.compileFailAt(
@@ -661,7 +674,7 @@ fn requireAssignAt(state: *state_mod.CompilerState, got: ir.Type, expected: ir.T
                     return;
                 } else if (isIntegerLiteral(node)) {
                     const exp_name = try ownDisplay(state, expected);
-                    const file_path = if (loc.path.len > 0) loc.path else state.chunk.file;
+                    const file_path = if (loc.path.len > 0) loc.path else state.file;
                     const line = if (loc.line > 0) loc.line else 1;
                     const col = if (loc.column > 0) loc.column else 1;
                     return compiler_errors.compileFailAt(
@@ -758,7 +771,7 @@ fn requireAssignAt(state: *state_mod.CompilerState, got: ir.Type, expected: ir.T
         const got_w = ir.widthOf(ir.peelDefined(got));
         const exp_w = ir.widthOf(ir.peelDefined(expected));
         if (got_w != null and exp_w != null) {
-            const file_path = if (loc.path.len > 0) loc.path else state.chunk.file;
+            const file_path = if (loc.path.len > 0) loc.path else state.file;
             const line = if (loc.line > 0) loc.line else 1;
             const col = if (loc.column > 0) loc.column else 1;
             const g = try ownDisplay(state, got);
@@ -827,7 +840,7 @@ fn requireAssignAt(state: *state_mod.CompilerState, got: ir.Type, expected: ir.T
         break :blk if (asCastAllowed(got, expected)) value else null;
     };
     if (loc.line > 0 or loc.path.len > 0) {
-        const file_path = if (loc.path.len > 0) loc.path else state.chunk.file;
+        const file_path = if (loc.path.len > 0) loc.path else state.file;
         const line = if (loc.line > 0) loc.line else 1;
         const col = if (loc.column > 0) loc.column else 1;
         if (cast_suggestion) |value| {
@@ -1298,7 +1311,7 @@ fn materializeUntypedExpr(
     const peeled_got = ir.peelDefined(got);
     const peeled_target = ir.peelDefined(target);
     const target_w = ir.widthOf(peeled_target) orelse return;
-    const file_path = if (loc.path.len > 0) loc.path else state.chunk.file;
+    const file_path = if (loc.path.len > 0) loc.path else state.file;
     const line = if (loc.line > 0) loc.line else 1;
     const col = if (loc.column > 0) loc.column else 1;
     const target_name = try ownDisplay(state, target);
@@ -1594,7 +1607,7 @@ fn lookupModuleDeclExact(state: *state_mod.CompilerState, ta: ir.TypeAlloc, mod_
         };
     }
     if (preferredGlobalIr(state, q)) |t| return t;
-    if (state.chunk.exports.contains(q) or state.global_vars.contains(q) or state.global_consts.contains(q)) {
+    if (state.exports.contains(q) or state.global_vars.contains(q) or state.global_consts.contains(q)) {
         if (try funcTypeOfName(state, ta, q)) |ft| return ft;
         if (state.structs.contains(q) or state.enums.contains(q) or state.error_sets.contains(q) or state.typedefs.contains(q)) return ir.TType;
         return ir.TUnknown;
@@ -1866,7 +1879,7 @@ fn checkStructMethodVisibility(
 ) TypecheckError!void {
     if (std.mem.indexOf(u8, sname, "::")) |sep| {
         const mod_prefix = sname[0..sep];
-        const current_file = if (loc.path.len > 0) loc.path else state.chunk.file;
+        const current_file = if (loc.path.len > 0) loc.path else state.file;
         if (!std.mem.eql(u8, mod_prefix, current_file)) {
             if (!methodIsPublic(state, method_name)) {
                 return compiler_errors.compileFailFmt(
@@ -2120,7 +2133,7 @@ fn inferPipe(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAlloc, b: *c
 }
 
 /// A pipe target must be callable: literals, fields, and plain values are
-/// rejected here instead of crashing the VM with "Cannot call <value>".
+/// rejected here instead of crashing at runtime with "Cannot call <value>".
 /// Methods and module exports resolve through the call machinery itself, so
 /// only plain values are type-checked as values.
 fn checkPipeTarget(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAlloc, c: *const ast.Call) TypecheckError!void {
@@ -3443,7 +3456,7 @@ const FreeVarScanner = struct {
                 try self.local_names.put(d.name, {});
             },
             .assignment => |a| {
-                if (scope.placeRoot(a.left)) |root_name| {
+                if (placeRoot(a.left)) |root_name| {
                     try self.checkRef(root_name, true);
                 }
                 try self.scan(a.left);
@@ -3451,7 +3464,7 @@ const FreeVarScanner = struct {
             },
             .unary => |u| {
                 if (std.mem.eql(u8, u.operator, "&")) {
-                    if (scope.placeRoot(u.arg)) |root_name| {
+                    if (placeRoot(u.arg)) |root_name| {
                         try self.checkRef(root_name, true);
                     }
                 }
@@ -5621,7 +5634,7 @@ fn checkStmt(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAlloc, node:
             // Assignments bind the value — not a discard.
             if (node.* != .assignment and !ir.involvesUnknown(t) and ir.isErrorUnion(t)) {
                 const loc = node.loc();
-                const file_path = if (loc.path.len > 0) loc.path else state.chunk.file;
+                const file_path = if (loc.path.len > 0) loc.path else state.file;
                 const line = if (loc.line > 0) loc.line else 1;
                 const col = if (loc.column > 0) loc.column else 1;
                 compiler_errors.compileWarnAt(
@@ -6315,7 +6328,7 @@ fn checkStructFieldTypes(state: *state_mod.CompilerState, env: *Env, ta: ir.Type
 pub fn foreignStructModule(state: *state_mod.CompilerState, sname: []const u8, loc: ast.Location) ?[]const u8 {
     const sep = std.mem.indexOf(u8, sname, "::") orelse return null;
     const mod_prefix = sname[0..sep];
-    const current_file = if (loc.path.len > 0) loc.path else state.chunk.file;
+    const current_file = if (loc.path.len > 0) loc.path else state.file;
     if (std.mem.eql(u8, mod_prefix, current_file)) return null;
     return mod_prefix;
 }
@@ -6563,8 +6576,8 @@ pub fn typecheck(state: *state_mod.CompilerState, doc: *ast.Document) TypecheckE
     };
     errdefer if (own_collector and coll.items.items.len > 0) coll.reportAll();
 
-    // Mirrors the emission gate: if `emitBytecode` would never emit a function,
-    // typechecking its body only costs time. Signatures, struct fields and
+    // Mirrors the emission gate: unreachable functions are never lowered, so
+    // typechecking their bodies only costs time. Signatures, struct fields and
     // top-level statements are still checked in full — they feed callers.
     var reach: ?reachability.Result = null;
     defer if (reach) |*r| r.deinit();

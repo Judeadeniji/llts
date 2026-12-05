@@ -1,13 +1,9 @@
 const std = @import("std");
 const ast = @import("../ast/root.zig");
 const state_mod = @import("state.zig");
-const path = @import("expr/path.zig");
+const path = @import("path.zig");
 const types = @import("typecheck/from_ast.zig");
 const ir = @import("typecheck/ir.zig");
-const scanner = @import("../scanner/root.zig");
-const parser = @import("../parser/root.zig");
-const compiler = @import("root.zig");
-
 const CompilerState = state_mod.CompilerState;
 
 pub const Result = struct {
@@ -493,46 +489,4 @@ fn resolveCallTarget(state: *CompilerState, callee: *ast.Node) !?[]const u8 {
         return callee.primary.name;
     }
     return null;
-}
-
-test "reachability keeps only called imported function" {
-    const allocator = std.testing.allocator;
-    const source =
-        \\@const $mod = @import("tests/fixtures/mod.lls");
-        \\mod.fmt.label();
-        \\pub @func main() {}
-        \\
-    ;
-
-    var scan_result = try scanner.scan(allocator, source, "test.lls");
-    defer scanner.deinitScanResult(&scan_result);
-
-    var doc = try parser.parse(allocator, scan_result.tokens.items, "test.lls", source, null);
-    defer doc.deinit();
-
-    var chunk = try compiler.compile(allocator, &doc, .{ .debug = false });
-    defer chunk.deinit();
-
-    try std.testing.expect(chunk.functions.count() < 20);
-    try std.testing.expect(chunk.functions.count() >= 1);
-}
-
-test "native print does not pull in extra functions" {
-    const allocator = std.testing.allocator;
-    const source =
-        \\print(42);
-        \\pub @func main() {}
-        \\
-    ;
-
-    var scan_result = try scanner.scan(allocator, source, "test.lls");
-    defer scanner.deinitScanResult(&scan_result);
-
-    var doc = try parser.parse(allocator, scan_result.tokens.items, "test.lls", source, null);
-    defer doc.deinit();
-
-    var chunk = try compiler.compile(allocator, &doc, .{ .debug = false });
-    defer chunk.deinit();
-
-    try std.testing.expect(chunk.functions.count() == 1);
 }

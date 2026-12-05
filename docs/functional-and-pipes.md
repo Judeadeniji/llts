@@ -398,8 +398,7 @@ The type of the left-hand expression must match the function's first parameter:
 
 The pipe operator introduces **zero runtime overhead**. It is purely a syntactic convenience:
 
-- **Bytecode VM Pipeline:** The compiler compiles `a |> f(b)` directly into bytecode as if `f(a, b)` was written. No intermediate heap closures or trampoline functions are emitted.
-- **Native Backend Pipeline:** The native emitter desugars `a |> f(b)` straight into direct Zig call instructions:
+- **Pipeline:** The native emitter desugars `a |> f(b)` straight into direct Zig call instructions, as if `f(a, b)` was written. No intermediate heap closures or trampoline functions are emitted:
   ```zig
   // LLTS: 10 |> add(5)
   // Emitted Zig:

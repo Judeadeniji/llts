@@ -333,7 +333,7 @@ pub fn analyze(state: *CompilerState, doc: *ast.Document) !void {
 
 fn failEscape(state: *CompilerState, value: *const ast.Node) error{CompileError} {
     const loc = value.loc();
-    const path = if (loc.path.len > 0) loc.path else state.chunk.file;
+    const path = if (loc.path.len > 0) loc.path else state.file;
     return compile_errors.compileFailAt(
         state,
         path,
