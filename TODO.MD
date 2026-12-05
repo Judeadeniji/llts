@@ -339,6 +339,7 @@ Preferred tagged-data spelling with `@type`:
 - [ ] **Broader test coverage** — more Zig unit/integration cases for parser, compiler, and backend edge paths.
 - [x] **Runtime stack traces** — LLTS call stacks on stderr with source context.
 - [x] **CLI improvements** — `--help`, `--version`, richer diagnostics.
+- [ ] **`llts.mod` scaffolding** — no generator yet (manifest parse/resolve already works). Add something like `llts init` / `llts mod init` that writes a starter `module <name>` file; later optionally infer `require … path …` from bare `@import`s.
 - [ ] **LSP** — syntax highlighting and basic diagnostics for editors.
 - [x] **Perf gate documented** — `bun benchmarks/run.ts` (1M loop median).
 
