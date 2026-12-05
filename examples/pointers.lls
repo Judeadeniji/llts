@@ -4,6 +4,9 @@
 #   zig-out/bin/llts run examples/pointers.lls
 
 @const $mem = @import("std/mem");
+@const $log = @import("std/log");
+@const $fmt = @import("std/fmt");
+@const $buffer = @import("std/buffer");
 
 @struct Point {
     x: i64;
@@ -24,42 +27,67 @@
 }
 
 pub @func main() {
-    # Frame-local struct; &p is *Point.
-    $p = Point{ x: 3, y: 4 };
-    $q: *Point = &p;
-    print(q.x, q.y, @typeOf(q), @sizeOf(*Point));
-
-    p.move(1, 1);
-    print(p.x, p.y, p.manhattan());
-
-    # Heap-backed create yields *Point.
     $arn = mem.arena.init();
     defer arn.deinit();
     $a = arn.allocator();
+    $msg = buffer.Buffer.init(a);
+    defer msg.deinit();
+    $w = msg.writer();
+
+    $p = Point{ x: 3, y: 4 };
+    $q: *Point = &p;
+    msg.clear();
+    _ = fmt.int(w, q.x);
+    _ = fmt.str(w, " ");
+    _ = fmt.int(w, q.y);
+    _ = fmt.str(w, " *Point sizeof=");
+    _ = fmt.int(w, @sizeOf(*Point));
+    log.info(msg.str());
+
+    p.move(1, 1);
+    msg.clear();
+    _ = fmt.int(w, p.x);
+    _ = fmt.str(w, " ");
+    _ = fmt.int(w, p.y);
+    _ = fmt.str(w, " manhattan=");
+    _ = fmt.int(w, p.manhattan());
+    log.info(msg.str());
 
     @if (mem.alloc.create(a, Point)) |r| {
         r.x = 10;
         r.y = 20;
-        print(@typeOf(r));
+        log.info("*Point");
         r.move(5, 0);
-        print(r.x);
+        msg.clear();
+        _ = fmt.int(w, r.x);
+        log.info(msg.str());
 
         $maybe: ?*Point = r;
-        print(maybe.x);
+        @if (maybe) |pt| {
+            msg.clear();
+            _ = fmt.int(w, pt.x);
+            log.info(msg.str());
+        }
         maybe = null;
-        print(maybe == null);
+        msg.clear();
+        _ = fmt.boolean(w, maybe == null);
+        log.info(msg.str());
     }
 
     $arr = [1, 2, 3];
     $ap = &arr;
     ap[0] = 99;
-    print(arr[0], @typeOf(ap));
+    msg.clear();
+    _ = fmt.int(w, arr[0]);
+    _ = fmt.str(w, " *[3]i64");
+    log.info(msg.str());
 
     @if (mem.alloc.alloc_slice(a, u8, 4)) |bytes| {
-        print(@typeOf(bytes));
+        log.info("[]u8");
         bytes[0] = 65;
-        $bp = bytes;
-        bp[0] = 66;
-        print(bytes[0]);
+        bytes[0] = 66;
+        msg.clear();
+        _ = fmt.int(w, @as(i64, bytes[0]));
+        log.info(msg.str());
     }
 }

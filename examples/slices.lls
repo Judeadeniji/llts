@@ -4,31 +4,57 @@
 #   zig-out/bin/llts run examples/slices.lls
 
 @const $mem = @import("std/mem");
+@const $log = @import("std/log");
+@const $fmt = @import("std/fmt");
+@const $buffer = @import("std/buffer");
 
 pub @func main() {
-    $s = "hello";
-    print(s[1..4]);
-    print(s[1..]);
-    print(s[..3]);
-    print(s[..]);
-    print(s[2..].len);
-
     $arn = mem.arena.init();
     defer arn.deinit();
+    $a = arn.allocator();
+    $buf = buffer.Buffer.init(a);
+    defer buf.deinit();
+    $w = buf.writer();
 
-    @if (mem.alloc.alloc_slice(arn.allocator(), u8, 5)) |buf| {
-        buf[0] = 10;
-        buf[1] = 20;
-        buf[2] = 30;
-        buf[3] = 40;
-        buf[4] = 50;
+    $s = "hello";
+    log.info(s[1..4]);
+    log.info(s[1..]);
+    log.info(s[..3]);
+    log.info(s[..]);
+    buf.clear();
+    _ = fmt.int(w, s[2..].len);
+    log.info(buf.str());
 
-        $mid = buf[1..4];
-        print(mid.len, mid[0], mid[2], @typeOf(mid));
+    @if (mem.alloc.alloc_slice(a, u8, 5)) |bytes| {
+        bytes[0] = 10;
+        bytes[1] = 20;
+        bytes[2] = 30;
+        bytes[3] = 40;
+        bytes[4] = 50;
 
-        $tail = buf[2..];
-        $head = buf[..3];
-        $all = buf[..];
-        print(tail.len, tail[0], head.len, head[2], all.len);
+        $mid = bytes[1..4];
+        buf.clear();
+        _ = fmt.int(w, mid.len);
+        _ = fmt.str(w, " ");
+        _ = fmt.int(w, @as(i64, mid[0]));
+        _ = fmt.str(w, " ");
+        _ = fmt.int(w, @as(i64, mid[2]));
+        _ = fmt.str(w, " []u8");
+        log.info(buf.str());
+
+        $tail = bytes[2..];
+        $head = bytes[..3];
+        $all = bytes[..];
+        buf.clear();
+        _ = fmt.int(w, tail.len);
+        _ = fmt.str(w, " ");
+        _ = fmt.int(w, @as(i64, tail[0]));
+        _ = fmt.str(w, " ");
+        _ = fmt.int(w, head.len);
+        _ = fmt.str(w, " ");
+        _ = fmt.int(w, @as(i64, head[2]));
+        _ = fmt.str(w, " ");
+        _ = fmt.int(w, all.len);
+        log.info(buf.str());
     }
 }

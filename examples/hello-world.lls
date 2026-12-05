@@ -1,9 +1,9 @@
-# Minimal native hello using std/mem create + std/io.
+# Minimal hello using std/mem create + std/log.
 #
 #   zig-out/bin/llts run examples/hello-world.lls
 
 @const $mem = @import("std/mem");
-@const $io = @import("std/io");
+@const $log = @import("std/log");
 @const $fmt = @import("std/fmt");
 @const $buffer = @import("std/buffer");
 
@@ -30,6 +30,6 @@ pub @func main() {
         $w = buf.writer();
         _ = fmt.str(w, "hello, builder=");
         _ = fmt.int(w, b.value);
-        io.println(buf.str())?;
+        log.info(buf.str());
     }
 }

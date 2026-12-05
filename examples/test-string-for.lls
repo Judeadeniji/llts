@@ -1,8 +1,23 @@
-@const $std = @import("std/index");
+# Iterate string bytes by index.
+#
+#   zig-out/bin/llts run examples/test-string-for.lls
+
+@const $log = @import("std/log");
+@const $mem = @import("std/mem");
+@const $fmt = @import("std/fmt");
+@const $buffer = @import("std/buffer");
 
 pub @func main() {
+    $arn = mem.arena.init();
+    defer arn.deinit();
+    $buf = buffer.Buffer.init(arn.allocator());
+    defer buf.deinit();
+    $w = buf.writer();
+
     $s: string = "hello";
-    @for(s) |c| {
-        std.debug.printLn("{c}", c);
+    @for (0..s.len) |i| {
+        buf.clear();
+        _ = fmt.int(w, @as(i64, s[i]));
+        log.info(buf.str());
     }
 }

@@ -1,3 +1,12 @@
+# Struct methods with auto-& receivers.
+#
+#   zig-out/bin/llts run examples/methods.lls
+
+@const $log = @import("std/log");
+@const $mem = @import("std/mem");
+@const $fmt = @import("std/fmt");
+@const $buffer = @import("std/buffer");
+
 @struct Vector3 {
     x: int;
     y: int;
@@ -16,12 +25,29 @@
     }
 }
 
-
 pub @func main() {
-    $v = Vector3 { x: 10, y: 20, z: 30 };
+    $arn = mem.arena.init();
+    defer arn.deinit();
+    $buf = buffer.Buffer.init(arn.allocator());
+    defer buf.deinit();
+    $w = buf.writer();
+
+    $v = Vector3{ x: 10, y: 20, z: 30 };
     v.translate(5, 5, 5);
-    print(v.x, v.y, v.z);
+    buf.clear();
+    _ = fmt.int(w, v.x);
+    _ = fmt.str(w, " ");
+    _ = fmt.int(w, v.y);
+    _ = fmt.str(w, " ");
+    _ = fmt.int(w, v.z);
+    log.info(buf.str());
 
     v.scale(2);
-    print(v.x, v.y, v.z);
+    buf.clear();
+    _ = fmt.int(w, v.x);
+    _ = fmt.str(w, " ");
+    _ = fmt.int(w, v.y);
+    _ = fmt.str(w, " ");
+    _ = fmt.int(w, v.z);
+    log.info(buf.str());
 }

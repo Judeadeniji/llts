@@ -1,6 +1,11 @@
 # Value semantics: `$b = a` copies; sharing requires explicit `*T` / `&x`.
+#
+#   zig-out/bin/llts run examples/assign_copy.lls
 
 @const $mem = @import("std/mem");
+@const $log = @import("std/log");
+@const $fmt = @import("std/fmt");
+@const $buffer = @import("std/buffer");
 
 @struct Point {
     x: i64;
@@ -8,44 +13,85 @@
 }
 
 pub @func main() {
+    $arn = mem.arena.init();
+    defer arn.deinit();
+    $a = arn.allocator();
+    $msg = buffer.Buffer.init(a);
+    defer msg.deinit();
+    $w = msg.writer();
+
     $arr = [1, 2, 3];
     $arr2 = arr;
     arr2[0] = 99;
-    print("array arr[0]=", arr[0], "arr2[0]=", arr2[0]);
+    msg.clear();
+    _ = fmt.str(w, "array arr[0]=");
+    _ = fmt.int(w, arr[0]);
+    _ = fmt.str(w, " arr2[0]=");
+    _ = fmt.int(w, arr2[0]);
+    log.info(msg.str());
 
     $s = "hello";
     $s2 = s;
-    print("string s=", s, "s2=", s2);
+    msg.clear();
+    _ = fmt.str(w, "string s=");
+    _ = fmt.str(w, s);
+    _ = fmt.str(w, " s2=");
+    _ = fmt.str(w, s2);
+    log.info(msg.str());
     s2 = "world";
-    print("string after s2 rebind s=", s, "s2=", s2);
+    msg.clear();
+    _ = fmt.str(w, "string after s2 rebind s=");
+    _ = fmt.str(w, s);
+    _ = fmt.str(w, " s2=");
+    _ = fmt.str(w, s2);
+    log.info(msg.str());
 
-    $p = Point { x: 1, y: 2 };
+    $p = Point{ x: 1, y: 2 };
     $p2 = p;
     p2.x = 7;
-    print("struct p.x=", p.x, "p2.x=", p2.x);
+    msg.clear();
+    _ = fmt.str(w, "struct p.x=");
+    _ = fmt.int(w, p.x);
+    _ = fmt.str(w, " p2.x=");
+    _ = fmt.int(w, p2.x);
+    log.info(msg.str());
 
     $n = 10;
     $n2 = n;
     n2 = 20;
-    print("scalar n=", n, "n2=", n2);
+    msg.clear();
+    _ = fmt.str(w, "scalar n=");
+    _ = fmt.int(w, n);
+    _ = fmt.str(w, " n2=");
+    _ = fmt.int(w, n2);
+    log.info(msg.str());
 
-    # Heap []u8: assign shares the same slice header / storage.
-    $arn = mem.arena.init();
-    defer arn.deinit();
-    @if (mem.alloc.alloc_slice(arn.allocator(), u8, 4)) |buf| {
-        print("slice type=", @typeOf(buf));
-        $buf2 = buf;
-        buf2[0] = 65;
-        print("[]u8 buf[0]=", buf[0], "buf2[0]=", buf2[0]);
+    @if (mem.alloc.alloc_slice(a, u8, 4)) |bytes| {
+        log.info("[]u8");
+        bytes[0] = 65;
+        msg.clear();
+        _ = fmt.str(w, "[]u8 bytes[0]=");
+        _ = fmt.int(w, @as(i64, bytes[0]));
+        log.info(msg.str());
     }
 
-    $q = Point { x: 1, y: 2 };
+    $q = Point{ x: 1, y: 2 };
     $qp = &q;
     qp.x = 42;
-    print("pointer q.x=", q.x, "qp.x=", qp.x);
+    msg.clear();
+    _ = fmt.str(w, "pointer q.x=");
+    _ = fmt.int(w, q.x);
+    _ = fmt.str(w, " qp.x=");
+    _ = fmt.int(w, qp.x);
+    log.info(msg.str());
 
     $xs = [1, 2, 3];
     $xp = &xs;
     xp[0] = 7;
-    print("pointer xs[0]=", xs[0], "xp[0]=", xp[0]);
+    msg.clear();
+    _ = fmt.str(w, "pointer xs[0]=");
+    _ = fmt.int(w, xs[0]);
+    _ = fmt.str(w, " xp[0]=");
+    _ = fmt.int(w, xp[0]);
+    log.info(msg.str());
 }

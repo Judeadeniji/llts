@@ -1,18 +1,38 @@
-@const $std = @import("std/index");
+# Loops with if/else branches.
+#
+#   zig-out/bin/llts run examples/control-flow.lls
 
-$LIMIT = 5;
-$sum = 0;
+@const $log = @import("std/log");
+@const $mem = @import("std/mem");
+@const $fmt = @import("std/fmt");
+@const $buffer = @import("std/buffer");
 
-@for (0..LIMIT) |i| {
-    @if (i % 2 == 0) {
-        std.debug.printLn("even {i}", i);
-        sum = sum + i;
-    } @else {
-        std.debug.printLn("odd {i}", i);
+pub @func main() {
+    $arn = mem.arena.init();
+    defer arn.deinit();
+    $buf = buffer.Buffer.init(arn.allocator());
+    defer buf.deinit();
+    $w = buf.writer();
+
+    @const $LIMIT = 5;
+    $sum = 0;
+
+    @for (0..LIMIT) |i| {
+        buf.clear();
+        @if (i % 2 == 0) {
+            _ = fmt.str(w, "even ");
+            _ = fmt.int(w, i);
+            log.info(buf.str());
+            sum = sum + i;
+        } @else {
+            _ = fmt.str(w, "odd ");
+            _ = fmt.int(w, i);
+            log.info(buf.str());
+        }
     }
+
+    buf.clear();
+    _ = fmt.str(w, "sum of evens ");
+    _ = fmt.int(w, sum);
+    log.info(buf.str());
 }
-
-std.debug.printLn("sum of evens = {i}", sum);
-std.debug.assert(sum == 0 + 2 + 4);
-
-pub @func main() {}

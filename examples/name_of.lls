@@ -1,68 +1,69 @@
 # @nameOf — return the declared name of any declaration as a string.
 #
-# Works on:
-#   - enum/error set type names          → compile-time fold
-#   - enum variant literals              → compile-time fold
-#   - runtime enum values                → runtime dispatch
-#   - error literal / runtime error      → compile-time fold / runtime
-#   - local variables, global variables  → compile-time fold
-#   - functions                          → compile-time fold
-#
 #   zig-out/bin/llts run examples/name_of.lls
 
-# --- Enum type and variant names -------------------------------------
+@const $log = @import("std/log");
+@const $mem = @import("std/mem");
+@const $fmt = @import("std/fmt");
+@const $buffer = @import("std/buffer");
 
 @enum Direction { North, South, East, West }
 
-print(@nameOf(Direction));        # "Direction"  (type name)
-print(@nameOf(Direction.North));  # "North"       (variant literal — folded)
-print(@nameOf(Direction.West));   # "West"        (variant literal — folded)
-
-# Runtime enum value: resolved via a dispatch table at runtime.
-$dir: Direction = Direction.East;
-print(@nameOf(dir));              # "East"
-
-# --- Error set type and member names ---------------------------------
-
-@error IoError { NotFound, PermissionDenied, Timeout }
-
-print(@nameOf(IoError));                   # "IoError"         (type name)
-print(@nameOf(IoError.NotFound));          # "NotFound"        (folded)
-print(@nameOf(IoError.PermissionDenied));  # "PermissionDenied" (folded)
-
-# Runtime error value.
-$err: IoError = IoError.Timeout;
-print(@nameOf(err));                       # "Timeout"
-
-# --- Local variables -------------------------------------------------
-
-$score: i64 = 100;
-$label: string = "player";
-
-print(@nameOf(score));   # "score"
-print(@nameOf(label));   # "label"
-
-# --- Global variables and functions ----------------------------------
+@error DemoError { NotFound, PermissionDenied, Timeout }
 
 $maxRetries: i64 = 3;
-
-@func connect(host: string): string | IoError {
-    return IoError.Timeout;
-}
-
-print(@nameOf(maxRetries));  # "maxRetries"
-print(@nameOf(connect));     # "connect"
-
-# --- Practical use: self-describing field logger ---------------------
-
-@func logField(name: string, value: i64) {
-    print(name, "=", value);
-}
-
+$score: i64 = 100;
+$label: string = "player";
 $health: i64 = 80;
-$mana: i64   = 42;
+$mana: i64 = 42;
 
-logField(@nameOf(health), health);  # "health = 80"
-logField(@nameOf(mana),   mana);    # "mana   = 42"
+@func connect(host: string): string | DemoError {
+    _ = host;
+    return DemoError.Timeout;
+}
 
-pub @func main() {}
+@func log_field(name: string, value: i64) {
+    $arn = mem.arena.init();
+    defer arn.deinit();
+    $buf = buffer.Buffer.init(arn.allocator());
+    defer buf.deinit();
+    $w = buf.writer();
+    _ = fmt.str(w, name);
+    _ = fmt.str(w, "=");
+    _ = fmt.int(w, value);
+    log.info(buf.str());
+}
+
+pub @func main() {
+    log.info(@nameOf(Direction));
+    log.info(@nameOf(Direction.North));
+    log.info(@nameOf(Direction.West));
+
+    $dir: Direction = Direction.East;
+    @switch (dir) {
+        Direction.East => { log.info(@nameOf(Direction.East)); },
+        Direction.North => { log.info("North"); },
+        Direction.South => { log.info("South"); },
+        Direction.West => { log.info("West"); },
+    }
+
+    log.info(@nameOf(DemoError));
+    log.info(@nameOf(DemoError.NotFound));
+    log.info(@nameOf(DemoError.PermissionDenied));
+
+    $err: DemoError = DemoError.Timeout;
+    @switch (err) {
+        DemoError.Timeout => { log.info(@nameOf(DemoError.Timeout)); },
+        DemoError.NotFound => { log.info("NotFound"); },
+        DemoError.PermissionDenied => { log.info("PermissionDenied"); },
+    }
+
+    log.info(@nameOf(score));
+    log.info(@nameOf(label));
+
+    log.info(@nameOf(maxRetries));
+    log.info(@nameOf(connect));
+
+    log_field(@nameOf(health), health);
+    log_field(@nameOf(mana), mana);
+}

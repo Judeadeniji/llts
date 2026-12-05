@@ -6,7 +6,7 @@
 @const $string = @import("std/string");
 @const $buffer = @import("std/buffer");
 @const $fmt = @import("std/fmt");
-@const $io = @import("std/io");
+@const $log = @import("std/log");
 @const $sys = @import("std/syscall");
 
 @func count_newlines(buf: []u8): i64 {
@@ -66,17 +66,17 @@ pub @func main() {
             _ = fmt.str(w, path);
             _ = fmt.str(w, " bytes=");
             _ = fmt.size(w, out.len());
-            io.println(buf.str())?;
+            log.info(buf.str());
 
             buf.clear();
             _ = fmt.str(w, "newlines=");
             _ = fmt.int(w, count_newlines(bytes));
-            io.println(buf.str())?;
+            log.info(buf.str());
 
             buf.clear();
             _ = fmt.str(w, "preview=");
             _ = fmt.str(w, string.slice(out.str(), 0, 120));
-            io.println(buf.str())?;
+            log.info(buf.str());
         }
     }
 }

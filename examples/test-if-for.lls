@@ -1,11 +1,24 @@
-@const $std = @import("std/index");
+# for over an array with an if-expression pick.
+#
+#   zig-out/bin/llts run examples/test-if-for.lls
+
+@const $log = @import("std/log");
+@const $mem = @import("std/mem");
+@const $fmt = @import("std/fmt");
+@const $buffer = @import("std/buffer");
 
 pub @func main() {
-    $arr: []int = [10, 20, 30];
-    $i: int = 0;
-    $x = @if (i < 3) { break arr[i]; } @else { break null; };
-    @for (x) |v| {
-        std.debug.printLn("{i}", v);
-        i = i + 1;
+    $arn = mem.arena.init();
+    defer arn.deinit();
+    $buf = buffer.Buffer.init(arn.allocator());
+    defer buf.deinit();
+    $w = buf.writer();
+
+    $arr = [10, 20, 30];
+    @for (0..3) |i| {
+        $v = @if (i < 3) { break arr[i]; } @else { break 0; };
+        buf.clear();
+        _ = fmt.int(w, v);
+        log.info(buf.str());
     }
 }

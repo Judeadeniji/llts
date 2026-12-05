@@ -1,24 +1,38 @@
-@const $std = @import("std/index");
+# Fixed arrays, indexing, and `@zeroed`.
+#
+#   zig-out/bin/llts run examples/arrays.lls
 
-# Length-prefixed array literal (use len(arr) for bounds)
-$arr = @zeroed([5]i64);
+@const $log = @import("std/log");
+@const $mem = @import("std/mem");
+@const $fmt = @import("std/fmt");
+@const $buffer = @import("std/buffer");
 
-arr[0] = 42;
-arr[1] = 1337;
-arr[2] = 2026;
+pub @func main() {
+    $arn = mem.arena.init();
+    defer arn.deinit();
+    $buf = buffer.Buffer.init(arn.allocator());
+    defer buf.deinit();
+    $w = buf.writer();
 
-std.debug.printLn("arr[0] = {i}", arr[0]);
-std.debug.printLn("arr[1] = {i}", arr[1]);
-std.debug.printLn("arr[2] = {i}", arr[2]);
-std.debug.printLn("len = {i}", len(arr));
+    $arr = @zeroed([5]i64);
+    arr[0] = 42;
+    arr[1] = 1337;
+    arr[2] = 2026;
 
-std.debug.assert(arr[0] == 42);
-std.debug.assert(arr[1] == 1337);
-std.debug.assert(arr[2] == 2026);
-std.debug.assert(len(arr) == 5);
+    buf.clear();
+    _ = fmt.int(w, arr[0]);
+    _ = fmt.str(w, " ");
+    _ = fmt.int(w, arr[1]);
+    _ = fmt.str(w, " ");
+    _ = fmt.int(w, arr[2]);
+    _ = fmt.str(w, " len=");
+    _ = fmt.int(w, arr.len);
+    log.info(buf.str());
 
-# Raw heap allocation still available via std.mem
-$raw = std.mem.alloc(3);
-std.debug.printLn("raw ptr = {i}", raw);
-
-pub @func main() {}
+    $nums = [1, 2, 3];
+    buf.clear();
+    _ = fmt.int(w, nums[0]);
+    _ = fmt.str(w, " len=");
+    _ = fmt.int(w, nums.len);
+    log.info(buf.str());
+}

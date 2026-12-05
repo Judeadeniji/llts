@@ -1,44 +1,63 @@
-# Labeled blocks as expressions — result via `break :label value`
+# Labeled blocks as expressions — result via `break :label value`.
+#
+#   zig-out/bin/llts run examples/blocks.lls
 
-$sum = compute: {
-    $a = 10;
-    $b = 32;
-    break :compute a + b;
-};
-print(sum);
+@const $log = @import("std/log");
+@const $mem = @import("std/mem");
+@const $fmt = @import("std/fmt");
+@const $buffer = @import("std/buffer");
 
-# Early exit from a labeled block
-$abs = absv: {
-    $n = 0 - 7;
-    @if (n < 0) {
-        break :absv 0 - n;
-    }
-    break :absv n;
-};
-print(abs);
+pub @func main() {
+    $arn = mem.arena.init();
+    defer arn.deinit();
+    $buf = buffer.Buffer.init(arn.allocator());
+    defer buf.deinit();
+    $w = buf.writer();
 
-# Nested labels — break targets the named block
-$outer_val = outer: {
-    $inner_val = inner: {
-        break :inner 1;
+    $sum = compute: {
+        $a = 10;
+        $b = 32;
+        break :compute a + b;
     };
-    break :outer inner_val + 2;
-};
-print(outer_val);
+    buf.clear();
+    _ = fmt.int(w, sum);
+    log.info(buf.str());
 
-# Break past the inner block to the outer label
-$skip = outer: {
-    inner: {
-        break :outer 99;
-    }
-    break :outer 0;
-};
-print(skip);
+    $abs = absv: {
+        $n = 0 - 7;
+        @if (n < 0) {
+            break :absv 0 - n;
+        }
+        break :absv n;
+    };
+    buf.clear();
+    _ = fmt.int(w, abs);
+    log.info(buf.str());
 
-# Typed result from a block
-$flag: bool = check: {
-    break :check true;
-};
-print(flag);
+    $outer_val = outer: {
+        $inner_val = inner: {
+            break :inner 1;
+        };
+        break :outer inner_val + 2;
+    };
+    buf.clear();
+    _ = fmt.int(w, outer_val);
+    log.info(buf.str());
 
-pub @func main() {}
+    $skip = outer: {
+        inner: {
+            break :outer 99;
+        }
+        break :outer 0;
+    };
+    buf.clear();
+    _ = fmt.int(w, skip);
+    log.info(buf.str());
+
+    $flag: bool = check: {
+        break :check true;
+    };
+    buf.clear();
+    _ = fmt.boolean(w, flag);
+    log.info(buf.str());
+}

@@ -1,22 +1,25 @@
-@const $std = @import("std/index");
+# Small tour of current std modules (mem + buffer + fmt + log).
+#
+#   zig-out/bin/llts run examples/test-std.lls
 
-std.debug.log(std);
+@const $mem = @import("std/mem");
+@const $log = @import("std/log");
+@const $fmt = @import("std/fmt");
+@const $buffer = @import("std/buffer");
 
-$input = std.io.readLine();
-std.debug.printLn("Received input: {s}", input);
+pub @func main() {
+    $arn = mem.arena.init();
+    defer arn.deinit();
+    $a = arn.allocator();
 
-$a = 5;
-$b = 3;
+    $buf = buffer.Buffer.init(a);
+    defer buf.deinit();
+    $w = buf.writer();
 
-$sum = std.math.add(a, b);
-std.debug.printLn("5 + 3 = {i}", sum);
+    $sum = 5 + 3;
+    _ = fmt.str(w, "5 + 3 = ");
+    _ = fmt.int(w, sum);
+    log.info(buf.str());
 
-$power = std.math.pow(a, b);
-std.debug.printLn("5 ^ 3 = {i}", power);
-
-$squared = std.math.sqr(a);
-std.debug.printLn("5 squared = {i}", squared);
-
-std.debug.assert(sum == 8);
-
-pub @func main() {}
+    log.info("ok");
+}

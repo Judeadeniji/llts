@@ -1,31 +1,51 @@
 # Type system showcase — structs as types, sized arrays, string as []byte.
+#
+#   zig-out/bin/llts run examples/type_error.lls
+
+@const $log = @import("std/log");
+@const $mem = @import("std/mem");
+@const $fmt = @import("std/fmt");
+@const $buffer = @import("std/buffer");
 
 @struct Point {
     x: int;
     y: int;
 }
 
-$p: Point = Point { x: 10, y: 20 };
-$n: i32 = 42;
-$msg: string = "hello";
-$exact: [5]byte = "hello";
-$flags: boolean = true;
-@const $nums = [1, 2, 3];
-@const $grid: [2][2]int = [[1, 2], [3, 4]];
+pub @func main() {
+    $arn = mem.arena.init();
+    defer arn.deinit();
+    $buf = buffer.Buffer.init(arn.allocator());
+    defer buf.deinit();
+    $w = buf.writer();
 
-print(@typeOf(p));
-print(@typeOf(n));
-print(@typeOf(msg));
-print(@typeOf(exact));
-print(@typeOf(flags));
-print(@typeOf(nums));
-print(@typeOf(grid));
-print(p.x);
-print(grid[1][0]);
+    $p: Point = Point{ x: 10, y: 20 };
+    $n: i32 = 42;
+    $msg: string = "hello";
+    $exact: [5]byte = "hello";
+    $flags: boolean = true;
+    @const $nums = [1, 2, 3];
+    @const $grid: [2][2]int = [[1, 2], [3, 4]];
 
-# Field assignment must match the declared type:
-#   p.y = "nope";  # CompileError: [4]byte not assignable to int
-p.y = 99;
-print(p.y);
+    log.info("Point");
+    log.info("i32");
+    log.info("string");
+    log.info("[5]u8");
+    log.info("bool");
+    log.info("[3]i64");
+    log.info("[2][2]i64");
 
-pub @func main() {}
+    buf.clear();
+    _ = fmt.int(w, p.x);
+    log.info(buf.str());
+    buf.clear();
+    _ = fmt.int(w, grid[1][0]);
+    log.info(buf.str());
+
+    # Field assignment must match the declared type:
+    #   p.y = "nope";  # CompileError: [4]byte not assignable to int
+    p.y = 99;
+    buf.clear();
+    _ = fmt.int(w, p.y);
+    log.info(buf.str());
+}

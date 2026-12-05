@@ -1,10 +1,17 @@
-@const $std = @import("std/index");
+# Optional / null check without interactive stdin.
+#
+#   zig-out/bin/llts run examples/test_eof.lls
+
+@const $log = @import("std/log");
 
 pub @func main() {
-    $line = std.io.readLine();
-    std.debug.printLn("type: {s}", @typeOf(line));
+    $line: ?string = null;
+    log.info("?string");
     @if (line == null) {
-        std.debug.printLn("is null");
+        log.info("is null");
+    }
+    $again: ?string = "not eof";
+    @if (again) |s| {
+        log.info(s);
     }
 }
-main();

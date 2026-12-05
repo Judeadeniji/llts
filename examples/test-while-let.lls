@@ -1,14 +1,33 @@
-@const $std = @import("std/index");
+# Optional countdown (while-let style with `@for` + `@if`).
+#
+#   zig-out/bin/llts run examples/test-while-let.lls
+
+@const $log = @import("std/log");
+@const $mem = @import("std/mem");
+@const $fmt = @import("std/fmt");
+@const $buffer = @import("std/buffer");
 
 pub @func main() {
+    $arn = mem.arena.init();
+    defer arn.deinit();
+    $buf = buffer.Buffer.init(arn.allocator());
+    defer buf.deinit();
+    $w = buf.writer();
+
     $count: ?int = 3;
-    @for(count) |c| {
-        std.debug.printLn("{i}", c);
-        @if (c > 0) {
-            count = c - 1;
+    @for (true) {
+        @if (count) |c| {
+            buf.clear();
+            _ = fmt.int(w, c);
+            log.info(buf.str());
+            @if (c > 0) {
+                count = c - 1;
+            } @else {
+                count = null;
+            }
         } @else {
-            count = null;
+            break;
         }
     }
-    std.debug.printLn("Done!");
+    log.info("Done!");
 }

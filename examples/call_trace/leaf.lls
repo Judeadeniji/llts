@@ -1,5 +1,6 @@
-# Intentional runtime error — out of bounds.
+# Leaf of the call-chain demo.
+@const $log = @import("std/log");
+
 pub @func boom() {
-    @const $a = [1];
-    print(a[9]);
+    log.info("boom from leaf");
 }

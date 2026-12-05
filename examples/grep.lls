@@ -1,41 +1,27 @@
-@const $std = @import("std/index.lls");
+# Substring filter over hardcoded lines (grep-style).
+#
+# No argv / stdin plumbing yet — pattern and haystack are in-source so the
+# example stays batch-runnable.
+#
+#   zig-out/bin/llts run examples/grep.lls
 
-$args = std.os.args();
-$args_len = len(args);
+@const $string = @import("std/string");
+@const $log = @import("std/log");
 
-@if (args_len < 2) {
-    std.io.println("Usage: llts run grep.lls <pattern> [file]");
-    std.os.exit(1);
-}
+pub @func main() {
+    @const $pattern = "llts";
+    @const $lines = [
+        "hello world",
+        "llts streams",
+        "another line",
+        "more llts text",
+        "bye",
+    ];
 
-$pattern = args[1];
-$content = "";
-
-@if (args_len >= 3) {
-    $filepath = args[2];
-    $data_file = std.fs.readFile(filepath);
-    @if (@isError(data_file)) {
-        std.debug.printLn("grep: {s}: No such file or directory", filepath);
-        std.os.exit(1);
-    }
-    content = data_file;
-} @else {
-    $data_in = std.io.readAll();
-    @if (@isError(data_in)) {
-        std.io.eprintln("grep: error reading stdin");
-        std.os.exit(1);
-    }
-    content = data_in;
-}
-
-$lines = std.string.split(content, "\n");
-$lines_len = len(lines);
-
-@for (0..lines_len) |i| {
-    $line = lines[i];
-    @if (std.string.contains(line, pattern)) {
-        std.io.println(line);
+    @for (0..5) |i| {
+        $line = lines[i];
+        @if (string.has(line, pattern)) {
+            log.info(line);
+        }
     }
 }
-
-pub @func main() {}

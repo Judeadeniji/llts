@@ -3,31 +3,68 @@
 #
 #   zig-out/bin/llts run examples/enums.lls
 
+@const $log = @import("std/log");
+@const $mem = @import("std/mem");
+@const $fmt = @import("std/fmt");
+@const $buffer = @import("std/buffer");
+
 @enum Color {
     Red,
     Green,
     Blue,
 }
 
-$x = Color.Red;
-print(x, @nameOf(x));
-print(Color.Green, @nameOf(Color.Green));
-print(Color.Blue, @nameOf(Color.Blue));
-print(Color.Red == 0);
-print(@typeOf(Color.Blue));
-print(@sizeOf(Color));
-
 @func paint(c: Color) {
-    print(c);
+    $arn = mem.arena.init();
+    defer arn.deinit();
+    $buf = buffer.Buffer.init(arn.allocator());
+    defer buf.deinit();
+    $w = buf.writer();
+    _ = fmt.int(w, @as(i64, c));
+    log.info(buf.str());
 }
-paint(Color.Green);
 
-# Exhaustive @switch — every variant covered, no @else required.
-$name = @switch (Color.Blue) {
-    Color.Red => { break "red"; },
-    Color.Green => { break "green"; },
-    Color.Blue => { break "blue"; },
-};
-print(name);
+pub @func main() {
+    $arn = mem.arena.init();
+    defer arn.deinit();
+    $buf = buffer.Buffer.init(arn.allocator());
+    defer buf.deinit();
+    $w = buf.writer();
 
-pub @func main() {}
+    $x = Color.Red;
+    buf.clear();
+    _ = fmt.int(w, @as(i64, x));
+    _ = fmt.str(w, " ");
+    _ = fmt.str(w, @nameOf(x));
+    log.info(buf.str());
+
+    buf.clear();
+    _ = fmt.int(w, @as(i64, Color.Green));
+    _ = fmt.str(w, " ");
+    _ = fmt.str(w, @nameOf(Color.Green));
+    log.info(buf.str());
+
+    buf.clear();
+    _ = fmt.int(w, @as(i64, Color.Blue));
+    _ = fmt.str(w, " ");
+    _ = fmt.str(w, @nameOf(Color.Blue));
+    log.info(buf.str());
+
+    buf.clear();
+    _ = fmt.boolean(w, Color.Red == 0);
+    log.info(buf.str());
+
+    log.info("Color");
+    buf.clear();
+    _ = fmt.int(w, @sizeOf(Color));
+    log.info(buf.str());
+
+    paint(Color.Green);
+
+    $name = @switch (Color.Blue) {
+        Color.Red => { break "red"; },
+        Color.Green => { break "green"; },
+        Color.Blue => { break "blue"; },
+    };
+    log.info(name);
+}

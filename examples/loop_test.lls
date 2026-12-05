@@ -1,26 +1,49 @@
-@for (0..10) |i| {
-    @if (i == 5) {
-        print("Skipping 5");
-        continue;
-    }
-    @if (i == 8) {
-        print("Breaking at 8");
-        break;
-    }
-    print("i is", i);
-}
+# continue / break and labeled nested loops.
+#
+#   zig-out/bin/llts run examples/loop_test.lls
 
-print("Done with for loop.");
+@const $log = @import("std/log");
+@const $mem = @import("std/mem");
+@const $fmt = @import("std/fmt");
+@const $buffer = @import("std/buffer");
 
-outer: @for (0..3) |x| {
-    inner: @for (0..3) |y| {
-        @if (x == 1 && y == 1) {
-            print("Breaking outer at 1,1");
-            break :outer;
+pub @func main() {
+    $arn = mem.arena.init();
+    defer arn.deinit();
+    $buf = buffer.Buffer.init(arn.allocator());
+    defer buf.deinit();
+    $w = buf.writer();
+
+    @for (0..10) |i| {
+        @if (i == 5) {
+            log.info("Skipping 5");
+            continue;
         }
-        print("x", x, "y", y);
+        @if (i == 8) {
+            log.info("Breaking at 8");
+            break;
+        }
+        buf.clear();
+        _ = fmt.str(w, "i is ");
+        _ = fmt.int(w, i);
+        log.info(buf.str());
     }
-}
-print("Done with nested labeled loops.");
 
-pub @func main() {}
+    log.info("Done with for loop.");
+
+    outer: @for (0..3) |x| {
+        inner: @for (0..3) |y| {
+            @if (x == 1 && y == 1) {
+                log.info("Breaking outer at 1,1");
+                break :outer;
+            }
+            buf.clear();
+            _ = fmt.str(w, "x ");
+            _ = fmt.int(w, x);
+            _ = fmt.str(w, " y ");
+            _ = fmt.int(w, y);
+            log.info(buf.str());
+        }
+    }
+    log.info("Done with nested labeled loops.");
+}

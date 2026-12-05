@@ -1,6 +1,22 @@
-$a = 1;
-$b = 2;
-$c = a + b;
-print(c);
+# Simple bindings.
+#
+#   zig-out/bin/llts run examples/vars.lls
 
-pub @func main() {}
+@const $log = @import("std/log");
+@const $mem = @import("std/mem");
+@const $fmt = @import("std/fmt");
+@const $buffer = @import("std/buffer");
+
+pub @func main() {
+    $a = 1;
+    $b = 2;
+    $c = a + b;
+
+    $arn = mem.arena.init();
+    defer arn.deinit();
+    $buf = buffer.Buffer.init(arn.allocator());
+    defer buf.deinit();
+    $w = buf.writer();
+    _ = fmt.int(w, c);
+    log.info(buf.str());
+}

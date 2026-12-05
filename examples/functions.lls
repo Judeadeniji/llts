@@ -1,3 +1,12 @@
+# Function calls.
+#
+#   zig-out/bin/llts run examples/functions.lls
+
+@const $log = @import("std/log");
+@const $mem = @import("std/mem");
+@const $fmt = @import("std/fmt");
+@const $buffer = @import("std/buffer");
+
 @func add(a: int, b: int): int {
     return a + b;
 }
@@ -6,5 +15,12 @@ pub @func main() {
     $a = 1;
     $b = 2;
     $c = add(a, b);
-    print(c);
+
+    $arn = mem.arena.init();
+    defer arn.deinit();
+    $buf = buffer.Buffer.init(arn.allocator());
+    defer buf.deinit();
+    $w = buf.writer();
+    _ = fmt.int(w, c);
+    log.info(buf.str());
 }

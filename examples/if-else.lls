@@ -1,26 +1,38 @@
-@const $std = @import("std/index");
+# if / else-if / else and optional binding.
+#
+#   zig-out/bin/llts run examples/if-else.lls
 
-$a = 10;
-$b = 20;
+@const $log = @import("std/log");
+@const $mem = @import("std/mem");
+@const $fmt = @import("std/fmt");
+@const $buffer = @import("std/buffer");
 
-@if (a > b) {
-    std.debug.printLn("a is greater than b");
-} @else @if (a == b) {
-    std.debug.printLn("a is equal to b");
-} @else {
-    std.debug.printLn("a is less than b");
+pub @func main() {
+    $a = 10;
+    $b = 20;
+
+    @if (a > b) {
+        log.info("a is greater than b");
+    } @else @if (a == b) {
+        log.info("a is equal to b");
+    } @else {
+        log.info("a is less than b");
+    }
+
+    @if (a < b) {
+        log.info("second check passed");
+    }
+
+    $c: ?usize = null;
+    c = 112;
+    @if (c) |d| {
+        $arn = mem.arena.init();
+        defer arn.deinit();
+        $buf = buffer.Buffer.init(arn.allocator());
+        defer buf.deinit();
+        $w = buf.writer();
+        _ = fmt.str(w, "third check passed ");
+        _ = fmt.size(w, d);
+        log.info(buf.str());
+    }
 }
-
-@if (a < b) {
-    std.debug.printLn("Second check passed!");
-}
-
-$c: ?usize = null;
-
-c = 112;
-
-@if(c) |d| {
- std.debug.printLn("third check passed! {i}", d);   
-}
-
-pub @func main() {}

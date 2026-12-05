@@ -1,11 +1,16 @@
+# defer / errdefer with a typed List sink.
+#
+#   zig-out/bin/llts run examples/error.lls
+
 @const $list = @import("std/list");
 @const $mem = @import("std/mem");
-$arena = mem.create(0);
-$state = list.create(arena);
+@const $log = @import("std/log");
+@const $fmt = @import("std/fmt");
+@const $buffer = @import("std/buffer");
 
-@func f(fail: bool) {
-    defer list.push(state, 1);
-    errdefer list.push(state, 10);
+@func f(state: *list.List(i64), fail: bool): bool | error {
+    defer _ = state.append(1);
+    errdefer _ = state.append(10);
     @if (fail) {
         return error("Failed");
     }
@@ -13,14 +18,41 @@ $state = list.create(arena);
 }
 
 pub @func main() {
-    # f(true)?; # uncomment to test unhandled error return from main (exits with code 1)
-    f(false)?;
-    print(list.len(state));
-    print(list.get(state, 0));
+    $arn = mem.arena.init();
+    defer arn.deinit();
+    $a = arn.allocator();
+    $state = list.List(i64).init(a);
+    defer state.deinit();
+    $buf = buffer.Buffer.init(a);
+    defer buf.deinit();
+    $w = buf.writer();
 
-    $err = f(true);
-    print(@isError(err));
-    print(list.len(state));
-    print(list.get(state, 1));
-    print(list.get(state, 2));
+    # f(&state, true)?; # uncomment to test unhandled error return from main
+    f(&state, false)?;
+    buf.clear();
+    _ = fmt.size(w, state.len);
+    log.info(buf.str());
+    @if (state.get(0)) |v| {
+        buf.clear();
+        _ = fmt.int(w, v);
+        log.info(buf.str());
+    }
+
+    $err = f(&state, true);
+    buf.clear();
+    _ = fmt.boolean(w, @isError(err));
+    log.info(buf.str());
+    buf.clear();
+    _ = fmt.size(w, state.len);
+    log.info(buf.str());
+    @if (state.get(1)) |v| {
+        buf.clear();
+        _ = fmt.int(w, v);
+        log.info(buf.str());
+    }
+    @if (state.get(2)) |v| {
+        buf.clear();
+        _ = fmt.int(w, v);
+        log.info(buf.str());
+    }
 }

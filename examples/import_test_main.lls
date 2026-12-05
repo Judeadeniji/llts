@@ -1,8 +1,27 @@
-@const $std = @import("std/index");
-print("Hello!");
-$lib = @import("examples/import_test_lib.lls");
+# Import a sibling library module and use a public struct.
+#
+#   zig-out/bin/llts run examples/import_test_main.lls
 
-$vec = lib.Vector3 { x: 10, y: 20, z: 30 };
-std.fmt.printf("Vector3: %d, %d, %d\n", vec.x, vec.y, vec.z);
+@const $log = @import("std/log");
+@const $mem = @import("std/mem");
+@const $fmt = @import("std/fmt");
+@const $buffer = @import("std/buffer");
+@const $lib = @import("./import_test_lib.lls");
 
-pub @func main() {}
+pub @func main() {
+    log.info("Hello!");
+
+    $arn = mem.arena.init();
+    defer arn.deinit();
+    $buf = buffer.Buffer.init(arn.allocator());
+    defer buf.deinit();
+    $w = buf.writer();
+
+    $vec = lib.Vector3{ x: 10, y: 20, z: 30 };
+    _ = fmt.int(w, vec.x);
+    _ = fmt.str(w, " ");
+    _ = fmt.int(w, vec.y);
+    _ = fmt.str(w, " ");
+    _ = fmt.int(w, vec.z);
+    log.info(buf.str());
+}

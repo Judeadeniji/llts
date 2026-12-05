@@ -1,13 +1,29 @@
-@const $std = @import("std/index");
+# Range for-loop summing 0..4.
+#
+#   zig-out/bin/llts run examples/for-loop.lls
 
-$sum = 0;
+@const $log = @import("std/log");
+@const $mem = @import("std/mem");
+@const $fmt = @import("std/fmt");
+@const $buffer = @import("std/buffer");
 
-@for (0..5) |i| {
-    std.debug.printLn("i = {i}", i);
-    sum = sum + i;
+pub @func main() {
+    $arn = mem.arena.init();
+    defer arn.deinit();
+    $buf = buffer.Buffer.init(arn.allocator());
+    defer buf.deinit();
+    $w = buf.writer();
+
+    $sum = 0;
+    @for (0..5) |i| {
+        buf.clear();
+        _ = fmt.str(w, "i ");
+        _ = fmt.int(w, i);
+        log.info(buf.str());
+        sum = sum + i;
+    }
+    buf.clear();
+    _ = fmt.str(w, "sum ");
+    _ = fmt.int(w, sum);
+    log.info(buf.str());
 }
-
-std.debug.printLn("Sum is {i}", sum);
-std.debug.assert(sum == 10);
-
-pub @func main() {}

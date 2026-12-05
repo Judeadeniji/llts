@@ -1,22 +1,53 @@
+# Mutual recursion.
+#
+#   zig-out/bin/llts run examples/mutual.lls
+
+@const $log = @import("std/log");
+@const $mem = @import("std/mem");
+@const $fmt = @import("std/fmt");
+@const $buffer = @import("std/buffer");
+
 @func ping(n: int) {
-    print("ping check", n);
+    $arn = mem.arena.init();
+    defer arn.deinit();
+    $buf = buffer.Buffer.init(arn.allocator());
+    defer buf.deinit();
+    $w = buf.writer();
+    buf.clear();
+    _ = fmt.str(w, "ping check ");
+    _ = fmt.int(w, n);
+    log.info(buf.str());
     @if (n > 0) {
-        print("ping", n);
+        buf.clear();
+        _ = fmt.str(w, "ping ");
+        _ = fmt.int(w, n);
+        log.info(buf.str());
         return pong(n - 1);
     }
     return n;
 }
 
 @func pong(n: int) {
-    print("pong check", n);
+    $arn = mem.arena.init();
+    defer arn.deinit();
+    $buf = buffer.Buffer.init(arn.allocator());
+    defer buf.deinit();
+    $w = buf.writer();
+    buf.clear();
+    _ = fmt.str(w, "pong check ");
+    _ = fmt.int(w, n);
+    log.info(buf.str());
     @if (n > 0) {
-        print("pong", n);
+        buf.clear();
+        _ = fmt.str(w, "pong ");
+        _ = fmt.int(w, n);
+        log.info(buf.str());
         return ping(n - 1);
     }
     return n;
 }
 
-print("Starting mutual recursion test...");
-ping(3);
-
-pub @func main() {}
+pub @func main() {
+    log.info("Starting mutual recursion test...");
+    ping(3);
+}

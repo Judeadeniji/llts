@@ -1,4 +1,6 @@
-# Intentional compile error — unknown identifier.
+# Leaf of the nested-import demo.
+@const $log = @import("std/log");
+
 pub @func boom() {
-    print(this_is_not_defined);
+    log.info("imported leaf ok");
 }

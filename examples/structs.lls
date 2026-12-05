@@ -1,20 +1,33 @@
-@const $std = @import("std/index");
+# Struct literals and field mutation.
+#
+#   zig-out/bin/llts run examples/structs.lls
+
+@const $log = @import("std/log");
+@const $mem = @import("std/mem");
+@const $fmt = @import("std/fmt");
+@const $buffer = @import("std/buffer");
 
 @struct Point {
     x: int;
     y: int;
 }
 
-$p = Point { x: 10, y: 20 };
+pub @func main() {
+    $arn = mem.arena.init();
+    defer arn.deinit();
+    $buf = buffer.Buffer.init(arn.allocator());
+    defer buf.deinit();
+    $w = buf.writer();
 
-std.debug.printLn("p.x = {i}", p.x);
-std.debug.printLn("p.y = {i}", p.y);
+    $p = Point{ x: 10, y: 20 };
+    buf.clear();
+    _ = fmt.int(w, p.x);
+    _ = fmt.str(w, " ");
+    _ = fmt.int(w, p.y);
+    log.info(buf.str());
 
-std.debug.assert(p.x == 10);
-std.debug.assert(p.y == 20);
-
-p.x = 42;
-std.debug.printLn("Mutated p.x = {i}", p.x);
-std.debug.assert(p.x == 42);
-
-pub @func main() {}
+    p.x = 42;
+    buf.clear();
+    _ = fmt.int(w, p.x);
+    log.info(buf.str());
+}

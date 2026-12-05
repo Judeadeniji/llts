@@ -1,11 +1,23 @@
-@const $fmt = @import("std/fmt");
+# Pipe operator `|>` feeds the left-hand value as the first argument.
+#
+#   zig-out/bin/llts run examples/pipe-ops.lls
 
-@func sqr(a: float) {
-	return a**2;
+@const $log = @import("std/log");
+@const $mem = @import("std/mem");
+@const $fmt = @import("std/fmt");
+@const $buffer = @import("std/buffer");
+
+@func sqr(a: float): float {
+    return a ** 2;
 }
 
-$a = 2 |> sqr;
-
-fmt.printf("a: %d\n", a);
-
-pub @func main() {}
+pub @func main() {
+    $a = 2.0 |> sqr;
+    $arn = mem.arena.init();
+    defer arn.deinit();
+    $buf = buffer.Buffer.init(arn.allocator());
+    defer buf.deinit();
+    $w = buf.writer();
+    _ = fmt.int(w, @as(i64, a));
+    log.info(buf.str());
+}

@@ -2,6 +2,11 @@
 #
 #   zig-out/bin/llts run examples/tagged.lls
 
+@const $log = @import("std/log");
+@const $mem = @import("std/mem");
+@const $fmt = @import("std/fmt");
+@const $buffer = @import("std/buffer");
+
 @enum ExprKind { Literal, Add }
 
 @struct Literal {
@@ -24,18 +29,29 @@
     };
 }
 
-$a: Expr = Literal{ kind: ExprKind.Literal, value: 42 };
-$b: Expr = Add{ kind: ExprKind.Add, left: 3, right: 4 };
+pub @func main() {
+    $arn = mem.arena.init();
+    defer arn.deinit();
+    $buf = buffer.Buffer.init(arn.allocator());
+    defer buf.deinit();
+    $w = buf.writer();
 
-print(a.kind);
-print(b.kind);
-print(eval(a));
-print(eval(b));
+    $a: Expr = Literal{ kind: ExprKind.Literal, value: 42 };
+    $b: Expr = Add{ kind: ExprKind.Add, left: 3, right: 4 };
 
-$label = @switch (a.kind) {
-    ExprKind.Literal => { break "lit"; },
-    ExprKind.Add => { break "add"; },
-};
-print(label);
+    log.info(@nameOf(a.kind));
+    log.info(@nameOf(b.kind));
 
-pub @func main() {}
+    buf.clear();
+    _ = fmt.int(w, eval(a));
+    log.info(buf.str());
+    buf.clear();
+    _ = fmt.int(w, eval(b));
+    log.info(buf.str());
+
+    $label = @switch (a.kind) {
+        ExprKind.Literal => { break "lit"; },
+        ExprKind.Add => { break "add"; },
+    };
+    log.info(label);
+}

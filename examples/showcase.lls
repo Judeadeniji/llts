@@ -1,3 +1,12 @@
+# Small game-style struct demo.
+#
+#   zig-out/bin/llts run examples/showcase.lls
+
+@const $log = @import("std/log");
+@const $mem = @import("std/mem");
+@const $fmt = @import("std/fmt");
+@const $buffer = @import("std/buffer");
+
 @struct Player {
     x: int;
     y: int;
@@ -17,29 +26,57 @@
     }
 }
 
-@func printStatus(p: Player) {
-    print("---", p.name, "Status ---");
-    print("Position:", p.x, p.y);
-    print("Health:", p.health);
-    print("------------------");
+@func log_status(p: Player) {
+    $arn = mem.arena.init();
+    defer arn.deinit();
+    $buf = buffer.Buffer.init(arn.allocator());
+    defer buf.deinit();
+    $w = buf.writer();
+
+    buf.clear();
+    _ = fmt.str(w, "--- ");
+    _ = fmt.str(w, p.name);
+    _ = fmt.str(w, " Status ---");
+    log.info(buf.str());
+
+    buf.clear();
+    _ = fmt.str(w, "Position: ");
+    _ = fmt.int(w, p.x);
+    _ = fmt.str(w, " ");
+    _ = fmt.int(w, p.y);
+    log.info(buf.str());
+
+    buf.clear();
+    _ = fmt.str(w, "Health: ");
+    _ = fmt.int(w, p.health);
+    log.info(buf.str());
+    log.info("------------------");
     return p;
 }
 
-$hero = Player { x: 0, y: 0, health: 100, name: "Antigravity" };
+pub @func main() {
+    $arn = mem.arena.init();
+    defer arn.deinit();
+    $buf = buffer.Buffer.init(arn.allocator());
+    defer buf.deinit();
+    $w = buf.writer();
 
-print("Initializing Game...");
-hero |> printStatus;
+    $hero = Player{ x: 0, y: 0, health: 100, name: "Antigravity" };
 
-print("Moving hero across the map...");
-@for (0..3) |i| {
-    print("Loop", i);
-    hero.move(10, 5);
+    log.info("Initializing Game...");
+    hero |> log_status;
+
+    log.info("Moving hero across the map...");
+    @for (0..3) |i| {
+        buf.clear();
+        _ = fmt.str(w, "Loop ");
+        _ = fmt.int(w, i);
+        log.info(buf.str());
+        hero.move(10, 5);
+    }
+
+    log.info("Hero was attacked by a goblin!");
+    hero.takeDamage(45);
+
+    hero |> log_status;
 }
-
-print("Hero was attacked by a goblin!");
-hero.takeDamage(45);
-
-
-hero |> printStatus;
-
-pub @func main() {}

@@ -1,6 +1,10 @@
-@const $std = @import("std/index");
+# Log a string.
+#
+#   zig-out/bin/llts run examples/test-string-print.lls
+
+@const $log = @import("std/log");
 
 pub @func main() {
     $s: string = "hello";
-    std.debug.printLn("{s}", s);
+    log.info(s);
 }

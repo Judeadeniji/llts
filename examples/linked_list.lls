@@ -6,7 +6,7 @@
 #   zig-out/bin/llts run examples/linked_list.lls
 
 @const $mem = @import("std/mem");
-@const $io = @import("std/io");
+@const $log = @import("std/log");
 @const $fmt = @import("std/fmt");
 @const $buffer = @import("std/buffer");
 
@@ -36,19 +36,30 @@
                 return;
             }
             $curr = self.head;
-            @for (curr.next != null) {
-                curr = curr.next;
+            @for (true) {
+                @if (curr) |c| {
+                    @if (c.next == null) {
+                        c.next = n;
+                        break;
+                    }
+                    curr = c.next;
+                } @else {
+                    break;
+                }
             }
-            curr.next = n;
         }
     }
 
     @func len(self: *LinkedList): i64 {
         $n: i64 = 0;
         $curr = self.head;
-        @for (curr != null) {
-            n = n + 1;
-            curr = curr.next;
+        @for (true) {
+            @if (curr) |c| {
+                n = n + 1;
+                curr = c.next;
+            } @else {
+                break;
+            }
         }
         return n;
     }
@@ -56,20 +67,28 @@
     @func sum(self: *LinkedList): i64 {
         $total: i64 = 0;
         $curr = self.head;
-        @for (curr != null) {
-            total = total + curr.value;
-            curr = curr.next;
+        @for (true) {
+            @if (curr) |c| {
+                total = total + c.value;
+                curr = c.next;
+            } @else {
+                break;
+            }
         }
         return total;
     }
 
     @func has(self: *LinkedList, value: i64): bool {
         $curr = self.head;
-        @for (curr != null) {
-            @if (curr.value == value) {
-                return true;
+        @for (true) {
+            @if (curr) |c| {
+                @if (c.value == value) {
+                    return true;
+                }
+                curr = c.next;
+            } @else {
+                break;
             }
-            curr = curr.next;
         }
         return false;
     }
@@ -77,11 +96,15 @@
     @func reverse(self: *LinkedList) {
         $prev: ?*Node = null;
         $curr = self.head;
-        @for (curr != null) {
-            $nxt = curr.next;
-            curr.next = prev;
-            prev = curr;
-            curr = nxt;
+        @for (true) {
+            @if (curr) |c| {
+                $nxt = c.next;
+                c.next = prev;
+                prev = curr;
+                curr = nxt;
+            } @else {
+                break;
+            }
         }
         self.head = prev;
     }
@@ -90,13 +113,16 @@
         $curr = self.head;
         $buf = buffer.Buffer.init(self.alloc);
         defer buf.deinit();
-        @for (curr != null) {
-            buf.clear();
-            $w = buf.writer();
-            _ = fmt.str(w, "  ");
-            _ = fmt.int(w, curr.value);
-            io.println(buf.str())?;
-            curr = curr.next;
+        $w = buf.writer();
+        @for (true) {
+            @if (curr) |c| {
+                buf.clear();
+                _ = fmt.int(w, c.value);
+                log.info(buf.str());
+                curr = c.next;
+            } @else {
+                break;
+            }
         }
     }
 }
@@ -106,33 +132,33 @@ pub @func main() {
     defer arn.deinit();
     $a = arn.allocator();
 
-    $list = LinkedList{ alloc: a, head: null };
+    $ll = LinkedList{ alloc: a, head: null };
 
     @for (1..6) |i| {
-        list.push_front(i);
+        ll.push_front(i);
     }
 
-    io.println("after push_front 1..5 (head is 5):")?;
-    list.dump();
+    log.info("after push_front 1..5 (head is 5):");
+    ll.dump();
 
     $buf = buffer.Buffer.init(a);
     defer buf.deinit();
     $w = buf.writer();
-    _ = fmt.str(w, "len = ");
-    _ = fmt.int(w, list.len());
-    io.println(buf.str())?;
+    _ = fmt.str(w, "len ");
+    _ = fmt.int(w, ll.len());
+    log.info(buf.str());
 
     buf.clear();
-    _ = fmt.str(w, "sum = ");
-    _ = fmt.int(w, list.sum());
-    io.println(buf.str())?;
+    _ = fmt.str(w, "sum ");
+    _ = fmt.int(w, ll.sum());
+    log.info(buf.str());
 
     buf.clear();
-    _ = fmt.str(w, "has 3 = ");
-    _ = fmt.boolean(w, list.has(3));
-    io.println(buf.str())?;
+    _ = fmt.str(w, "has 3 ");
+    _ = fmt.boolean(w, ll.has(3));
+    log.info(buf.str());
 
-    list.reverse();
-    io.println("after reverse (head is 1):")?;
-    list.dump();
+    ll.reverse();
+    log.info("after reverse (head is 1):");
+    ll.dump();
 }

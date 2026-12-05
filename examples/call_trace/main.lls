@@ -1,10 +1,6 @@
-# Runtime call stack across modules
+# Cross-module call chain: main → mid.go → leaf.boom.
 #
-# Run from repo root:
 #   zig-out/bin/llts run examples/call_trace/main.lls
-#
-# boom() faults in leaf.lls; the LLTS stack shows the call chain
-# main → mid.go → leaf.boom (with each file path).
 
 @const $mid = @import("./mid.lls");
 
