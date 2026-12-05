@@ -27,31 +27,35 @@ Zig implementation. The TypeScript prototype/reference is [`llts-js`](../llts-js
 
 ### Compiler
 
-- [x] Native compilation: emit Zig driving the runtime and build a standalone binary.
-- [x] Direct and first-class function calls.
+- [x] Compile/run/build: emit Zig driving the runtime and link a standalone binary (bytecode VM removed; Zig lowering is the only pipeline).
+- [x] Direct and first-class function calls; closures with escape classification.
 - [x] Return-type tracking for fluent method chaining.
 - [x] Struct layout, field offsets, and method dispatch.
 - [x] Module import system (`module:` bindings) with compile-time resolution.
+- [x] Packages: `llts.mod` manifests, path deps, bare-import resolution (`src/package/`).
+- [x] Library root / sysroot discovery (`LLTS_HOME`, `<exe>/../lib/llts`, build-time `lib_dir`) for `std/…` and the runtime.
 - [x] Mutual recursion + call graph cycle detection.
 - [x] Gradual typecheck + `@typeOf`; `--release` strips debug type asserts.
 
 ### Standard Library (`std/`) — in progress, not language core
 
-- Imports use explicit paths (e.g. `@import("std/syscall")`); no short-name aliases in the compiler.
+- Imports today use `std/…` under the library root (e.g. `@import("std/syscall")`). Planned: drop the prefix so bare `@import("mem")` hits the sysroot, with a `std.lls` barrel re-exporting the public surface.
 - [x] `std/core`: generic `len`.
 - [x] `std/syscall`: raw `call` + typed POSIX wrappers (`read`/`write`/`open`/…) and host `SYS_*` / `O_*` constants. Area modules live under `std/syscall/` and are re-exported by the facade.
-- [x] `std/mem`: unified `Allocator` interface over byte blocks, the mmap page primitive (`map`/`unmap`/`discard`/`map_aligned` + `PageAllocator`), an arena (bump + chunk doubling + discard-on-reset), and a size-class freelist heap. Design note: `docs/design/allocators.md`.
-- [x] `std/list`: growable typed `List(T)` over any `Allocator` (ensure/append/insert/remove/resize, OOM-safe).
+- [x] `std/mem`: unified `Allocator` interface; page primitive; bump; arena; size-class freelist heap. Design note: `docs/design/allocators.md`.
+- [x] `std/list`: growable typed `List(T)` over any `Allocator`.
 - [x] `std/buffer`: thin `List(u8)` wrapper with string helpers.
 - [x] `std/map`: growable `Map(K, V)` over parallel `List`s; linear `==` lookup (hashed map later).
-- [x] `std/string`, `std/fmt`, `std/io`: rebuilt on syscall + alloc with short APIs.
+- [x] `std/string`, `std/fmt`, `std/io`: rebuilt on syscall + alloc (io still missing thin helpers — see P2).
 - [ ] `std/math`, `std/log`, `std/slog`: still to rebuild on the syscall/base layer.
 
 ### Tooling
 
-- [x] `zig build` / `zig build test`.
-- [x] Language conformance suite under `tests/*.test.ts` (Bun runner, Zig binary).
+- [x] `zig build` / `zig build test` / `suite-test` / `native-test`.
+- [x] Install layout `bin/llts` + `lib/llts/{std,runtime}`.
+- [x] Language conformance suite under `tests/*.test.ts` (Bun runner) plus Zig suites (`tests/suite`, `tests/native.zig`).
 - [x] Runtime stack traces and source-context diagnostics on stderr.
+- [x] Package path-dep fixtures + suite coverage (`tests/fixtures/packages`, `tests/suite/package_test.zig`).
 
 ---
 
@@ -81,9 +85,9 @@ Frame/immortal bump storage + honest numeric widths.
   - [x] **Array / string `@const` writes** — `@const` globals and locals are immutable bindings, so writes are rejected at compile time (`Cannot mutate a constant`), including through parameters (`poke(A)`). Assigning `$r = A` now **copies**, so mutating `r` does not touch `A`.
 - [x] **Returning a param-derived local used to dangle** — fixed in `9c283ae`: `$out: S = s; return out;` copied the value into the callee frame, so returning it outlived the frame rewind. Return copies are now placed appropriately: flat/nested value-struct copies are immortalized on return; slice/pointer-bearing copies get the honest escape compile error. Tests: `tests/16_escape_region.test.ts` (5 cases). Found 2026-10-26 while probing type-fn data structures.
 
-### P0 — Compiler Authority (Native Emitter)
+### P0 — Compiler Authority (Emitter)
 
-Rule: the native emitter lowers compiler facts and never re-derives them. See `.agents/AGENTS.md` §5.
+Rule: the emitter lowers compiler facts and never re-derives them. See `.agents/AGENTS.md` §5.
 
 - [x] **Make `ir.Type` the canonical type representation in typecheck** — the typechecker already converts AST type nodes to `ir.Type` and has structural `typeEquals`/`isSubtype`, but the authoritative stores are still display strings, so named/typedef/field/return types are round-tripped through `parseDisplayType`. Displays should be derived only for diagnostics/codegen output, never used as type identity.
   - [x] **1. Baseline tests** — add `tests/60_type_identity.test.ts` covering: `@type` vs `@alias`, typedef chains, module-qualified same-name types, generic instances, struct field types, and function return types. Run existing suite first. Native-only baseline: new test passes; the broader suite has pre-existing native-backend failures unrelated to this work.
@@ -117,9 +121,9 @@ Rule: the native emitter lowers compiler facts and never re-derives them. See `.
 - [x] **Remove dead/duplicate intrinsic handling** — done: removed unreachable duplicate `@typeOf` branch in `emitCall` (`expr.zig`), routed `type_call_results` at call entry, and removed `staticTypeArgSize` fallback from `@sizeOf`.
 - [x] **Enforce the contract in tests** — done: added contract unit tests in `tests/integration.zig` and `tests/57.4_compiler_authority.test.ts` asserting (a) explicit lowering failure diagnostics, (b) total absence of display-string type parsers, `range_mod`, and `prescan` in the emitter, and (c) deterministic emitted code across runs.
 
-### Native Backend Lowering Gaps
+### Lowering Gaps
 
-Tracked remaining lowering gaps in the native emitter:
+Tracked remaining emitter gaps:
 
 - [x] **Runtime `@nameOf` on enums** — native emitter now lowers `.enum_type` plans to exhaustive tag→name switches (numeric enums) and `rt.arith.eqStr` chains (string enums), with a `""` fallback. Also fixed `prepareFunction` taking `&p` of a by-value param copy so `param_facts` actually matched (unused-parameter discards were emitted for read params). Tests: `tests/15_enums.test.ts` nameOf group (6 pass).
 - [x] **Top-level global type propagation for computed expressions** — `seedGlobalValueTypes` infers unannotated/computed top-level globals before function bodies are checked and persists every resolved non-unit type in `state.global_types` / `global_type_irs`; module-alias bindings (`$lib = @import(...)`) are seeded from the import table so imported constants resolve. Also fixed a key-replacement leak in `range.zig` when module statements are visited twice. Tests: `tests/55_emit_zig.test.ts` value-producing `@if` and module parity.
@@ -135,9 +139,9 @@ Tracked remaining lowering gaps in the native emitter:
 - [x] **Rest / variadic parameters (`...rest: []T`)** — lowered rest parameters to Zig slice views (`[]const T`), recording `param_irs`, `rest_ir`, and `is_variadic` in `CompilerState`, enforcing minimum arity and type checking trailing arguments, and packing trailing call arguments into stack slices (`&[_]T{ ... }`). Tests: `tests/55_emit_zig.test.ts`.
 - [x] **Materialization of first-class function values** — devirtualized calls where static target is known via tracked aliases (`$pick = lib.mul`) and function returns (`getAdder()()`); supported machine function pointer types (`*const fn(*rt.Context, ...) anyerror!Ret`) where passed/returned; rejected runtime materialization of functions into `print(...)`. Tests: `tests/55_emit_zig.test.ts`.
 - [x] **Closure environments and devirtualization** — non-escaping closures get a stack-allocated `lls_env_<id>` seeded at their declaration and direct calls through `lls_closure_fn_<id>`; escaping closures get immortal environments; immediate invocation of a closure literal is supported. Commits: `d3c2bf8`, `98f2629`. Tests: `tests/suite/pipeline_test.zig`.
-- [ ] **Standard library modules for native (`std/*`)** — deferred: no standard library in llts-zig for now. The native backend will expose syscalls through extern declarations and build `std/*` on top of that foundation. Examples importing `std/*` (23 of 39) require stdlib modules when designed.
+- [x] **Standard library modules (`std/*`)** — shipped on main: `core`, `syscall` (+ area modules), `mem` (+ pages/bump/arena/heap/alloc), `list`, `buffer`, `map`, `string`, `fmt`, `io`. Remaining gaps under P2 / std roadmap (hashed map, math/log/slog, io helpers).
 - [x] **Printing pointers and nested aggregates** — struct values, struct pointers, nested struct fields, and aggregates containing structs are printed as Node.js/Bun-compatible objects with struct name prefix and field indentation; pointer values to structs are dereferenced and formatted recursively; arrays containing structs format each element as an object. Tests: `tests/55_emit_zig.test.ts`.
-- [ ] **Standalone library compilation mode** — compiling modules without `pub @func main()` fails with `native backend requires a pub @func main() entry point` (`examples/import_test_lib.lls`). Solution: support library/module emission mode in `emit-zig`.
+- [ ] **Standalone library compilation mode** — compiling modules without `pub @func main()` fails with an entry-point requirement (`examples/import_test_lib.lls`). Solution: support library/module emission mode in `emit-zig`.
 
 ### Documentation Gaps
 
@@ -161,7 +165,7 @@ Discrepancies where current documentation in `docs/` differs from compiler capab
 - [ ] **Anonymous struct initialization from type-function shapes** — object literals can initialize shape types returned from type functions (`$x: Make(i64) = { a: 1 };`). Missing from `docs/types/user-defined.md` and `docs/metaprogramming.md`.
 
 #### Standard Library Clarification
-- [x] **Document stdlib status** — docs now state that this branch ships only `std/core` and `std/syscall`; the rest of `std/*` was removed and is roadmap work.
+- [x] **Document stdlib status** — stdlib is active again (`core`, `syscall`, `mem`, containers, `string`/`fmt`/`io`); keep docs aligned when import spelling changes (bare names / `std.lls` barrel).
 
 ### P1 — Missing Language Features
 
@@ -174,9 +178,19 @@ Discrepancies where current documentation in `docs/` differs from compiler capab
 
 ### P2 — Standard Library
 
-- [ ] **String operations** — rebuild `std/string` on the syscall/base layer.
-- [ ] **Real `std.io`** — stdin / disk helpers over `std/syscall` and a future allocator.
-- [ ] **Math extras** — `min`, `max`, `abs`, `floor`, `ceil`, etc. as library code.
+- [x] **`std/string`, `std/fmt`, `std/io`** — rebuilt on syscall + alloc.
+- [ ] **`std/io` thin helpers** — `read_all` / `read_line`, fixed-buffer Writer, noop Flusher (facade layers already landed; see `docs/design/streams.md`).
+- [ ] **Hashed `std/map`** — upgrade from O(n) linear `==` scan to a typed open-addressing hash map on the allocator API.
+- [ ] **`std/math`** — `min`, `max`, `abs`, `floor`, `ceil`, etc. as library code.
+- [ ] **`std/log` / `std/slog`** — rebuild on Writer / stream interfaces after io helpers settle.
+- [ ] **Bare std imports + `std.lls` barrel** — drop the `std/` import prefix; resolve bare names to the library root after package/same-package miss; add `std.lls` that re-exports the public surface. Wide rename across std, tests, examples, docs.
+
+### P2b — Packages
+
+- [x] **`llts.mod` path deps** — parse/resolve, `CompilerState.packages` cache, bare imports, fixtures + suite tests.
+- [ ] **`llts.mod` scaffolding** — [`#39`](https://github.com/Judeadeniji/llts/issues/39); also under P7.
+- [ ] **Versioned registry deps** — `require foo 1.2.3`, lockfile, content-addressed cache (deferred).
+- [ ] **Package-private / internal fences** — later; organize with `./` and same-package bare paths for now.
 
 ### P3 — Safety & Correctness
 
@@ -339,7 +353,8 @@ Preferred tagged-data spelling with `@type`:
 - [ ] **Broader test coverage** — more Zig unit/integration cases for parser, compiler, and backend edge paths.
 - [x] **Runtime stack traces** — LLTS call stacks on stderr with source context.
 - [x] **CLI improvements** — `--help`, `--version`, richer diagnostics.
-- [ ] **`llts.mod` scaffolding** — no generator yet (manifest parse/resolve already works). Add something like `llts init` / `llts mod init` that writes a starter `module <name>` file; later optionally infer `require … path …` from bare `@import`s.
+- [x] **Library install + discovery** — `zig-out`/`prefix` `lib/llts`, `LLTS_HOME`, runtime as `-Mrt` with cache-staged units.
+- [ ] **`llts.mod` scaffolding** — [`#39`](https://github.com/Judeadeniji/llts/issues/39): `llts init` / `llts mod init` writes a starter `module <name>`; later optionally infer `require … path …` from bare `@import`s.
 - [ ] **LSP** — syntax highlighting and basic diagnostics for editors.
 - [x] **Perf gate documented** — `bun benchmarks/run.ts` (1M loop median).
 
@@ -348,11 +363,13 @@ Preferred tagged-data spelling with `@type`:
 ## ⏸ Deferred
 
 - [x] **`errdefer`** — error-path defer with code-only `error(code)` values (`.code` / `.message`); use a wrapper value for extra data.
+- [ ] **Registry packages** — versioned `require`, lockfile, content-addressed cache (see P2b).
 
 ---
 
 ## ❌ Removed / Not Planned
 
+- **Bytecode VM** — removed on main (`4b6e3f6`); compile/run/build is Zig lowering only.
 - `@while` loops: removed completely (use `@for` with a condition instead).
 - C-style `@for ($i=0; i<N; i=i+1)`: not planned; use `@for (0..N) |i|`.
 - **Symbolic `[N]T` length params** — not planned; array lengths stay numeric literals only. Type parameters (`T: type`) are supported; see type functions above.
