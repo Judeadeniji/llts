@@ -3193,3 +3193,41 @@ test "native execution: std/log levels and scope" {
         "0 1\nINFO: boot\nWARN [net]: retry\nWARN 3\nnull\nDEBUG [disk]: ok\nERROR [disk]: boom\ndone\n",
     );
 }
+
+test "native execution: std/slog fields and scope" {
+    const allocator = std.testing.allocator;
+    const src =
+        \\@const $mem = @import("std/mem");
+        \\@const $buffer = @import("std/buffer");
+        \\@const $slog = @import("std/slog");
+        \\@const $io = @import("std/io");
+        \\
+        \\pub @func main() {
+        \\    $arn = mem.arena.init();
+        \\    defer arn.deinit();
+        \\    $buf = buffer.Buffer.init(arn.allocator());
+        \\    slog.set_out(buf.writer());
+        \\    slog.set_min(slog.Level.Info);
+        \\    slog.set_scope("");
+        \\    slog.debug("hidden").int("n", 1).emit();
+        \\    slog.info("boot").emit();
+        \\    slog.info("request").str("method", "GET").int("status", 200).boolean("ok", true).emit();
+        \\    $http = slog.scoped("http");
+        \\    http.warn("retry").int("attempt", 3).emit();
+        \\    io.print(buf.str())?;
+        \\
+        \\    $buf2 = buffer.Buffer.init(arn.allocator());
+        \\    $lg = slog.Logger.init(buf2.writer(), slog.Level.Debug, "disk");
+        \\    lg.trace("skip").emit();
+        \\    lg.debug("ok").str("path", "a\"b").emit();
+        \\    lg.err("boom").size("n", 4).emit();
+        \\    io.print(buf2.str())?;
+        \\    print("done");
+        \\}
+    ;
+    try expectNativeStdout(
+        allocator,
+        src,
+        "INFO: boot\nINFO: request method=\"GET\" status=200 ok=true\nWARN [http]: retry attempt=3\nDEBUG [disk]: ok path=\"a\\\"b\"\nERROR [disk]: boom n=4\ndone\n",
+    );
+}

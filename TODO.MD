@@ -50,7 +50,8 @@ Zig implementation. The TypeScript prototype/reference is [`llts-js`](../llts-js
 - [x] `std/io` stream shapes (`Reader`/`Writer`/`Flusher`/`Seeker`/`Closer`) + `IoError`; design note `docs/design/streams.md`.
 - [x] `std/io` path open/create, buffered Reader/Writer adapters, print helpers on `IoError`.
 - [x] `std/log`: leveled text logging onto a `Writer`.
-- [ ] `std/math`, `std/slog`: still to rebuild on the syscall/base layer.
+- [ ] `std/math`: still to rebuild on the syscall/base layer.
+- [x] `std/slog`: structured `Record` builder on the stream `Writer` (logfmt-ish fields; shares `std/log` levels).
 
 ### Tooling
 
@@ -186,7 +187,7 @@ Discrepancies where current documentation in `docs/` differs from compiler capab
 - [ ] **Hashed `std/map`** — upgrade from O(n) linear `==` scan to a typed open-addressing hash map on the allocator API.
 - [ ] **`std/math`** — `min`, `max`, `abs`, `floor`, `ceil`, etc. as library code.
 - [x] **`std/log`** — leveled text logging onto a `Writer`.
-- [ ] **`std/slog`** — structured fields on the same `Writer` surface.
+- [x] **`std/slog`** — structured fields on the same `Writer` surface (`std/slog.lls`: `Logger` / `Record`, logfmt-ish attrs, swallow I/O errors).
 - [ ] **Bare std imports + `std.lls` barrel** — drop the `std/` import prefix; resolve bare names to the library root after package/same-package miss; add `std.lls` that re-exports the public surface. Wide rename across std, tests, examples, docs.
 
 ### P2b — Packages

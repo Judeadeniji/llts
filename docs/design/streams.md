@@ -171,7 +171,8 @@ Sockets reuse the same thunk style afterward.
 2. **`std/log`** — `Logger` holds a `Writer` and optional `Flusher`. Default
    sink is stderr's writer. Level helpers may swallow write errors at the log
    API edge; the sink itself stays fallible.
-3. **`std/slog`** — structured fields render into the same `Writer`.
+3. **`std/slog`** — structured fields render into the same `Writer`
+   (`Logger` + `Record` builder, logfmt-ish `key=value` lines; see `std/slog.lls`).
 4. **Encoders / protocols** — emit via `Writer`, parse via `Reader`.
 
 ---

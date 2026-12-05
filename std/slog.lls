@@ -1,0 +1,384 @@
+# std/slog — structured key/value logging onto a stream `Writer`.
+#
+#   @const $slog = @import("std/slog");
+#   $lg = slog.Logger.init(buf.writer(), slog.Level.Info, "http");
+#   lg.info("request").str("method", "GET").int("status", 200).emit();
+#
+#   slog.set_out(buf.writer());
+#   slog.warn("retry").int("attempt", 3).emit();
+#
+# Line shape is logfmt-ish on top of the text logger prefix:
+#   LEVEL: msg key="val" n=1 ok=true\n
+#   LEVEL [scope]: msg key="val"\n
+# Write/flush errors are swallowed at the slog API edge (same as `std/log`).
+# At most `MAX_ATTRS` fields are kept; extras are dropped. Reuses `std/log`
+# levels so text and structured loggers share severity names.
+
+@const $io = @import("std/io");
+@const $stream = @import("std/io/stream");
+@const $fmt = @import("std/fmt");
+@const $log = @import("std/log");
+
+# Same severity enum as `std/log` (Trace … Err).
+pub @alias Level = log.Level;
+
+# Hard cap on fields per record. Further `str`/`int`/… calls are no-ops.
+pub @const $MAX_ATTRS: usize = 16;
+
+# Discriminator for a stored attribute value.
+@enum AttrKind {
+    Str,
+    Int,
+    Bool,
+    Size,
+}
+
+# One key/value pair. Only the arm matching `kind` is meaningful.
+@struct Attr {
+    kind: AttrKind;
+    key: string;
+    str_val: string;
+    int_val: i64;
+    bool_val: bool;
+    size_val: usize;
+}
+
+# A configured structured sink. Mirrors `std/log.Logger` fields so the same
+# Writer/Flusher/scope can drive both text and key/value lines.
+pub @struct Logger {
+    pub min: Level;
+    pub out: stream.Writer;
+    pub flush: ?stream.Flusher = null;
+    pub scope: string;
+
+    # Build a logger. Omitted `out` → stderr; omitted `min` → Info;
+    # omitted `scope` → `""`.
+    static @func init(out?: stream.Writer, min?: Level, scope?: string): Logger {
+        $w: stream.Writer = io.stderr.writer();
+        @if (out) |o| {
+            w = o;
+        }
+        $m: Level = Level.Info;
+        @if (min) |lv| {
+            m = lv;
+        }
+        $sc: string = "";
+        @if (scope) |s| {
+            sc = s;
+        }
+        return Logger{ min: m, out: w, flush: null, scope: sc };
+    }
+
+    # Whether `level` would be written given `min`.
+    pub @func enabled(self: Logger, level: Level): bool {
+        return log.rank(level) >= log.rank(self.min);
+    }
+
+    # Same sink and min, new scope label.
+    pub @func scoped(self: Logger, label: string): Logger {
+        return Logger{ min: self.min, out: self.out, flush: self.flush, scope: label };
+    }
+
+    # Same logger with an explicit Flusher (or clear with null).
+    pub @func with_flush(self: Logger, fl: ?stream.Flusher): Logger {
+        return Logger{ min: self.min, out: self.out, flush: fl, scope: self.scope };
+    }
+
+    # Start a Trace record; call `.emit()` after optional field helpers.
+    pub @func trace(self: Logger, msg: string): Record {
+        return Record.begin(self, Level.Trace, msg);
+    }
+
+    # Start a Debug record.
+    pub @func debug(self: Logger, msg: string): Record {
+        return Record.begin(self, Level.Debug, msg);
+    }
+
+    # Start an Info record.
+    pub @func info(self: Logger, msg: string): Record {
+        return Record.begin(self, Level.Info, msg);
+    }
+
+    # Start a Warn record.
+    pub @func warn(self: Logger, msg: string): Record {
+        return Record.begin(self, Level.Warn, msg);
+    }
+
+    # Start an Err record.
+    pub @func err(self: Logger, msg: string): Record {
+        return Record.begin(self, Level.Err, msg);
+    }
+
+    # Flush the sink when a Flusher is configured. Swallows errors.
+    pub @func sync(self: Logger) {
+        @if (self.flush) |fl| {
+            _ = fl.flush(fl.ctx);
+        }
+    }
+}
+
+# In-flight structured line. Built by `Logger.info` (etc.), mutated by
+# `str`/`int`/`boolean`/`size`, finished with `emit`. Value-typed so chaining
+# copies the small attr table; no heap.
+pub @struct Record {
+    min: Level;
+    level: Level;
+    out: stream.Writer;
+    flush: ?stream.Flusher;
+    scope: string;
+    msg: string;
+    attrs: [16]Attr;
+    n: usize;
+
+    # Internal: empty record bound to `lg` at `level` with message `msg`.
+    static @func begin(lg: Logger, level: Level, msg: string): Record {
+        return Record{
+            min: lg.min,
+            level: level,
+            out: lg.out,
+            flush: lg.flush,
+            scope: lg.scope,
+            msg: msg,
+            attrs: @zeroed([16]Attr),
+            n: 0,
+        };
+    }
+
+    # Append a string field (`key="value"`). Dropped past `MAX_ATTRS`.
+    pub @func str(self: Record, key: string, val: string): Record {
+        $r = self;
+        @if (r.n < MAX_ATTRS) {
+            r.attrs[@as(i64, r.n)] = Attr{
+                kind: AttrKind.Str,
+                key: key,
+                str_val: val,
+                int_val: 0,
+                bool_val: false,
+                size_val: 0,
+            };
+            r.n = r.n + 1;
+        }
+        return r;
+    }
+
+    # Append a signed integer field (`key=123`).
+    pub @func int(self: Record, key: string, val: i64): Record {
+        $r = self;
+        @if (r.n < MAX_ATTRS) {
+            r.attrs[@as(i64, r.n)] = Attr{
+                kind: AttrKind.Int,
+                key: key,
+                str_val: "",
+                int_val: val,
+                bool_val: false,
+                size_val: 0,
+            };
+            r.n = r.n + 1;
+        }
+        return r;
+    }
+
+    # Append a boolean field (`key=true` / `key=false`).
+    pub @func boolean(self: Record, key: string, val: bool): Record {
+        $r = self;
+        @if (r.n < MAX_ATTRS) {
+            r.attrs[@as(i64, r.n)] = Attr{
+                kind: AttrKind.Bool,
+                key: key,
+                str_val: "",
+                int_val: 0,
+                bool_val: val,
+                size_val: 0,
+            };
+            r.n = r.n + 1;
+        }
+        return r;
+    }
+
+    # Append a `usize` field (`key=64`).
+    pub @func size(self: Record, key: string, val: usize): Record {
+        $r = self;
+        @if (r.n < MAX_ATTRS) {
+            r.attrs[@as(i64, r.n)] = Attr{
+                kind: AttrKind.Size,
+                key: key,
+                str_val: "",
+                int_val: 0,
+                bool_val: false,
+                size_val: val,
+            };
+            r.n = r.n + 1;
+        }
+        return r;
+    }
+
+    # Write the line when `level` is enabled. Swallows I/O errors.
+    pub @func emit(self: Record) {
+        @if (log.rank(self.level) < log.rank(self.min)) {
+            return;
+        }
+        _ = write_record(self);
+    }
+}
+
+# Write a string as a quoted logfmt value, escaping `\\`, `"`, and newlines.
+@func write_quoted(w: stream.Writer, s: string): void | stream.IoError {
+    stream.puts(w, "\"")?;
+    $i: i64 = 0;
+    @for (true) {
+        @if (i >= s.len) {
+            break;
+        }
+        $c = s[i];
+        @if (c == 92 || c == 34) {
+            stream.puts(w, "\\")?;
+            stream.write_byte(w, c)?;
+        } @else @if (c == 10) {
+            stream.puts(w, "\\n")?;
+        } @else @if (c == 13) {
+            stream.puts(w, "\\r")?;
+        } @else {
+            stream.write_byte(w, c)?;
+        }
+        i = i + 1;
+    }
+    stream.puts(w, "\"")?;
+    return;
+}
+
+# Render one attribute as ` key=value`.
+@func write_attr(w: stream.Writer, a: Attr): void | stream.IoError {
+    stream.puts(w, " ")?;
+    stream.puts(w, a.key)?;
+    stream.puts(w, "=")?;
+    @switch (a.kind) {
+        AttrKind.Str => {
+            write_quoted(w, a.str_val)?;
+        },
+        AttrKind.Int => {
+            fmt.int(w, a.int_val)?;
+        },
+        AttrKind.Bool => {
+            fmt.boolean(w, a.bool_val)?;
+        },
+        AttrKind.Size => {
+            fmt.size(w, a.size_val)?;
+        },
+    }
+    return;
+}
+
+# `LEVEL [scope]: msg k=v …\n` then optional flush.
+@func write_record(r: Record): void | stream.IoError {
+    stream.puts(r.out, log.name(r.level))?;
+    @if (@as(usize, r.scope.len) > 0) {
+        stream.puts(r.out, " [")?;
+        stream.puts(r.out, r.scope)?;
+        stream.puts(r.out, "]")?;
+    }
+    stream.puts(r.out, ": ")?;
+    stream.puts(r.out, r.msg)?;
+    $i: usize = 0;
+    @for (true) {
+        @if (i >= r.n) {
+            break;
+        }
+        write_attr(r.out, r.attrs[@as(i64, i)])?;
+        i = i + 1;
+    }
+    stream.puts(r.out, "\n")?;
+    @if (r.flush) |fl| {
+        fl.flush(fl.ctx)?;
+    }
+    return;
+}
+
+# Module-private default logger (independent of `std/log` globals).
+$default_min: Level = Level.Info;
+$default_scope: string = "";
+$default_out: stream.Writer = io.discard_writer();
+$default_flush: ?stream.Flusher = null;
+$custom_out: bool = false;
+
+@func global_logger(): Logger {
+    @if (custom_out) {
+        return Logger{
+            min: default_min,
+            out: default_out,
+            flush: default_flush,
+            scope: default_scope,
+        };
+    }
+    return Logger{
+        min: default_min,
+        out: io.stderr.writer(),
+        flush: default_flush,
+        scope: default_scope,
+    };
+}
+
+# Current default minimum level.
+pub @func min(): Level {
+    return default_min;
+}
+
+# Set the default minimum level.
+pub @func set_min(level: Level) {
+    default_min = level;
+}
+
+# Replace the default Writer. After this, globals no longer use stderr.
+pub @func set_out(out: stream.Writer) {
+    default_out = out;
+    custom_out = true;
+}
+
+# Attach or clear a Flusher on the default logger.
+pub @func set_flush(fl: ?stream.Flusher) {
+    default_flush = fl;
+}
+
+# Replace the default scope label (`""` to clear).
+pub @func set_scope(label: string) {
+    default_scope = label;
+}
+
+# Whether the default logger would emit `level`.
+pub @func enabled(level: Level): bool {
+    return global_logger().enabled(level);
+}
+
+# Child of the default logger with a new scope.
+pub @func scoped(label: string): Logger {
+    return global_logger().scoped(label);
+}
+
+# Start a Trace record on the default logger.
+pub @func trace(msg: string): Record {
+    return global_logger().trace(msg);
+}
+
+# Start a Debug record on the default logger.
+pub @func debug(msg: string): Record {
+    return global_logger().debug(msg);
+}
+
+# Start an Info record on the default logger.
+pub @func info(msg: string): Record {
+    return global_logger().info(msg);
+}
+
+# Start a Warn record on the default logger.
+pub @func warn(msg: string): Record {
+    return global_logger().warn(msg);
+}
+
+# Start an Err record on the default logger.
+pub @func err(msg: string): Record {
+    return global_logger().err(msg);
+}
+
+# Flush the default logger's Flusher when configured.
+pub @func sync() {
+    global_logger().sync();
+}

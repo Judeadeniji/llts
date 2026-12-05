@@ -13,8 +13,8 @@
 # Line shape matches the compiler logger: `LEVEL: msg\n`, or
 # `LEVEL [scope]: msg\n` when the scope is non-empty. Write (and optional flush)
 # failures are swallowed at the log API edge so call sites stay
-# `log.info("hi")` without `?`. Structured key/value logging is `std/slog`
-# (later), not this module.
+# `log.info("hi")` without `?`. Structured key/value logging lives in
+# `std/slog` on the same Writer surface.
 
 @const $io = @import("std/io");
 @const $stream = @import("std/io/stream");
