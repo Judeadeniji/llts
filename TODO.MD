@@ -71,6 +71,10 @@ Frame/immortal bump storage + honest numeric widths.
 
 - [x] **Write RFC** — memory model design finalized.
 - [x] **Bump storage** — per-call frame storage plus an immortal region with stable pointers.
+- [x] **Chunked arenas, no hard cap** — `frame` and `immortal` are pointer-stable chunk lists: the first chunk is 4 KiB, chunks grow geometrically up to a 64 KiB ceiling, and larger requests get dedicated chunks. No total cap. `leaveFrame` releases the chunks above its watermark and keeps at most one spare. Design note: `docs/design/runtime-memory.md`.
+- [x] **Per-iteration loop rewind** — a loop body that provably cannot leak iteration storage into an outer binding gets its own `enterFrame`/`leaveFrame` mark, so a long loop that allocates `[]byte`/array/struct values stays flat instead of accumulating until the function returns. The guard is conservative (see the design note).
+- [ ] **Immortal reclamation** — escaping `&x` boxes and escaping closure environments are allocated in `immortal` and are never reclaimed. A loop that creates one per iteration grows without bound; decide between "live-set only, no reclamation" or a generation/scope story.
+- [ ] **Non-rewindable loops still grow** — when iteration storage is stored in an outer binding (e.g. `keep = b`), the body is not rewound: only the last value is live, but every iteration's allocation is retained until the function returns. Needs liveness or explicit ownership, not a simpler guard.
 - [x] **Unified slices** — strings, `[]byte`, and arrays use pointer + length views with explicit copy semantics.
 - [x] **Widths as real types** — full matrix `u1`/`i8`/`i16`/`i32`/`i64`, `u8`/`u16`/`u32`/`u64`, `f32`/`f64` honest end-to-end; aliases `int`/`number`→`i64`, `byte`→`u8`, `float`→`f64`, `bool`/`boolean`→`u1`; convert only via `@as` / `T(x)` sugar (integer literals may coerce into any integer width that fits; float literals are `f64` and may coerce into `f32`).
 - [x] **`T(x)` cast sugar** — `u8(n)`, `ID(u)` ≡ `@as(T, x)` when `T` is a type and not a function (function names still call).

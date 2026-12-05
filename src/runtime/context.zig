@@ -1,15 +1,18 @@
 //! Execution context — the memory model and call stack for emitted code.
 //!
-//! Two append-only bump buffers with fixed capacity (pointers handed out by
-//! the runtime never move, so emitted code can hold raw slices/pointers across
-//! calls):
-//!   * `frame`   — per-call-frame scratch; rewound by `leaveFrame`.
-//!   * `immortal` — program-lifetime values (string literals and anything the
-//!     compiler marks immortal); never rewound.
+//! Two bump arenas hand out pointer-stable storage (emitted code keeps raw
+//! slices/pointers across calls, so backing memory never moves):
+//!   * `frame`    — per-call-frame scratch; rewound by `leaveFrame`.
+//!   * `immortal` — program-lifetime values (escaping boxes and closure
+//!     environments); never rewound.
 //!
-//! Exhaustion traps (`error.OutOfMemory` for now; the emitter maps it to a
-//! runtime diagnostic) instead of reallocating, because a realloc would move
-//! the backing store and invalidate every previously handed-out pointer.
+//! Each arena allocates nothing at init and starts with a single page on the
+//! first allocation. It grows by appending chunks (geometric, capped at
+//! `DEFAULT_MAX_CHUNK_CAPACITY` per chunk). There is no total cap: only the
+//! backing allocator's failure (and, eventually, the OS) stops it. Rewinding a
+//! frame releases the chunks above its watermark and keeps at most one spare
+//! chunk for immediate reuse, so a loop that allocates transiently does not
+//! ratchet the resident set.
 //!
 //! The same context owns the LLTS shadow call stack used for trap
 //! diagnostics: emitted functions use `enterFunction` / `leaveFunction`
@@ -21,48 +24,253 @@ const std = @import("std");
 const io = @import("io.zig");
 const trace = @import("trace.zig");
 
-/// Default per-program frame capacity: 16 MiB of scratch storage.
-pub const DEFAULT_FRAME_CAPACITY: usize = 1024 * 1024 * 16;
-/// Default immortal capacity is 16 MiB; programs can raise it via `Options`
-/// when they need large literal pools.
-pub const DEFAULT_IMMORTAL_CAPACITY: usize = 1024 * 1024 * 16;
+/// Default initial frame chunk: one page. This is a starting size, not a cap.
+pub const DEFAULT_FRAME_CAPACITY: usize = 4 * 1024;
+/// Default initial immortal chunk: one page. This is a starting size, not a cap.
+pub const DEFAULT_IMMORTAL_CAPACITY: usize = 4 * 1024;
+/// Chunks grow geometrically up to this size; larger requests get their own
+/// chunk. 0 disables the per-chunk cap.
+pub const DEFAULT_MAX_CHUNK_CAPACITY: usize = 64 * 1024;
+
+/// A chunked bump arena. Pointers handed out remain valid as long as the
+/// chunk lives; growing the arena appends a new chunk and never moves old
+/// storage.
+const Arena = struct {
+    const Chunk = struct {
+        /// Owned allocation; `base` points somewhere inside it.
+        raw: []u8,
+        /// Aligned start of the usable region.
+        base: []u8,
+        /// Bump offset within `base`.
+        used: usize = 0,
+    };
+
+    /// A position in the arena. `chunk == NO_CHUNK` means "empty arena".
+    const Mark = struct {
+        chunk: usize,
+        offset: usize,
+    };
+
+    const NO_CHUNK: usize = std.math.maxInt(usize);
+
+    allocator: std.mem.Allocator,
+    chunks: std.ArrayList(Chunk) = .empty,
+    /// One freed chunk kept for the next iteration that spills out of the
+    /// current chunk. More than one is not worth the retained memory.
+    spare: ?Chunk = null,
+    initial_chunk: usize,
+    max_chunk: usize,
+    /// Bytes currently owned (chunks + spare). Peak is monotonic.
+    committed_bytes: usize = 0,
+    peak_bytes: usize = 0,
+
+    fn init(allocator: std.mem.Allocator, initial_chunk: usize, max_chunk: usize) Arena {
+        return .{
+            .allocator = allocator,
+            .initial_chunk = initial_chunk,
+            .max_chunk = max_chunk,
+        };
+    }
+
+    fn deinit(self: *Arena) void {
+        for (self.chunks.items) |chunk| self.allocator.free(chunk.raw);
+        if (self.spare) |chunk| self.allocator.free(chunk.raw);
+        self.chunks.deinit(self.allocator);
+        self.* = undefined;
+    }
+
+    inline fn mark(self: *const Arena) Mark {
+        if (self.chunks.items.len == 0) return .{ .chunk = NO_CHUNK, .offset = 0 };
+        const i = self.chunks.items.len - 1;
+        return .{ .chunk = i, .offset = self.chunks.items[i].used };
+    }
+
+    /// Common case: the mark is in the newest chunk, so rewinding is a single
+    /// store. Anything else (released chunks, empty watermark) goes through
+    /// `releaseSlow`.
+    inline fn rewindFast(self: *Arena, m: Mark) bool {
+        if (m.chunk == NO_CHUNK) return false;
+        const keep = m.chunk + 1;
+        if (keep != self.chunks.items.len) return false;
+        self.chunks.items[keep - 1].used = m.offset;
+        return true;
+    }
+
+    /// Rewind to `m`, releasing every chunk above it. The chunk containing the
+    /// mark stays alive (an outer mark can never be above an inner one).
+    fn releaseSlow(self: *Arena, m: Mark) void {
+        if (m.chunk == NO_CHUNK) {
+            // Empty watermark (e.g. a loop that is the first allocator in its
+            // function). Keep one small base chunk zeroed for immediate reuse;
+            // freeing it here would turn every iteration into malloc/free.
+            // A one-off huge chunk is returned instead of retained.
+            while (self.chunks.items.len > 1) {
+                const chunk = self.chunks.pop().?;
+                self.allocator.free(chunk.raw);
+                self.committed_bytes -= chunk.raw.len;
+            }
+            if (self.chunks.items.len == 1) {
+                const base = &self.chunks.items[0];
+                if (self.max_chunk == 0 or base.raw.len <= self.max_chunk) {
+                    base.used = 0;
+                } else {
+                    self.allocator.free(base.raw);
+                    self.committed_bytes -= base.raw.len;
+                    self.chunks.items.len = 0;
+                }
+            }
+            return;
+        }
+
+        const keep: usize = m.chunk + 1;
+        if (keep > self.chunks.items.len) {
+            // Stale or foreign mark; fall back to a full reset rather than
+            // corrupting the arena.
+            self.releaseSlow(.{ .chunk = NO_CHUNK, .offset = 0 });
+            return;
+        }
+        if (keep == self.chunks.items.len) {
+            self.chunks.items[keep - 1].used = m.offset;
+            return;
+        }
+
+        while (self.chunks.items.len > keep) {
+            var chunk = self.chunks.pop().?;
+            chunk.used = 0;
+            // Keep at most one chunk for the next iteration; anything larger
+            // than the growth ceiling is not worth holding.
+            if (self.spare == null and (self.max_chunk == 0 or chunk.raw.len <= self.max_chunk)) {
+                self.spare = chunk;
+                continue;
+            }
+            self.allocator.free(chunk.raw);
+            self.committed_bytes -= chunk.raw.len;
+        }
+        self.chunks.items[keep - 1].used = m.offset;
+    }
+
+    /// Byte offset of the next `align`-aligned address at or after `used`.
+    /// Alignment is measured from the real address, not from `base`: chunk
+    /// bases have mixed alignment because each one was sized for the request
+    /// that created it.
+    fn alignedOffset(chunk: *const Chunk, alignment: usize) usize {
+        const base = @intFromPtr(chunk.base.ptr);
+        return std.mem.alignForward(usize, base + chunk.used, alignment) - base;
+    }
+
+    /// Inlineable common case: the request fits in the newest chunk.
+    inline fn allocFast(self: *Arena, len: usize, alignment: usize) ?[]u8 {
+        if (len == 0) return @constCast(&[_]u8{});
+        const a = if (alignment == 0) 1 else alignment;
+        if (self.chunks.items.len == 0) return null;
+        const chunk = &self.chunks.items[self.chunks.items.len - 1];
+        const start = alignedOffset(chunk, a);
+        if (start > chunk.base.len or len > chunk.base.len - start) return null;
+        chunk.used = start + len;
+        return chunk.base[start..][0..len];
+    }
+
+    fn allocSlow(self: *Arena, len: usize, alignment: usize) error{OutOfMemory}![]u8 {
+        const a = if (alignment == 0) 1 else alignment;
+        try self.grow(len, a);
+        const chunk = &self.chunks.items[self.chunks.items.len - 1];
+        const start = alignedOffset(chunk, a);
+        chunk.used = start + len;
+        return chunk.base[start..][0..len];
+    }
+
+    fn grow(self: *Arena, len: usize, alignment: usize) error{OutOfMemory}!void {
+        // Raw bytes needed so that an `alignment`-aligned base can still hold
+        // `len` bytes (worst-case leading padding is `alignment - 1`).
+        const need = std.math.add(usize, len, alignment - 1) catch return error.OutOfMemory;
+
+        // Grow geometrically from the previous chunk, but never below the
+        // initial chunk or the request, and never above the per-chunk ceiling.
+        const prev_cap = if (self.chunks.items.len > 0)
+            self.chunks.items[self.chunks.items.len - 1].base.len
+        else
+            0;
+        var target = @max(@max(self.initial_chunk, len), prev_cap *| 2);
+        if (self.max_chunk != 0 and target > self.max_chunk) {
+            target = @max(self.max_chunk, len);
+        }
+        var cap = std.math.ceilPowerOfTwo(usize, @max(target, 1)) catch target;
+        if (cap < target) cap = target;
+
+        // Reuse the cached chunk when its backing store can satisfy the
+        // request. Re-derive `base` because this request may need stronger
+        // alignment than the one that created the chunk.
+        if (self.spare) |spare| {
+            if (spare.raw.len >= need) {
+                self.spare = null;
+                var chunk = spare;
+                const off = std.mem.alignForward(usize, @intFromPtr(chunk.raw.ptr), alignment) - @intFromPtr(chunk.raw.ptr);
+                chunk.base = chunk.raw[off..];
+                chunk.used = 0;
+                self.chunks.append(self.allocator, chunk) catch {
+                    self.allocator.free(chunk.raw);
+                    self.committed_bytes -= chunk.raw.len;
+                    return error.OutOfMemory;
+                };
+                return;
+            }
+        }
+
+        const raw_len = std.math.add(usize, cap, alignment - 1) catch return error.OutOfMemory;
+        const raw = try self.allocator.alloc(u8, raw_len);
+        errdefer self.allocator.free(raw);
+
+        const off = std.mem.alignForward(usize, @intFromPtr(raw.ptr), alignment) - @intFromPtr(raw.ptr);
+        const base = raw[off..];
+        try self.chunks.append(self.allocator, .{ .raw = raw, .base = base });
+
+        self.committed_bytes += raw_len;
+        if (self.committed_bytes > self.peak_bytes) self.peak_bytes = self.committed_bytes;
+    }
+};
 
 pub const Context = struct {
     allocator: std.mem.Allocator,
-    frame: []u8 = &.{},
-    frame_len: usize = 0,
-    immortal: []u8 = &.{},
-    immortal_len: usize = 0,
+    frame: Arena,
+    immortal: Arena,
     /// LLTS call frames for trap stack traces.
     trace_stack: trace.ShadowStack = .{},
 
     pub const Options = struct {
         allocator: ?std.mem.Allocator = null,
+        /// Initial frame chunk size. This is not a cap; the arena grows.
         frame_capacity: usize = DEFAULT_FRAME_CAPACITY,
+        /// Initial immortal chunk size. This is not a cap; the arena grows.
         immortal_capacity: usize = DEFAULT_IMMORTAL_CAPACITY,
+        /// Per-chunk growth ceiling. 0 means "no ceiling".
+        max_chunk_capacity: usize = DEFAULT_MAX_CHUNK_CAPACITY,
     };
 
-    /// Watermark saved by `enterFrame`; only the frame buffer rewinds.
-    pub const FrameMark = struct { frame_len: usize };
+    /// Watermark saved by `enterFrame`; only the frame arena rewinds.
+    pub const FrameMark = Arena.Mark;
 
     pub const FunctionMark = FrameMark;
 
+    pub const MemoryStats = struct {
+        frame_committed: usize,
+        frame_peak: usize,
+        immortal_committed: usize,
+        immortal_peak: usize,
+    };
+
     pub fn init(opts: Options) error{OutOfMemory}!Context {
         const alloc = opts.allocator orelse std.heap.page_allocator;
-        const frame = try alloc.alloc(u8, opts.frame_capacity);
-        errdefer alloc.free(frame);
-        const immortal = try alloc.alloc(u8, opts.immortal_capacity);
         return .{
             .allocator = alloc,
-            .frame = frame,
-            .immortal = immortal,
+            .frame = Arena.init(alloc, opts.frame_capacity, opts.max_chunk_capacity),
+            .immortal = Arena.init(alloc, opts.immortal_capacity, opts.max_chunk_capacity),
         };
     }
 
     pub fn deinit(self: *Context) void {
         self.deactivate();
-        self.allocator.free(self.frame);
-        self.allocator.free(self.immortal);
+        self.frame.deinit();
+        self.immortal.deinit();
         self.* = undefined;
     }
 
@@ -78,6 +286,15 @@ pub const Context = struct {
         if (trace.active == &self.trace_stack) trace.active = null;
     }
 
+    pub fn stats(self: *const Context) MemoryStats {
+        return .{
+            .frame_committed = self.frame.committed_bytes,
+            .frame_peak = self.frame.peak_bytes,
+            .immortal_committed = self.immortal.committed_bytes,
+            .immortal_peak = self.immortal.peak_bytes,
+        };
+    }
+
     // --- Call frames --------------------------------------------------------
 
     pub fn setTraceSites(self: *Context, sites: []const trace.Site) void {
@@ -85,7 +302,7 @@ pub const Context = struct {
     }
 
     /// Prologue: watermark + compact shadow-stack site push. Traps when the
-    /// LLTS frame cap is hit (`TooManyFrames`, one clear message).
+    /// call-depth cap is hit (`TooManyFrames`, one clear message).
     pub inline fn enterFunction(self: *Context, entry_site: u32) error{RuntimeError}!FunctionMark {
         const frame = self.enterFrame();
         self.trace_stack.push(entry_site) catch {
@@ -111,29 +328,27 @@ pub const Context = struct {
 
     /// Save the current frame watermark before entering a new call frame.
     pub inline fn enterFrame(self: *Context) FrameMark {
-        return .{ .frame_len = self.frame_len };
+        return self.frame.mark();
     }
 
-    /// Rewind the frame bump pointer on function exit. The immortal buffer is
+    /// Rewind the frame arena on function exit. The immortal arena is
     /// append-only for the life of the program and is never touched here.
+    /// The common "mark is in the newest chunk" case is a single store.
     pub inline fn leaveFrame(self: *Context, mark: FrameMark) void {
-        self.frame_len = mark.frame_len;
+        if (self.frame.rewindFast(mark)) return;
+        self.frame.releaseSlow(mark);
     }
 
-    /// Bump-allocate `len` bytes with `alignment` in the frame buffer.
-    pub fn allocFrame(self: *Context, len: usize, alignment: usize) error{OutOfMemory}![]u8 {
-        const start = std.mem.alignForward(usize, self.frame_len, alignment);
-        if (start > self.frame.len or len > self.frame.len - start) return error.OutOfMemory;
-        self.frame_len = start + len;
-        return self.frame[start..][0..len];
+    /// Bump-allocate `len` bytes with `alignment` in the frame arena.
+    pub inline fn allocFrame(self: *Context, len: usize, alignment: usize) error{OutOfMemory}![]u8 {
+        if (self.frame.allocFast(len, alignment)) |slice| return slice;
+        return self.frame.allocSlow(len, alignment);
     }
 
-    /// Bump-allocate `len` bytes with `alignment` in the immortal buffer.
-    pub fn allocImmortal(self: *Context, len: usize, alignment: usize) error{OutOfMemory}![]u8 {
-        const start = std.mem.alignForward(usize, self.immortal_len, alignment);
-        if (start > self.immortal.len or len > self.immortal.len - start) return error.OutOfMemory;
-        self.immortal_len = start + len;
-        return self.immortal[start..][0..len];
+    /// Bump-allocate `len` bytes with `alignment` in the immortal arena.
+    pub inline fn allocImmortal(self: *Context, len: usize, alignment: usize) error{OutOfMemory}![]u8 {
+        if (self.immortal.allocFast(len, alignment)) |slice| return slice;
+        return self.immortal.allocSlow(len, alignment);
     }
 };
 

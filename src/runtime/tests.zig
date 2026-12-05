@@ -249,18 +249,17 @@ test "context: init / alloc / leaveFrame rewind" {
     const mark = ctx.enterFrame();
     const a = try ctx.allocFrame(16, 8);
     try testing.expectEqual(@as(usize, 16), a.len);
-    try testing.expectEqual(@as(usize, 16), ctx.frame_len);
+    const a_ptr = @intFromPtr(a.ptr);
 
     const b = try ctx.allocFrame(32, 8);
-    try testing.expect(ctx.frame_len >= 48);
-    _ = b;
+    try testing.expect(@intFromPtr(b.ptr) > a_ptr);
 
     ctx.leaveFrame(mark);
-    try testing.expectEqual(@as(usize, 0), ctx.frame_len);
 
-    // Rewound space is reusable.
+    // Rewound space is reusable at the same address.
     const c = try ctx.allocFrame(64, 8);
     try testing.expectEqual(@as(usize, 64), c.len);
+    try testing.expectEqual(a_ptr, @intFromPtr(c.ptr));
 }
 
 test "context: alignment" {
@@ -280,6 +279,101 @@ test "context: alignment" {
     try testing.expectEqual(@as(usize, 16), @intFromPtr(d.ptr) - @intFromPtr(c.ptr));
 }
 
+test "context: alignment is computed from the real chunk address" {
+    var ctx = try Context.init(.{
+        .allocator = testing.allocator,
+        .frame_capacity = 64,
+        .immortal_capacity = 64,
+        .max_chunk_capacity = 1024,
+    });
+    defer ctx.deinit();
+
+    // Create a chunk whose base alignment is only 1.
+    _ = try ctx.allocFrame(1, 1);
+    const aligned = try ctx.allocFrame(1, 64);
+    try testing.expectEqual(@as(usize, 0), @intFromPtr(aligned.ptr) % 64);
+
+    // A released chunk is re-aligned when it comes back for a stronger request.
+    const outer = ctx.enterFrame();
+    const inner = ctx.enterFrame();
+    _ = try ctx.allocFrame(512, 1);
+    ctx.leaveFrame(inner);
+    const reused = try ctx.allocFrame(512, 64);
+    try testing.expectEqual(@as(usize, 0), @intFromPtr(reused.ptr) % 64);
+    ctx.leaveFrame(outer);
+}
+
+test "context: rewinding a nested mark releases upper chunks and reuses a spare" {
+    var ctx = try Context.init(.{
+        .allocator = testing.allocator,
+        .frame_capacity = 64,
+        .immortal_capacity = 64,
+        .max_chunk_capacity = 1024,
+    });
+    defer ctx.deinit();
+
+    const outer = ctx.enterFrame();
+    _ = try ctx.allocFrame(32, 1);
+
+    const inner = ctx.enterFrame();
+    _ = try ctx.allocFrame(512, 1); // dedicated chunk above the inner mark
+    const big = try ctx.allocFrame(600, 1);
+    const big_ptr = @intFromPtr(big.ptr);
+
+    ctx.leaveFrame(inner);
+
+    // The released chunk is kept as a spare and reused at the same address.
+    const again = try ctx.allocFrame(600, 1);
+    try testing.expectEqual(big_ptr, @intFromPtr(again.ptr));
+
+    ctx.leaveFrame(outer);
+}
+
+test "context: an empty watermark keeps one chunk instead of thrashing" {
+    var ctx = try Context.init(.{
+        .allocator = testing.allocator,
+        .frame_capacity = 64,
+        .immortal_capacity = 64,
+        .max_chunk_capacity = 1024,
+    });
+    defer ctx.deinit();
+
+    var first_ptr: usize = 0;
+    var committed_after_first: usize = 0;
+    for (0..1000) |i| {
+        const mark = ctx.enterFrame();
+        const a = try ctx.allocFrame(16, 1);
+        if (i == 0) {
+            first_ptr = @intFromPtr(a.ptr);
+            committed_after_first = ctx.stats().frame_committed;
+        } else {
+            try testing.expectEqual(first_ptr, @intFromPtr(a.ptr));
+            try testing.expectEqual(committed_after_first, ctx.stats().frame_committed);
+        }
+        ctx.leaveFrame(mark);
+    }
+
+    // The base chunk is retained across empty-watermark rewinds; freeing it
+    // would show up as zero committed bytes here (and thrash malloc/free).
+    try testing.expect(ctx.stats().frame_committed > 0);
+}
+
+test "context: an empty watermark does not retain a huge transient chunk" {
+    var ctx = try Context.init(.{
+        .allocator = testing.allocator,
+        .frame_capacity = 64,
+        .immortal_capacity = 64,
+        .max_chunk_capacity = 128,
+    });
+    defer ctx.deinit();
+
+    const mark = ctx.enterFrame();
+    _ = try ctx.allocFrame(1024, 1);
+    try testing.expect(ctx.stats().frame_committed > 0);
+    ctx.leaveFrame(mark);
+    try testing.expectEqual(@as(usize, 0), ctx.stats().frame_committed);
+}
+
 test "context: immortal is never rewound" {
     var ctx = try Context.init(.{
         .allocator = testing.allocator,
@@ -297,11 +391,10 @@ test "context: immortal is never rewound" {
     ctx.leaveFrame(mark);
 
     // Immortal contents survive the frame exit.
-    try testing.expectEqualStrings("hello", ctx.immortal[0..5]);
-    try testing.expectEqual(@as(usize, 5), ctx.immortal_len);
+    try testing.expectEqualStrings("hello", lit);
 }
 
-test "context: exhaustion traps with OutOfMemory" {
+test "context: grows past the initial chunk instead of capping" {
     var ctx = try Context.init(.{
         .allocator = testing.allocator,
         .frame_capacity = 16,
@@ -310,14 +403,32 @@ test "context: exhaustion traps with OutOfMemory" {
     defer ctx.deinit();
 
     _ = try ctx.allocFrame(8, 1);
-    try testing.expectError(error.OutOfMemory, ctx.allocFrame(16, 1));
+    // Larger than the initial chunk: gets a dedicated chunk rather than OOM.
+    const big = try ctx.allocFrame(1024 * 1024, 8);
+    big[0] = 1;
+    big[big.len - 1] = 2;
+    try testing.expectEqual(@as(u8, 1), big[0]);
+    try testing.expectEqual(@as(u8, 2), big[big.len - 1]);
+
     _ = try ctx.allocImmortal(8, 1);
-    try testing.expectError(error.OutOfMemory, ctx.allocImmortal(1, 1));
+    _ = try ctx.allocImmortal(256, 1);
 }
 
-test "context: default capacities match the plan" {
-    try testing.expectEqual(@as(usize, 1024 * 1024 * 16), rt.context.DEFAULT_FRAME_CAPACITY);
-    try testing.expectEqual(@as(usize, 1024 * 1024 * 16), rt.context.DEFAULT_IMMORTAL_CAPACITY);
+test "context: allocator failure surfaces as OutOfMemory" {
+    var failing = std.testing.FailingAllocator.init(testing.allocator, .{ .fail_index = 0 });
+    var ctx = try Context.init(.{
+        .allocator = failing.allocator(),
+        .frame_capacity = 16,
+    });
+    defer ctx.deinit();
+
+    try testing.expectError(error.OutOfMemory, ctx.allocFrame(32, 1));
+}
+
+test "context: default chunk sizes stay tiny" {
+    try testing.expectEqual(@as(usize, 4 * 1024), rt.context.DEFAULT_FRAME_CAPACITY);
+    try testing.expectEqual(@as(usize, 4 * 1024), rt.context.DEFAULT_IMMORTAL_CAPACITY);
+    try testing.expect(rt.context.DEFAULT_MAX_CHUNK_CAPACITY >= rt.context.DEFAULT_FRAME_CAPACITY);
 }
 
 // --- mem --------------------------------------------------------------------
@@ -621,13 +732,15 @@ test "context: enterFunction carries the heap watermark" {
     defer ctx.deinit();
     ctx.setTraceSites(&test_trace_sites);
 
-    _ = try ctx.allocFrame(8, 1);
+    const first = try ctx.allocFrame(8, 1);
+    const first_ptr = @intFromPtr(first.ptr);
     const mark = try ctx.enterFunction(5);
-    _ = try ctx.allocFrame(16, 1);
-    try testing.expectEqual(@as(usize, 24), ctx.frame_len);
+    const mid = try ctx.allocFrame(16, 1);
+    try testing.expectEqual(first_ptr + 8, @intFromPtr(mid.ptr));
     ctx.leaveFunction(mark);
     // Frame exit rewinds to the watermark taken on entry.
-    try testing.expectEqual(@as(usize, 8), ctx.frame_len);
+    const again = try ctx.allocFrame(8, 1);
+    try testing.expectEqual(first_ptr + 8, @intFromPtr(again.ptr));
     try testing.expectEqual(@as(usize, 0), ctx.trace_stack.count);
 }
 
