@@ -1,0 +1,5 @@
+# expect: @fail expects a string literal
+pub @func main() {
+    $msg: string = "nope";
+    @fail(msg);
+}

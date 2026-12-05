@@ -1,0 +1,15 @@
+# Compile-time @fail — refuses to build with this message.
+# Works in ordinary code and inside type functions (live arms only).
+#
+#   zig-out/bin/llts run examples/fail.lls
+
+@func Guard(T: type): type {
+    @if (T == void) {
+        @fail("void is not allowed here");
+    }
+    return T;
+}
+
+pub @func main() {
+    print(@sizeOf(Guard(void)));
+}

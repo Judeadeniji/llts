@@ -87,6 +87,19 @@ pub fn failMsg(msg: []const u8) error{RuntimeError} {
     return error.RuntimeError;
 }
 
+/// Explicit `panic(msg)` builtin: same unwind as other traps, distinct prefix.
+pub fn panicMsg(msg: []const u8) error{RuntimeError} {
+    var buf: [512]u8 = undefined;
+    const line = std.fmt.bufPrint(&buf, "Panic: {s}\n", .{msg}) catch {
+        writeStderr("Panic: runtime diagnostic too long\n");
+        trace.printActive(&writeStderr);
+        return error.RuntimeError;
+    };
+    writeStderr(line);
+    trace.printActive(&writeStderr);
+    return error.RuntimeError;
+}
+
 /// Terminate the process with an exit code — for emitted `main` glue.
 pub fn exitProcess(code: i32) noreturn {
     exit(@intCast(code));

@@ -703,6 +703,9 @@ pub fn emitCall(self: *Emitter, node: *ast_mod.Node, c: *const ast_mod.Call) any
                 \\}}
             , .{ label, s_name, try emitExpr(self, c.args[0]), label, item_ptr, s_name, s_name, elem.zig });
         }
+        if (std.mem.eql(u8, intrinsic, "@fail")) {
+            return self.failAt(node, "@fail is compile-time only and should not reach emission", .{});
+        }
         if (std.mem.eql(u8, intrinsic, "@memcpy")) {
             if (c.args.len != 2) return self.failAt(node, "@memcpy expects 2 arguments", .{});
             const dst = try self.valueType(c.args[0]);
@@ -810,6 +813,22 @@ pub fn emitCall(self: *Emitter, node: *ast_mod.Node, c: *const ast_mod.Call) any
     // A `.call` callee is a devirtualized function call (`f()()`), recorded in
     // `state.call_targets`; it has no builtin name.
     const callee: []const u8 = if (c.callee.* == .primary) c.callee.primary.name else "";
+
+    if (std.mem.eql(u8, callee, "panic")) {
+        if (c.args.len != 1) return self.failAt(node, "panic expects 1 argument", .{});
+        const at = try self.valueType(c.args[0]);
+        if (at.may_error and at.kind != .error_value) {
+            return self.failAt(c.args[0], "panic does not accept an error union; unwrap with '?' or '@isError' first", .{});
+        }
+        const arg = try emitExpr(self, c.args[0]);
+        const msg = if (at.kind == .error_value)
+            try std.fmt.allocPrint(a, "({s}).message", .{arg})
+        else
+            arg;
+        // Statement form becomes `return rt.io.panicMsg(...);` via emitExprStatement /
+        // emitReturnValue for `: never`.
+        return std.fmt.allocPrint(a, "return rt.io.panicMsg({s})", .{msg});
+    }
 
     if (std.mem.eql(u8, callee, "print")) {
         var args_buf: std.ArrayList([]const u8) = .empty;

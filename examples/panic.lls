@@ -1,0 +1,12 @@
+# Runtime panic — aborts with a message and stack trace (exit non-zero).
+# Accepts a string or an error value (`error("…")` / `E.Variant`).
+#
+#   zig-out/bin/llts run examples/panic.lls
+
+@error Boom { Invariant }
+
+pub @func main() {
+    # panic("invariant broken");
+    # panic(error("invariant broken"));
+    panic(Boom.Invariant);
+}

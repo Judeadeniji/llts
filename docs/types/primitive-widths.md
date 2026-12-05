@@ -123,20 +123,22 @@ $as_int = @as(i64, 3.14);   # 3 (truncated float-to-int)
 `never` represents the bottom type — code that never returns or produces a value:
 
 ```lls
-@func fatal_error(msg: string): never {
-    print("FATAL:", msg);
-    # In native, invokes exit syscall or abort
-    @asm(```
-        movq $60, %%rax
-        movq $1, %%rdi
-        syscall
-    ```);
+@error Boom { Invariant }
+
+@func fatal(msg: string): never {
+    panic(msg);
+}
+
+@func abortErr(e: error): never {
+    panic(e); # uses e.message
 }
 ```
 
 - Functions returning `never` guarantee that execution will not resume past the call site.
+- The `panic(…): never` builtin aborts with a `Panic:` diagnostic and stack trace. The argument is a `string` or an error value (`error("…")`, a typed error-set member, or a bare `error`); error unions must be unwrapped first (`?` / `@isError`).
 - The compiler uses `never` to recognize unreachable code branches.
 - Like `void`, `never` cannot be used as an arm in union or optional types.
+- Compile-time failure is a separate intrinsic: `@fail("…")` (not `panic`).
 
 ### `null`
 `null` is both a literal and a singleton scalar type:

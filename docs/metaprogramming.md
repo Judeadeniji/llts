@@ -134,6 +134,16 @@ pub @func main() {
 - Type functions execute strictly at compile time.
 - Can be nested: `Opt(Opt(i64))`.
 - Can be bound to aliases: `@alias NullableInt = Opt(i64);`.
+- Bodies may only contain `return <type>`, `@if` on folded conditions, `@fail("…")`, and local `@alias`/`@type`. A `@fail` in a live arm aborts compilation with that message; dead arms are not evaluated.
+
+```lls
+@func Guard(T: type): type {
+    @if (T == void) {
+        @fail("void is not allowed here");
+    }
+    return T;
+}
+```
 
 ---
 

@@ -1,0 +1,4 @@
+# expect: not supported on this target
+pub @func main() {
+    @fail("not supported on this target");
+}

@@ -1222,6 +1222,75 @@ test "native execution: never-returning exit sets the process status" {
     try std.testing.expectEqualStrings("", res.stdout);
 }
 
+test "native execution: panic aborts with Panic prefix" {
+    const allocator = std.testing.allocator;
+    const res = try runNativeSource(allocator,
+        \\pub @func main() {
+        \\    panic("boom");
+        \\}
+    );
+    defer allocator.free(res.stdout);
+    defer allocator.free(res.stderr);
+    try std.testing.expect(res.code != 0);
+    if (std.mem.indexOf(u8, res.stderr, "Panic: boom") == null) {
+        std.debug.print("Expected stderr to contain 'Panic: boom', got:\n{s}\n", .{res.stderr});
+        return error.UnexpectedDiagnostic;
+    }
+}
+
+test "native execution: panic accepts error values" {
+    const allocator = std.testing.allocator;
+    const res = try runNativeSource(allocator,
+        \\@error Boom { Invariant }
+        \\pub @func main() {
+        \\    panic(Boom.Invariant);
+        \\}
+    );
+    defer allocator.free(res.stdout);
+    defer allocator.free(res.stderr);
+    try std.testing.expect(res.code != 0);
+    if (std.mem.indexOf(u8, res.stderr, "Panic: Invariant") == null) {
+        std.debug.print("Expected stderr to contain 'Panic: Invariant', got:\n{s}\n", .{res.stderr});
+        return error.UnexpectedDiagnostic;
+    }
+}
+
+test "compile_fails: panic rejects error unions" {
+    try expectCompileFail(std.testing.allocator,
+        \\@func f(): i64 | error { return error("x"); }
+        \\pub @func main() {
+        \\    panic(f());
+        \\}
+    , "panic does not accept an error union");
+}
+
+test "native execution: panic satisfies : never" {
+    const allocator = std.testing.allocator;
+    const res = try runNativeSource(allocator,
+        \\@func die(msg: string): never {
+        \\    panic(msg);
+        \\}
+        \\pub @func main() {
+        \\    die("done");
+        \\}
+    );
+    defer allocator.free(res.stdout);
+    defer allocator.free(res.stderr);
+    try std.testing.expect(res.code != 0);
+    if (std.mem.indexOf(u8, res.stderr, "Panic: done") == null) {
+        std.debug.print("Expected stderr to contain 'Panic: done', got:\n{s}\n", .{res.stderr});
+        return error.UnexpectedDiagnostic;
+    }
+}
+
+test "compile_fails: @fail rejects with the literal message" {
+    try expectCompileFail(std.testing.allocator,
+        \\pub @func main() {
+        \\    @fail("static invariant");
+        \\}
+    , "static invariant");
+}
+
 test "native execution: syscall out-parameters through &place (**T)" {
     try expectNativeFileStdout(std.testing.allocator, "tests/fixtures/syscall_out_params_main.lls", "1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n");
 }

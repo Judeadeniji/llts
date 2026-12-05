@@ -1,0 +1,10 @@
+# expect: void is not allowed here
+@func Guard(T: type): type {
+    @if (T == void) {
+        @fail("void is not allowed here");
+    }
+    return T;
+}
+pub @func main() {
+    print(@sizeOf(Guard(void)));
+}

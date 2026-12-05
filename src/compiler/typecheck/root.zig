@@ -4165,12 +4165,35 @@ fn inferCall(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAlloc, call_
         return try intrinsics.typecheckCast(state, env, ta, type_node, c.args[0]);
     }
 
-    // Native side-effect / noreturn builtins with fixed result types.
+    // Side-effect / noreturn builtins with fixed result types.
     if (c.callee.* == .primary and !state.functions.contains(c.callee.primary.name)) {
         const n = c.callee.primary.name;
         if (std.mem.eql(u8, n, "print") or std.mem.eql(u8, n, "__printLn")) {
             for (c.args) |a| _ = try inferExpr(state, env, ta, a);
             return ir.TVoid;
+        }
+        if (std.mem.eql(u8, n, "panic")) {
+            if (c.args.len != 1) {
+                return compiler_errors.compileFailFmt(state, "panic expects exactly 1 argument", .{});
+            }
+            const msg_t = try inferExpr(state, env, ta, c.args[0]);
+            const peeled = ir.peelDefined(msg_t);
+            const is_err = switch (peeled) {
+                .error_, .error_set, .error_lit => true,
+                else => false,
+            };
+            if (is_err) {
+                // Bare error value / set member — message comes from `.message`.
+            } else if (ir.isErrorUnion(msg_t)) {
+                return compiler_errors.compileFailFmt(
+                    state,
+                    "panic does not accept an error union; unwrap with '?' or '@isError' first",
+                    .{},
+                );
+            } else {
+                try requireAssign(state, msg_t, ir.TString, "panic message");
+            }
+            return ir.TNever;
         }
         if (std.mem.eql(u8, n, "__exit")) {
             for (c.args) |a| _ = try inferExpr(state, env, ta, a);
@@ -4730,7 +4753,7 @@ const TypeFnEval = struct {
     }
 
     /// First `return` reached in a type function body. Only `return <type>`,
-    /// `@if` on folded conditions, and local typedefs are allowed.
+    /// `@if` on folded conditions, `@fail`, and local typedefs are allowed.
     fn body(self: *TypeFnEval, node: *ast.Node) TypecheckError!?ir.Type {
         const state = self.state;
         const env = self.env;
@@ -4757,7 +4780,7 @@ const TypeFnEval = struct {
                 if (ir.involvesUnknown(t)) {
                     return compiler_errors.compileFailFmt(state, "Type function '{s}' returned a type that is not known here", .{name});
                 }
-    return t;
+                return t;
             },
             .if_expr => |i| {
                 const go = (try self.cond(i.condition)) orelse {
@@ -4768,9 +4791,27 @@ const TypeFnEval = struct {
                 if (i.else_body) |e| return try self.body(e);
                 return null;
             },
+            .call => |c| {
+                if (c.callee.* == .primary and std.mem.eql(u8, c.callee.primary.name, "@fail")) {
+                    if (c.args.len != 1) {
+                        return compiler_errors.compileFailFmt(state, "@fail expects exactly 1 argument", .{});
+                    }
+                    const arg = c.args[0];
+                    if (arg.* != .literal or arg.literal.literal_type != .string) {
+                        return compiler_errors.compileFailFmt(state, "@fail expects a string literal", .{});
+                    }
+                    noteDiag(state, arg);
+                    return compiler_errors.compileFailFmt(state, "{s}", .{arg.literal.value});
+                }
+                return compiler_errors.compileFailFmt(
+                    state,
+                    "Type function '{s}' may only contain 'return', '@if' on types, '@fail', and '@alias'/'@type'",
+                    .{name},
+                );
+            },
             else => return compiler_errors.compileFailFmt(
                 state,
-                "Type function '{s}' may only contain 'return', '@if' on types, and '@alias'/'@type'",
+                "Type function '{s}' may only contain 'return', '@if' on types, '@fail', and '@alias'/'@type'",
                 .{name},
             ),
         }
@@ -5959,6 +6000,7 @@ fn blockAlwaysReturns(state: *state_mod.CompilerState, block: ast.Block) bool {
 
 fn functionReturnsNever(state: *state_mod.CompilerState, func_name: []const u8) bool {
     if (std.mem.eql(u8, func_name, "__exit")) return true;
+    if (std.mem.eql(u8, func_name, "panic")) return true;
     const def = state.functions.get(func_name) orelse return false;
     if (def.return_ir) |t| return ir.isNever(t);
     if (def.node.* == .function_decl) {

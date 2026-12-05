@@ -37,6 +37,7 @@ pub const Intrinsic = enum {
     ptrFromInt,
     memcpy,
     memset,
+    fail,
 };
 
 const intrinsics = std.StaticStringMap(Intrinsic).initComptime(.{
@@ -64,6 +65,7 @@ const intrinsics = std.StaticStringMap(Intrinsic).initComptime(.{
     .{ "@ptrFromInt", .ptrFromInt },
     .{ "@memcpy", .memcpy },
     .{ "@memset", .memset },
+    .{ "@fail", .fail },
 });
 
 pub fn match(callee: []const u8) ?Intrinsic {
@@ -99,6 +101,7 @@ pub fn arity(intr: Intrinsic) Arity {
         .ptrFromInt => .{ .exact = 2 },
         .memcpy => .{ .exact = 2 },
         .memset => .{ .exact = 2 },
+        .fail => .{ .exact = 1 },
     };
 }
 
@@ -371,6 +374,13 @@ pub fn typecheck(state: *CompilerState, env: *typecheck_root.Env, ta: ir.TypeAll
                 "@new is removed; allocate with std/mem (`alloc.create(a, T)`, `alloc_slice`, `Buffer`)",
                 .{},
             );
+        },
+        .fail => {
+            const arg = c.args[0];
+            if (arg.* != .literal or arg.literal.literal_type != .string) {
+                return compile_errors.compileFailFmt(state, "@fail expects a string literal", .{});
+            }
+            return compile_errors.compileFailFmt(state, "{s}", .{arg.literal.value});
         },
         .addrOf => {
             const t = try typecheck_root.inferExpr(state, env, ta, c.args[0]);

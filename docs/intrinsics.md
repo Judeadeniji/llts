@@ -27,12 +27,34 @@ Compiler intrinsics are built-in hooks recognized directly by the LLTS compiler 
 | [`@memcpy`](#memcpy) | 2 | Native | Copy a buffer into another, wholesale |
 | [`@memset`](#memset) | 2 | Native | Fill a buffer with one element value |
 | [`@concat`](#concat) | 3 | Native | String and byte span concatenation |
+| [`@fail`](#fail) | 1 | Compile-time | Fail compilation with a message |
 | [`@extern`](#extern) | — | Native | External C symbol binding declaration |
 | [`@new`](#new) | — | Removed | Use `std/mem` (`alloc.create` / `alloc_slice`) |
 
 ---
 
 ## 1. Module & Systems Intrinsics
+
+### `@fail`
+Fails compilation with a fixed message. Compile-time only — there is no runtime lowering. For process abort at runtime, use the `panic` builtin.
+
+```lls
+@func Guard(T: type): type {
+    @if (T == void) {
+        @fail("void is not allowed here");
+    }
+    return T;
+}
+
+print(@sizeOf(Guard(void))); # compile error: void is not allowed here
+```
+
+- **Signature:** `@fail(message: string)`
+- **Constraint:** `message` must be a string literal.
+- **Return Type:** Does not return; fails compilation when typechecked.
+- **Type functions:** Allowed; only the live `@if` arm is evaluated, so a `@fail` in a dead arm is ignored.
+
+---
 
 ### `@import`
 Loads an LLTS source file as a module namespace. Paths may be relative (`./`, `../`), library (`std/...`), or bare package names (see [Modules](modules.md#packages)):

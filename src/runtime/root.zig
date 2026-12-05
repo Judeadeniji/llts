@@ -53,6 +53,7 @@ pub const Site = trace_mod.Site;
 // Trap reporting (message + shadow stack), shared by all runtime primitives.
 pub const fail = io_mod.fail;
 pub const failMsg = io_mod.failMsg;
+pub const panicMsg = io_mod.panicMsg;
 pub const exitProcess = io_mod.exitProcess;
 
 /// First-class function and dynamic closure representation (16-byte fat pointer).

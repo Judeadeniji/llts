@@ -587,6 +587,7 @@ pub fn create(allocator: std.mem.Allocator) !CompilerState {
         .import_from = std.StringHashMap(ImportFrame).init(allocator),
     };
     try state.native_globals.put("print", {});
+    try state.native_globals.put("panic", {});
     try state.native_globals.put("error", {});
     try state.native_globals.put("__printLn", {});
     try state.native_globals.put("__hostLog", {});

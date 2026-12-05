@@ -1,0 +1,7 @@
+# expect: panic does not accept an error union
+@func f(): i64 | error {
+    return error("x");
+}
+pub @func main() {
+    panic(f());
+}

@@ -89,6 +89,7 @@ Directives handled intrinsically by the compiler front end:
 | `@for` | Range, conditional, and collection loops |
 | `@comptime` | Explicit compile-time evaluation |
 | `@import` | Module import intrinsic |
+| `@fail` | Fail compilation with a string-literal message |
 | `@asm` | Inline target assembly intrinsic (native backend) |
 | `@as` | Explicit numeric / width conversion |
 | `@typeOf` | Compile-time type introspection |
