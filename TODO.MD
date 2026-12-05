@@ -46,8 +46,11 @@ Zig implementation. The TypeScript prototype/reference is [`llts-js`](../llts-js
 - [x] `std/list`: growable typed `List(T)` over any `Allocator`.
 - [x] `std/buffer`: thin `List(u8)` wrapper with string helpers.
 - [x] `std/map`: growable `Map(K, V)` over parallel `List`s; linear `==` lookup (hashed map later).
-- [x] `std/string`, `std/fmt`, `std/io`: rebuilt on syscall + alloc (io still missing thin helpers — see P2).
-- [ ] `std/math`, `std/log`, `std/slog`: still to rebuild on the syscall/base layer.
+- [x] `std/string`, `std/fmt`, `std/io`: rebuilt on syscall + alloc with short APIs.
+- [x] `std/io` stream shapes (`Reader`/`Writer`/`Flusher`/`Seeker`/`Closer`) + `IoError`; design note `docs/design/streams.md`.
+- [x] `std/io` path open/create, buffered Reader/Writer adapters, print helpers on `IoError`.
+- [x] `std/log`: leveled text logging onto a `Writer`.
+- [ ] `std/math`, `std/slog`: still to rebuild on the syscall/base layer.
 
 ### Tooling
 
@@ -178,11 +181,12 @@ Discrepancies where current documentation in `docs/` differs from compiler capab
 
 ### P2 — Standard Library
 
-- [x] **`std/string`, `std/fmt`, `std/io`** — rebuilt on syscall + alloc.
+- [x] **`std/string`, `std/fmt`, `std/io`** — rebuilt on syscall + alloc; stream shapes + path open + buffered adapters landed.
 - [ ] **`std/io` thin helpers** — `read_all` / `read_line`, fixed-buffer Writer, noop Flusher (facade layers already landed; see `docs/design/streams.md`).
 - [ ] **Hashed `std/map`** — upgrade from O(n) linear `==` scan to a typed open-addressing hash map on the allocator API.
 - [ ] **`std/math`** — `min`, `max`, `abs`, `floor`, `ceil`, etc. as library code.
-- [ ] **`std/log` / `std/slog`** — rebuild on Writer / stream interfaces after io helpers settle.
+- [x] **`std/log`** — leveled text logging onto a `Writer`.
+- [ ] **`std/slog`** — structured fields on the same `Writer` surface.
 - [ ] **Bare std imports + `std.lls` barrel** — drop the `std/` import prefix; resolve bare names to the library root after package/same-package miss; add `std.lls` that re-exports the public surface. Wide rename across std, tests, examples, docs.
 
 ### P2b — Packages
@@ -266,7 +270,7 @@ Forcing function: keep writing the self-hosted compiler. Whatever that parser ca
 - [x] **Function types** — e.g. `$f: @func(i64): i64`. First-class functions exist; their types do not. (Also listed under `@type` ship order.)
 - [x] **Nested / capturing functions** — done (`d3c2bf8`, `98f2629`): anonymous `@func(...)` closures capture enclosing bindings; mutated captures are promoted to shared cells; escaping closures get immortal environments while non-escaping ones use stack environments and devirtualized direct calls, including immediate invocation. Documented in `docs/functional-and-pipes.md` §1.6 and §7.1.
 - [x] **Allocator without generics** — the `std/mem` `Allocator` shape: opaque context pointer + three top-level function pointers, implemented by the page primitive, the arena, and the freelist heap (`docs/design/allocators.md`).
-- [ ] **Reader / Writer without generics** — either small interface shapes, or stay concrete.
+- [x] **Reader / Writer without generics** — `std/io/stream` shapes (`Reader`/`Writer`/`Flusher`/`Seeker`/`Closer`) with `IoError` through the vtable; see `docs/design/streams.md`.
 - [x] **`std/list`** — growable `List(T)` over the unified `Allocator` (`std/list.lls`).
 - [x] **`std/buffer`** — thin `List(u8)` wrapper (`std/buffer.lls`).
 - [x] **`std/map`** — growable `Map(K, V)` via parallel `List`s and `==` lookup (`std/map.lls`); hashed open addressing can follow once module function values are easier to pass.

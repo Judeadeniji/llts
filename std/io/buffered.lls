@@ -1,0 +1,138 @@
+# std/io/buffered — buffered Writer / Reader adapters over stream shapes.
+#
+# Caller owns the scratch slice; the adapter must outlive its Writer/Reader.
+# Named `buffered` (not `buf`) so it does not collide with local `$buf` values.
+#
+#   $scratch: [4096]u8 = @zeroed([4096]u8);
+#   $bw = io.buf_writer(inner, scratch[0..]);
+#   io.puts(bw.writer(), "hello")?;
+#   bw.flush()?;
+
+@const $stream = @import("std/io/stream");
+@const $std = @import("std/core");
+
+pub @const $DEFAULT_CAPACITY: usize = 4096;
+
+# Writer that batches into a scratch buffer, then drains to `inner` on flush
+# or when the scratch fills. `buf` must outlive this value.
+pub @struct BufWriter {
+    pub inner: stream.Writer;
+    pub buf: []u8;
+    pub pos: usize;
+
+    static @func init(inner: stream.Writer, buf: []u8): BufWriter {
+        return BufWriter{ inner: inner, buf: buf, pos: 0 };
+    }
+
+    # Drain every buffered byte into `inner`. No-op when empty.
+    pub @func flush(self: *BufWriter): void | stream.IoError {
+        return buf_writer_flush(self);
+    }
+
+    pub @func writer(self: *BufWriter): stream.Writer {
+        return stream.Writer{ ctx: @ptrFromInt(*u8, @addrOf(self)), write: buf_writer_write };
+    }
+
+    pub @func flusher(self: *BufWriter): stream.Flusher {
+        return stream.Flusher{ ctx: @ptrFromInt(*u8, @addrOf(self)), flush: buf_writer_flush_slot };
+    }
+}
+
+@func buf_writer_flush(bw: *BufWriter): void | stream.IoError {
+    @if (bw.pos == 0) {
+        return;
+    }
+    $chunk = @as(string, bw.buf[0..@as(i64, bw.pos)]);
+    stream.puts(bw.inner, chunk)?;
+    bw.pos = 0;
+}
+
+@func buf_writer_flush_slot(ctx: *u8): void | stream.IoError {
+    $bw = stream.ctx_ref(BufWriter, ctx);
+    return buf_writer_flush(bw);
+}
+
+@func buf_writer_write(ctx: *u8, data: string): usize | stream.IoError {
+    $bw = stream.ctx_ref(BufWriter, ctx);
+    $cap: usize = std.len(bw.buf);
+    @if (cap == 0) {
+        stream.puts(bw.inner, data)?;
+        return @as(usize, data.len);
+    }
+    $off: usize = 0;
+    $n: usize = @as(usize, data.len);
+    @for (off < n) {
+        @if (bw.pos >= cap) {
+            buf_writer_flush(bw)?;
+        }
+        $space: usize = cap - bw.pos;
+        $remain: usize = n - off;
+        $take = space;
+        @if (remain < space) {
+            take = remain;
+        }
+        $i: usize = 0;
+        @for (i < take) {
+            bw.buf[@as(i64, bw.pos + i)] = data[@as(i64, off + i)];
+            i = i + 1;
+        }
+        bw.pos = bw.pos + take;
+        off = off + take;
+    }
+    return n;
+}
+
+# Reader that refills a scratch buffer from `inner`. `buf` must outlive this.
+pub @struct BufReader {
+    pub inner: stream.Reader;
+    pub buf: []u8;
+    pub start: usize;
+    pub end: usize;
+
+    static @func init(inner: stream.Reader, buf: []u8): BufReader {
+        return BufReader{ inner: inner, buf: buf, start: 0, end: 0 };
+    }
+
+    pub @func reader(self: *BufReader): stream.Reader {
+        return stream.Reader{ ctx: @ptrFromInt(*u8, @addrOf(self)), read: buf_reader_read };
+    }
+}
+
+@func buf_reader_read(ctx: *u8, out: []u8): usize | stream.IoError {
+    $br = stream.ctx_ref(BufReader, ctx);
+    $want: usize = std.len(out);
+    @if (want == 0) {
+        return 0;
+    }
+    $copied: usize = 0;
+    @for (copied < want) {
+        @if (br.start >= br.end) {
+            $cap: usize = std.len(br.buf);
+            @if (cap == 0) {
+                $rest = out[@as(i64, copied)..];
+                $n = br.inner.read(br.inner.ctx, rest)?;
+                return copied + n;
+            }
+            $got = br.inner.read(br.inner.ctx, br.buf)?;
+            @if (got == 0) {
+                return copied;
+            }
+            br.start = 0;
+            br.end = got;
+        }
+        $avail: usize = br.end - br.start;
+        $remain: usize = want - copied;
+        $take = avail;
+        @if (remain < avail) {
+            take = remain;
+        }
+        $i: usize = 0;
+        @for (i < take) {
+            out[@as(i64, copied + i)] = br.buf[@as(i64, br.start + i)];
+            i = i + 1;
+        }
+        br.start = br.start + take;
+        copied = copied + take;
+    }
+    return copied;
+}

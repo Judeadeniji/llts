@@ -1,0 +1,46 @@
+# std/io/bytes — Reader over a borrowed string cursor.
+#
+#   $br = bytes.BytesReader.init("abc");
+#   $r = br.reader();
+#   $n = r.read(r.ctx, buf)?;
+
+@const $stream = @import("std/io/stream");
+@const $std = @import("std/core");
+
+# Cursor over a borrowed string. Caller owns the struct; it must outlive the
+# `Reader` from `reader()`.
+pub @struct BytesReader {
+    pub data: string;
+    pub pos: usize;
+
+    static @func init(data: string): BytesReader {
+        return BytesReader{ data: data, pos: 0 };
+    }
+
+    pub @func reader(self: *BytesReader): stream.Reader {
+        return stream.Reader{ ctx: @ptrFromInt(*u8, @addrOf(self)), read: bytes_read };
+    }
+}
+
+@func bytes_read(ctx: *u8, buf: []u8): usize | stream.IoError {
+    $br = stream.ctx_ref(BytesReader, ctx);
+    $avail: usize = @as(usize, br.data.len) - br.pos;
+    @if (avail == 0) {
+        return 0;
+    }
+    $want: usize = std.len(buf);
+    $n = avail;
+    @if (want < avail) {
+        n = want;
+    }
+    $i: usize = 0;
+    @for (true) {
+        @if (i >= n) {
+            break;
+        }
+        buf[@as(i64, i)] = br.data[@as(i64, br.pos + i)];
+        i = i + 1;
+    }
+    br.pos = br.pos + n;
+    return n;
+}

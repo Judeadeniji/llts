@@ -1,31 +1,31 @@
-# std/fmt — format values into a `Buffer`.
+# std/fmt — format values into a `Writer` (or a Buffer via `buf.writer()`).
 #
 # Full printf-style verbs are not here yet. Callers append pieces explicitly:
 #
-#   _ = fmt.str(&buf, "count=");
-#   _ = fmt.int(&buf, n);
+#   fmt.str(buf.writer(), "count=")?;
+#   fmt.int(buf.writer(), n)?;
 #   io.println(buf.str())?;
 
-@const $buffer = @import("std/buffer");
+@const $stream = @import("std/io/stream");
 
-pub @func str(buf: *buffer.Buffer, s: string): bool {
-    return buf.puts(s);
+pub @func str(w: stream.Writer, s: string): void | stream.IoError {
+    return stream.puts(w, s);
 }
 
-pub @func byte(buf: *buffer.Buffer, b: u8): bool {
-    return buf.append(b);
+pub @func byte(w: stream.Writer, b: u8): void | stream.IoError {
+    return stream.write_byte(w, b);
 }
 
-pub @func boolean(buf: *buffer.Buffer, v: bool): bool {
+pub @func boolean(w: stream.Writer, v: bool): void | stream.IoError {
     @if (v) {
-        return buf.puts("true");
+        return stream.puts(w, "true");
     }
-    return buf.puts("false");
+    return stream.puts(w, "false");
 }
 
 # Decimal digits of `n`, most significant first, with an optional leading '-'.
-# One `puts` so a failure leaves `buf` unchanged.
-@func write_uint(buf: *buffer.Buffer, n: u64, sign: bool): bool {
+# One `puts` so a failure leaves prior output unchanged for that call.
+@func write_uint(w: stream.Writer, n: u64, sign: bool): void | stream.IoError {
     $tmp: [21]u8 = @zeroed([21]u8);
     $start: usize = 0;
     @if (sign) {
@@ -35,7 +35,7 @@ pub @func boolean(buf: *buffer.Buffer, v: bool): bool {
     @if (n == 0) {
         tmp[@as(i64, start)] = 48;
         $end = start + 1;
-        return buf.puts(@as(string, tmp[0..@as(i64, end)]));
+        return stream.puts(w, @as(string, tmp[0..@as(i64, end)]));
     }
     $rev: [20]u8 = @zeroed([20]u8);
     $count: usize = 0;
@@ -57,22 +57,22 @@ pub @func boolean(buf: *buffer.Buffer, v: bool): bool {
         i = i + 1;
     }
     $end = start + count;
-    return buf.puts(@as(string, tmp[0..@as(i64, end)]));
+    return stream.puts(w, @as(string, tmp[0..@as(i64, end)]));
 }
 
-pub @func uint(buf: *buffer.Buffer, n: u64): bool {
-    return write_uint(buf, n, false);
+pub @func uint(w: stream.Writer, n: u64): void | stream.IoError {
+    return write_uint(w, n, false);
 }
 
-pub @func int(buf: *buffer.Buffer, n: i64): bool {
+pub @func int(w: stream.Writer, n: i64): void | stream.IoError {
     @if (n < 0) {
         # `-(n + 1) + 1` as u64 covers i64::MIN without overflow.
         $mag: u64 = @as(u64, -(n + 1)) + 1;
-        return write_uint(buf, mag, true);
+        return write_uint(w, mag, true);
     }
-    return write_uint(buf, @as(u64, n), false);
+    return write_uint(w, @as(u64, n), false);
 }
 
-pub @func size(buf: *buffer.Buffer, n: usize): bool {
-    return write_uint(buf, @as(u64, n), false);
+pub @func size(w: stream.Writer, n: usize): void | stream.IoError {
+    return write_uint(w, @as(u64, n), false);
 }

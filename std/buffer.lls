@@ -12,6 +12,7 @@
 
 @const $list = @import("std/list");
 @const $alloc = @import("std/mem/alloc");
+@const $stream = @import("std/io/stream");
 
 # Byte buffer. Prefer `Buffer.init(a)` / `buffer.from(a, s)` over building
 # `inner` by hand.
@@ -117,6 +118,19 @@ pub @struct Buffer {
         }
         return "";
     }
+
+    # Append-only Writer over this buffer. The buffer must outlive the Writer.
+    pub @func writer(self: *Buffer): stream.Writer {
+        return stream.Writer{ ctx: @ptrFromInt(*u8, @addrOf(self)), write: buffer_write };
+    }
+}
+
+@func buffer_write(ctx: *u8, data: string): usize | stream.IoError {
+    $buf = stream.ctx_ref(Buffer, ctx);
+    @if (!buf.puts(data)) {
+        return stream.IoError.OutOfMemory;
+    }
+    return @as(usize, data.len);
 }
 
 # Build a buffer that already holds `s`. On OOM the buffer is empty — check `len`.

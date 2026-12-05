@@ -2442,11 +2442,10 @@ pub fn inferExpr(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAlloc, n
         if (fr.stmtEnv(node)) |f| env.flow = f;
     }
     const result = try inferExprInner(state, env, ta, node);
-    // Inside a flow-narrowed region a binding's type is the narrowed one, but
-    // `recordExprType` is first-write-wins and the node may already carry the
-    // declared type from an earlier inference. Overwrite so codegen sees `*T`
-    // where the checker proved `*T` (and not the declared `?*T`).
-    if (env.flow != null and node.* == .primary) {
+    // Primaries can be refined by flow overlays or by `@isError`/`@else`
+    // scope narrowing after an earlier pass recorded the wide declared type.
+    // Always overwrite so codegen projects `.ok` / `.err` / optional payloads.
+    if (node.* == .primary) {
         try recordExprTypeForced(state, node, result);
     } else {
         try recordExprType(state, node, result);
@@ -3240,10 +3239,19 @@ fn inferIfExprType(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAlloc,
     defer {
         if (i.label != null) env.popLabel();
     }
-    // `@if (@isError(x))` — narrow `x` to `error` in the then-body so
-    // `return x` typechecks against any error-union return.
-    if (isErrorNarrowName(i.condition)) |ename| {
-        try env.define(ename, ir.TError);
+    // `@if (@isError(x))` — then-arm narrows `x` to `error`; else-arm to the
+    // success payload. Each arm gets its own scope so the error narrowing does
+    // not leak into `@else` (that made `return x` in the success arm type as
+    // bare `error`).
+    const err_narrow = isErrorNarrowName(i.condition);
+    var success_narrow: ?ir.Type = null;
+    if (err_narrow) |ename| {
+        if (env.lookup(ename)) |cur| {
+            const peeled_cur = ir.peelDefined(cur);
+            if (ir.isErrorUnion(peeled_cur)) {
+                success_narrow = try ir.unwrapError(ta, peeled_cur);
+            }
+        }
     }
     if (i.pipe_value) |pv| {
         if (pv.* != .primary) return compiler_errors.compileFailFmt(state, "@if capture must be an identifier", .{});
@@ -3273,13 +3281,31 @@ fn inferIfExprType(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAlloc,
     if (folded) |go| {
         try state.comptime_if_folds.put(node, go);
         if (go) {
+            try env.pushScope();
+            defer env.popScope();
+            if (err_narrow) |ename| try env.define(ename, ir.TError);
             _ = try inferExpr(state, env, ta, i.body);
         } else if (i.else_body) |e| {
+            try env.pushScope();
+            defer env.popScope();
+            if (err_narrow) |ename| {
+                if (success_narrow) |st| try env.define(ename, st);
+            }
             _ = try inferExpr(state, env, ta, e);
         }
     } else {
+        try env.pushScope();
+        if (err_narrow) |ename| try env.define(ename, ir.TError);
         _ = try inferExpr(state, env, ta, i.body);
-        if (i.else_body) |e| _ = try inferExpr(state, env, ta, e);
+        env.popScope();
+        if (i.else_body) |e| {
+            try env.pushScope();
+            if (err_narrow) |ename| {
+                if (success_narrow) |st| try env.define(ename, st);
+            }
+            _ = try inferExpr(state, env, ta, e);
+            env.popScope();
+        }
     }
     // Value-producing if (has else) joins break payloads.
     if (i.else_body != null) {

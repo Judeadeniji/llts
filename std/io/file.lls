@@ -1,0 +1,264 @@
+# std/io/file — `File` over `std/syscall`, dedicated stdio types, print helpers.
+#
+#   $f = file.open("/tmp/x")?;
+#   file.stdout.puts("hello\n")?;
+#   $w = file.stderr.writer();
+#   file.println("ok")?;
+
+@const $core = @import("std/syscall/core");
+@const $sio = @import("std/syscall/io");
+@const $stream = @import("std/io/stream");
+@const $discard = @import("std/io/discard");
+
+pub @alias Fd = core.Fd;
+pub @alias Access = sio.Access;
+pub @alias OpenFlag = sio.OpenFlag;
+pub @alias Permission = sio.Permission;
+
+# Map a valued syscall result. `@isError` narrows the else arm to the success type.
+@func sys_usize(n: usize | core.SyscallError): usize | stream.IoError {
+    @if (@isError(n)) {
+        return stream.from_sys(@as(core.SyscallError, n));
+    } @else {
+        return n;
+    }
+}
+
+@func sys_i64(n: i64 | core.SyscallError): i64 | stream.IoError {
+    @if (@isError(n)) {
+        return stream.from_sys(@as(core.SyscallError, n));
+    } @else {
+        return n;
+    }
+}
+
+@func sys_fd(n: core.Fd | core.SyscallError): core.Fd | stream.IoError {
+    @if (@isError(n)) {
+        return stream.from_sys(@as(core.SyscallError, n));
+    } @else {
+        return n;
+    }
+}
+
+# Map a void syscall result. Prefer the error value (covers non-errno returns).
+@func sys_void(r: void | core.SyscallError): void | stream.IoError {
+    @if (@isError(r)) {
+        return stream.from_sys(@as(core.SyscallError, r));
+    }
+    return;
+}
+
+pub @struct File {
+    pub fd: Fd;
+
+    # Value receiver: a File is just an fd; I/O does not mutate the handle.
+    pub @func puts(self: File, data: string): void | stream.IoError {
+        return sys_void(sio.write_all(self.fd, data));
+    }
+
+    pub @func write(self: File, data: string): usize | stream.IoError {
+        return sys_usize(sio.write(self.fd, data));
+    }
+
+    pub @func read(self: File, buf: []u8): usize | stream.IoError {
+        return sys_usize(sio.read(self.fd, buf));
+    }
+
+    pub @func flush(self: File): void | stream.IoError {
+        return sys_void(sio.fsync(self.fd));
+    }
+
+    pub @func seek(self: File, offset: i64, whence: stream.SeekWhence): i64 | stream.IoError {
+        return sys_i64(sio.seek(self.fd, offset, whence));
+    }
+
+    pub @func close(self: File): void | stream.IoError {
+        return sys_void(sio.close(self.fd));
+    }
+
+    # Stream interfaces. `self` must outlive the returned shape.
+    pub @func writer(self: *File): stream.Writer {
+        return stream.Writer{ ctx: @ptrFromInt(*u8, @addrOf(self)), write: file_write };
+    }
+
+    pub @func reader(self: *File): stream.Reader {
+        return stream.Reader{ ctx: @ptrFromInt(*u8, @addrOf(self)), read: file_read };
+    }
+
+    pub @func flusher(self: *File): stream.Flusher {
+        return stream.Flusher{ ctx: @ptrFromInt(*u8, @addrOf(self)), flush: file_flush };
+    }
+
+    pub @func seeker(self: *File): stream.Seeker {
+        return stream.Seeker{ ctx: @ptrFromInt(*u8, @addrOf(self)), seek: file_seek };
+    }
+
+    pub @func closer(self: *File): stream.Closer {
+        return stream.Closer{ ctx: @ptrFromInt(*u8, @addrOf(self)), close: file_close };
+    }
+}
+
+@func file_write(ctx: *u8, data: string): usize | stream.IoError {
+    $f = stream.ctx_ref(File, ctx);
+    return sys_usize(sio.write(f.fd, data));
+}
+
+@func file_read(ctx: *u8, buf: []u8): usize | stream.IoError {
+    $f = stream.ctx_ref(File, ctx);
+    return sys_usize(sio.read(f.fd, buf));
+}
+
+@func file_flush(ctx: *u8): void | stream.IoError {
+    $f = stream.ctx_ref(File, ctx);
+    return sys_void(sio.fsync(f.fd));
+}
+
+@func file_seek(ctx: *u8, offset: i64, whence: stream.SeekWhence): i64 | stream.IoError {
+    $f = stream.ctx_ref(File, ctx);
+    return sys_i64(sio.seek(f.fd, offset, whence));
+}
+
+@func file_close(ctx: *u8): void | stream.IoError {
+    $f = stream.ctx_ref(File, ctx);
+    return sys_void(sio.close(f.fd));
+}
+
+# Wrap an already-open descriptor.
+pub @func of(handle: Fd): File {
+    return File{ fd: handle };
+}
+
+# Open an existing path for reading.
+pub @func open(path: string): File | stream.IoError {
+    $fd = sys_fd(sio.open_read(path))?;
+    return File{ fd: fd };
+}
+
+# Create or truncate `path` for writing (mode 0o644).
+pub @func create(path: string): File | stream.IoError {
+    $fd = sys_fd(sio.open_write(path))?;
+    return File{ fd: fd };
+}
+
+# Open `path` for append, creating it if needed (mode 0o644).
+pub @func open_append(path: string): File | stream.IoError {
+    $fd = sys_fd(sio.open_append(path))?;
+    return File{ fd: fd };
+}
+
+# Open with raw POSIX `flags` and `mode` (see `Access` / `OpenFlag`).
+pub @func open_flags(path: string, flags: i32, mode: i32): File | stream.IoError {
+    $fd = sys_fd(sio.open(path, flags, mode))?;
+    return File{ fd: fd };
+}
+
+# Fixed-fd thunks ignore `ctx` so stdio methods work on const globals without
+# `@addrOf` of a mutable File.
+
+@func stdin_read(ctx: *u8, buf: []u8): usize | stream.IoError {
+    _ = ctx;
+    return sys_usize(sio.read(@as(core.Fd, 0), buf));
+}
+
+@func stdout_write(ctx: *u8, data: string): usize | stream.IoError {
+    _ = ctx;
+    return sys_usize(sio.write(@as(core.Fd, 1), data));
+}
+
+@func stderr_write(ctx: *u8, data: string): usize | stream.IoError {
+    _ = ctx;
+    return sys_usize(sio.write(@as(core.Fd, 2), data));
+}
+
+@func stdout_flush(ctx: *u8): void | stream.IoError {
+    _ = ctx;
+    return sys_void(sio.fsync(@as(core.Fd, 1)));
+}
+
+@func stderr_flush(ctx: *u8): void | stream.IoError {
+    _ = ctx;
+    return sys_void(sio.fsync(@as(core.Fd, 2)));
+}
+
+# Process stdin (fd 0). Read-side only — no writer/closer.
+pub @struct Stdin {
+    # Read up to `buf.len` bytes from stdin. `0` is EOF.
+    pub @func read(buf: []u8): usize | stream.IoError {
+        return stdin_read(discard.ctx(), buf);
+    }
+
+    # Stream Reader over stdin. Uses a shared dummy `ctx`.
+    pub @func reader(): stream.Reader {
+        return stream.Reader{ ctx: discard.ctx(), read: stdin_read };
+    }
+}
+
+# Process stdout (fd 1). Write-side only — no reader/closer.
+pub @struct Stdout {
+    pub @func puts(data: string): void | stream.IoError {
+        return sys_void(sio.write_all(@as(core.Fd, 1), data));
+    }
+
+    pub @func write(data: string): usize | stream.IoError {
+        return stdout_write(discard.ctx(), data);
+    }
+
+    pub @func flush(): void | stream.IoError {
+        return stdout_flush(discard.ctx());
+    }
+
+    # Stream Writer over stdout. Uses a shared dummy `ctx`.
+    pub @func writer(): stream.Writer {
+        return stream.Writer{ ctx: discard.ctx(), write: stdout_write };
+    }
+
+    pub @func flusher(): stream.Flusher {
+        return stream.Flusher{ ctx: discard.ctx(), flush: stdout_flush };
+    }
+}
+
+# Process stderr (fd 2). Write-side only — no reader/closer.
+pub @struct Stderr {
+    pub @func puts(data: string): void | stream.IoError {
+        return sys_void(sio.write_all(@as(core.Fd, 2), data));
+    }
+
+    pub @func write(data: string): usize | stream.IoError {
+        return stderr_write(discard.ctx(), data);
+    }
+
+    pub @func flush(): void | stream.IoError {
+        return stderr_flush(discard.ctx());
+    }
+
+    # Stream Writer over stderr. Uses a shared dummy `ctx`.
+    pub @func writer(): stream.Writer {
+        return stream.Writer{ ctx: discard.ctx(), write: stderr_write };
+    }
+
+    pub @func flusher(): stream.Flusher {
+        return stream.Flusher{ ctx: discard.ctx(), flush: stderr_flush };
+    }
+}
+
+pub @const $stdin = Stdin{};
+pub @const $stdout = Stdout{};
+pub @const $stderr = Stderr{};
+
+pub @func print(data: string): void | stream.IoError {
+    return stdout.puts(data);
+}
+
+pub @func println(data: string): void | stream.IoError {
+    stdout.puts(data)?;
+    return stdout.puts("\n");
+}
+
+pub @func eprint(data: string): void | stream.IoError {
+    return stderr.puts(data);
+}
+
+pub @func eprintln(data: string): void | stream.IoError {
+    stderr.puts(data)?;
+    return stderr.puts("\n");
+}

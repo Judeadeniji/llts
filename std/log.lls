@@ -1,0 +1,292 @@
+# std/log — leveled text logging onto a stream `Writer`.
+#
+#   @const $log = @import("std/log");
+#   log.set_min(log.Level.Debug);
+#   log.info("boot");
+#   $net = log.scoped("net");
+#   net.warn("retry");
+#
+#   $buf = buffer.Buffer.init(a);
+#   $file_log = log.Logger.init(buf.writer(), log.Level.Info, "disk");
+#   file_log.err("write failed");
+#
+# Line shape matches the compiler logger: `LEVEL: msg\n`, or
+# `LEVEL [scope]: msg\n` when the scope is non-empty. Write (and optional flush)
+# failures are swallowed at the log API edge so call sites stay
+# `log.info("hi")` without `?`. Structured key/value logging is `std/slog`
+# (later), not this module.
+
+@const $io = @import("std/io");
+@const $stream = @import("std/io/stream");
+
+# Severity for a log record. Higher rank is more severe.
+pub @enum Level {
+    Trace = 0,
+    Debug = 1,
+    Info = 2,
+    Warn = 3,
+    Err = 4,
+}
+
+# ASCII lower-case for a single byte; non-letters unchanged.
+@func lower_byte(b: u8): u8 {
+    @if (b >= 65 && b <= 90) {
+        return b + 32;
+    }
+    return b;
+}
+
+# ASCII case-insensitive equality for level name parsing.
+@func eql_ignore(a: string, b: string): bool {
+    @if (a.len != b.len) {
+        return false;
+    }
+    $i: i64 = 0;
+    @for (true) {
+        @if (i >= a.len) {
+            break;
+        }
+        @if (lower_byte(a[i]) != lower_byte(b[i])) {
+            return false;
+        }
+        i = i + 1;
+    }
+    return true;
+}
+
+# Uppercase name for the line prefix (`TRACE` … `ERROR`).
+pub @func name(level: Level): string {
+    return @switch (level) {
+        Level.Trace => { break "TRACE"; },
+        Level.Debug => { break "DEBUG"; },
+        Level.Info => { break "INFO"; },
+        Level.Warn => { break "WARN"; },
+        Level.Err => { break "ERROR"; },
+    };
+}
+
+# Numeric rank for comparisons (Trace < … < Err).
+pub @func rank(level: Level): i64 {
+    return @as(i64, level);
+}
+
+# Parse a level name (case-insensitive). Accepts `warning`/`error` as aliases
+# of Warn/Err. Returns null when the spelling is unknown.
+pub @func parse(s: string): ?Level {
+    @if (eql_ignore(s, "trace")) {
+        return Level.Trace;
+    }
+    @if (eql_ignore(s, "debug")) {
+        return Level.Debug;
+    }
+    @if (eql_ignore(s, "info")) {
+        return Level.Info;
+    }
+    @if (eql_ignore(s, "warn") || eql_ignore(s, "warning")) {
+        return Level.Warn;
+    }
+    @if (eql_ignore(s, "err") || eql_ignore(s, "error")) {
+        return Level.Err;
+    }
+    return null;
+}
+
+# A configured sink: minimum level, Writer, optional Flusher, and scope label.
+# `scope` is borrowed and must outlive uses of this logger. `flush` when set is
+# invoked after every emitted line (errors swallowed).
+pub @struct Logger {
+    pub min: Level;
+    pub out: stream.Writer;
+    pub flush: ?stream.Flusher = null;
+    pub scope: string;
+
+    # Build a logger. Omitted `out` → stderr writer; omitted `min` → Info;
+    # omitted `scope` → `""`. Pass a Flusher later with `with_flush` or by
+    # assigning `flush`.
+    static @func init(out?: stream.Writer, min?: Level, scope?: string): Logger {
+        $w: stream.Writer = io.stderr.writer();
+        @if (out) |o| {
+            w = o;
+        }
+        $m: Level = Level.Info;
+        @if (min) |lv| {
+            m = lv;
+        }
+        $sc: string = "";
+        @if (scope) |s| {
+            sc = s;
+        }
+        return Logger{ min: m, out: w, flush: null, scope: sc };
+    }
+
+    # Whether `level` would be written given `min`.
+    pub @func enabled(self: Logger, level: Level): bool {
+        return rank(level) >= rank(self.min);
+    }
+
+    # Same sink and min, new scope label.
+    pub @func scoped(self: Logger, label: string): Logger {
+        return Logger{ min: self.min, out: self.out, flush: self.flush, scope: label };
+    }
+
+    # Same logger with an explicit Flusher (or clear with null).
+    pub @func with_flush(self: Logger, fl: ?stream.Flusher): Logger {
+        return Logger{ min: self.min, out: self.out, flush: fl, scope: self.scope };
+    }
+
+    # Emit one line at `level` when enabled. Swallows I/O errors.
+    pub @func log(self: Logger, level: Level, msg: string) {
+        @if (!self.enabled(level)) {
+            return;
+        }
+        _ = write_line(self.out, self.flush, level, self.scope, msg);
+    }
+
+    # Log at Trace.
+    pub @func trace(self: Logger, msg: string) {
+        self.log(Level.Trace, msg);
+    }
+
+    # Log at Debug.
+    pub @func debug(self: Logger, msg: string) {
+        self.log(Level.Debug, msg);
+    }
+
+    # Log at Info.
+    pub @func info(self: Logger, msg: string) {
+        self.log(Level.Info, msg);
+    }
+
+    # Log at Warn.
+    pub @func warn(self: Logger, msg: string) {
+        self.log(Level.Warn, msg);
+    }
+
+    # Log at Err.
+    pub @func err(self: Logger, msg: string) {
+        self.log(Level.Err, msg);
+    }
+
+    # Flush the sink when a Flusher is configured. No-op / swallow on error
+    # when absent or when flush fails.
+    pub @func sync(self: Logger) {
+        @if (self.flush) |fl| {
+            _ = fl.flush(fl.ctx);
+        }
+    }
+}
+
+# Render `LEVEL: msg\n` or `LEVEL [scope]: msg\n`, then optional flush.
+@func write_line(w: stream.Writer, fl: ?stream.Flusher, level: Level, scope: string, msg: string): void | stream.IoError {
+    stream.puts(w, name(level))?;
+    @if (@as(usize, scope.len) > 0) {
+        stream.puts(w, " [")?;
+        stream.puts(w, scope)?;
+        stream.puts(w, "]")?;
+    }
+    stream.puts(w, ": ")?;
+    stream.puts(w, msg)?;
+    stream.puts(w, "\n")?;
+    @if (fl) |f| {
+        f.flush(f.ctx)?;
+    }
+    return;
+}
+
+# Module-private default logger state. `out` is used only after `set_out`;
+# otherwise globals write through `stderr.writer()` so module load stays free
+# of a module-level stdio Writer.
+$default_min: Level = Level.Info;
+$default_scope: string = "";
+$default_out: stream.Writer = io.discard_writer();
+$default_flush: ?stream.Flusher = null;
+$custom_out: bool = false;
+
+# Snapshot of the process-wide default logger.
+@func global_logger(): Logger {
+    @if (custom_out) {
+        return Logger{
+            min: default_min,
+            out: default_out,
+            flush: default_flush,
+            scope: default_scope,
+        };
+    }
+    return Logger{
+        min: default_min,
+        out: io.stderr.writer(),
+        flush: default_flush,
+        scope: default_scope,
+    };
+}
+
+# Current default minimum level.
+pub @func min(): Level {
+    return default_min;
+}
+
+# Set the default minimum level.
+pub @func set_min(level: Level) {
+    default_min = level;
+}
+
+# Replace the default Writer. After this, globals no longer use stderr.
+pub @func set_out(out: stream.Writer) {
+    default_out = out;
+    custom_out = true;
+}
+
+# Attach or clear a Flusher on the default logger.
+pub @func set_flush(fl: ?stream.Flusher) {
+    default_flush = fl;
+}
+
+# Replace the default scope label (`""` to clear).
+pub @func set_scope(label: string) {
+    default_scope = label;
+}
+
+# Whether the default logger would emit `level`.
+pub @func enabled(level: Level): bool {
+    return global_logger().enabled(level);
+}
+
+# Child of the default logger with a new scope.
+pub @func scoped(label: string): Logger {
+    return global_logger().scoped(label);
+}
+
+# Emit on the default logger.
+pub @func log(level: Level, msg: string) {
+    global_logger().log(level, msg);
+}
+
+# Default-logger Trace.
+pub @func trace(msg: string) {
+    global_logger().trace(msg);
+}
+
+# Default-logger Debug.
+pub @func debug(msg: string) {
+    global_logger().debug(msg);
+}
+
+# Default-logger Info.
+pub @func info(msg: string) {
+    global_logger().info(msg);
+}
+
+# Default-logger Warn.
+pub @func warn(msg: string) {
+    global_logger().warn(msg);
+}
+
+# Default-logger Err.
+pub @func err(msg: string) {
+    global_logger().err(msg);
+}
+
+# Flush the default logger's Flusher when configured.
+pub @func sync() {
+    global_logger().sync();
+}

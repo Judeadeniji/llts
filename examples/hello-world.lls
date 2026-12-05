@@ -27,8 +27,9 @@ pub @func main() {
 
         $buf = buffer.Buffer.init(a);
         defer buf.deinit();
-        _ = fmt.str(&buf, "hello, builder=");
-        _ = fmt.int(&buf, b.value);
+        $w = buf.writer();
+        _ = fmt.str(w, "hello, builder=");
+        _ = fmt.int(w, b.value);
         io.println(buf.str())?;
     }
 }

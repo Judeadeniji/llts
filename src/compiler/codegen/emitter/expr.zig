@@ -1286,6 +1286,16 @@ pub fn emitExpr(self: *Emitter, node: *ast_mod.Node) anyerror![]const u8 {
                     if (self.recordedType(node)) |rec_t| {
                         const rec_peeled = ir.peelDefined(rec_t);
                         if (rec_peeled != .union_) {
+                            // Error unions lower to `rt.err.Result(T)` (`.ok` /
+                            // `.err`), not a user tagged union. Narrowed uses
+                            // from `@isError(x)` / `@else` must project those
+                            // fields — never `ensureUnionType` arm names.
+                            if (ir.isErrorUnion(bind_peeled)) {
+                                if (ir.isErrorArm(rec_peeled) or rec_peeled == .error_) {
+                                    return std.fmt.allocPrint(self.arena.allocator(), "({s}.err)", .{resolved.zig_name});
+                                }
+                                return std.fmt.allocPrint(self.arena.allocator(), "({s}.ok)", .{resolved.zig_name});
+                            }
                             // A flow-narrowed optional (`x != null` guards this
                             // use) is not a user union: the variable still holds
                             // a Zig optional, so unwrap the payload. Flow

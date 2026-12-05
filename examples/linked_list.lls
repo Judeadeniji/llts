@@ -92,8 +92,9 @@
         defer buf.deinit();
         @for (curr != null) {
             buf.clear();
-            _ = fmt.str(&buf, "  ");
-            _ = fmt.int(&buf, curr.value);
+            $w = buf.writer();
+            _ = fmt.str(w, "  ");
+            _ = fmt.int(w, curr.value);
             io.println(buf.str())?;
             curr = curr.next;
         }
@@ -116,18 +117,19 @@ pub @func main() {
 
     $buf = buffer.Buffer.init(a);
     defer buf.deinit();
-    _ = fmt.str(&buf, "len = ");
-    _ = fmt.int(&buf, list.len());
+    $w = buf.writer();
+    _ = fmt.str(w, "len = ");
+    _ = fmt.int(w, list.len());
     io.println(buf.str())?;
 
     buf.clear();
-    _ = fmt.str(&buf, "sum = ");
-    _ = fmt.int(&buf, list.sum());
+    _ = fmt.str(w, "sum = ");
+    _ = fmt.int(w, list.sum());
     io.println(buf.str())?;
 
     buf.clear();
-    _ = fmt.str(&buf, "has 3 = ");
-    _ = fmt.boolean(&buf, list.has(3));
+    _ = fmt.str(w, "has 3 = ");
+    _ = fmt.boolean(w, list.has(3));
     io.println(buf.str())?;
 
     list.reverse();

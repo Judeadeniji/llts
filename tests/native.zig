@@ -2521,10 +2521,11 @@ test "native execution: std/string fmt io" {
         \\    $page_alloc = mem.pages.init();
         \\    $arn = mem.arena.init_pages(&page_alloc, 0);
         \\    $buf = buffer.Buffer.init(arn.allocator());
-        \\    print(fmt.str(&buf, "n="));
-        \\    print(fmt.int(&buf, -42));
-        \\    print(fmt.str(&buf, ","));
-        \\    print(fmt.boolean(&buf, true));
+        \\    $w = buf.writer();
+        \\    fmt.str(w, "n=")?;
+        \\    fmt.int(w, -42)?;
+        \\    fmt.str(w, ",")?;
+        \\    fmt.boolean(w, true)?;
         \\    print(buf.str());
         \\
         \\    io.print("out:")?;
@@ -2538,7 +2539,7 @@ test "native execution: std/string fmt io" {
     try expectNativeStdout(
         allocator,
         src,
-        "2 1 1\n1 1\n1 -1 1\nidx 1\nlast 2\nx cde\n1\n1\n1\n1\nn=-42,true\nout:ok\n",
+        "2 1 1\n1 1\n1 -1 1\nidx 1\nlast 2\nx cde\nn=-42,true\nout:ok\n",
     );
 }
 
@@ -2737,14 +2738,17 @@ test "native execution: std size arithmetic fails closed" {
         \\    $arn = mem.arena.init();
         \\    defer arn.deinit();
         \\    $buf = buffer.Buffer.init(arn.allocator());
-        \\    print(fmt.int(&buf, -42), buf.str());
-        \\    print(fmt.uint(&buf, 0), buf.str());
+        \\    $w = buf.writer();
+        \\    fmt.int(w, -42)?;
+        \\    print(buf.str());
+        \\    fmt.uint(w, 0)?;
+        \\    print(buf.str());
         \\}
     ;
     try expectNativeStdout(
         allocator,
         src,
-        "0 16 24 0\n1 1 7\n1 1\n1 -42\n1 -420\n",
+        "0 16 24 0\n1 1 7\n1 1\n-42\n-420\n",
     );
 }
 
@@ -2997,5 +3001,195 @@ test "native execution: std/mem bump allocator and arena checkpoints" {
         \\chunk 1 7 8
         \\regrow 6 7
         \\
+    );
+}
+
+test "native execution: Writer vtable error unions and puts" {
+    const allocator = std.testing.allocator;
+    const src =
+        \\@const $mem = @import("std/mem");
+        \\@const $buffer = @import("std/buffer");
+        \\@const $io = @import("std/io");
+        \\@const $fmt = @import("std/fmt");
+        \\
+        \\pub @func main() {
+        \\    $arn = mem.arena.init();
+        \\    defer arn.deinit();
+        \\    $buf = buffer.Buffer.init(arn.allocator());
+        \\    $w = buf.writer();
+        \\    io.puts(w, "hi")?;
+        \\    fmt.str(w, "!")?;
+        \\    print(buf.str());
+        \\
+        \\    $br = io.bytes_reader("abc");
+        \\    $r = br.reader();
+        \\    $tmp: [2]u8 = @zeroed([2]u8);
+        \\    $n = r.read(r.ctx, tmp[0..])?;
+        \\    print(n, tmp[0], tmp[1]);
+        \\    io.read_exact(r, tmp[0..1])?;
+        \\    print(tmp[0]);
+        \\
+        \\    $d = io.discard_writer();
+        \\    io.puts(d, "ignored")?;
+        \\    print("ok");
+        \\}
+    ;
+    try expectNativeStdout(allocator, src, "hi!\n2 97 98\n99\nok\n");
+}
+
+test "native execution: @isError else-arm success narrowing" {
+    const allocator = std.testing.allocator;
+    const src =
+        \\@error E { Boom }
+        \\
+        \\@func maybe(fail: bool): i64 | E {
+        \\    @if (fail) {
+        \\        return E.Boom;
+        \\    }
+        \\    return 7;
+        \\}
+        \\
+        \\@func map(n: i64 | E): i64 | E {
+        \\    @if (@isError(n)) {
+        \\        return @as(E, n);
+        \\    } @else {
+        \\        return n + 1;
+        \\    }
+        \\}
+        \\
+        \\pub @func main() {
+        \\    $a = maybe(false);
+        \\    @if (@isError(a)) {
+        \\        print("bad");
+        \\    } @else {
+        \\        print(a);
+        \\    }
+        \\    $b = map(maybe(false))?;
+        \\    print(b);
+        \\    $c = maybe(true);
+        \\    @if (@isError(c)) {
+        \\        print("err");
+        \\    } @else {
+        \\        print(c);
+        \\    }
+        \\}
+    ;
+    try expectNativeStdout(allocator, src, "7\n8\nerr\n");
+}
+
+test "native execution: stdio Stderr.writer and Stdout.puts" {
+    const allocator = std.testing.allocator;
+    const src =
+        \\@const $io = @import("std/io");
+        \\@const $buffer = @import("std/buffer");
+        \\@const $mem = @import("std/mem");
+        \\
+        \\pub @func main() {
+        \\    $arn = mem.arena.init();
+        \\    defer arn.deinit();
+        \\    $buf = buffer.Buffer.init(arn.allocator());
+        \\    $w = io.stderr.writer();
+        \\    _ = w;
+        \\    io.puts(buf.writer(), "via-buf")?;
+        \\    io.stdout.puts("out:")?;
+        \\    print(buf.str());
+        \\    $r = io.stdin.reader();
+        \\    _ = r;
+        \\    print("ok");
+        \\}
+    ;
+    try expectNativeStdout(allocator, src, "out:via-buf\nok\n");
+}
+
+test "native execution: File open/create and buffered adapters" {
+    const allocator = std.testing.allocator;
+    const src =
+        \\@const $mem = @import("std/mem");
+        \\@const $buffer = @import("std/buffer");
+        \\@const $io = @import("std/io");
+        \\@const $sys = @import("std/syscall");
+        \\
+        \\pub @func main() {
+        \\    $path = ".tmpdir/native_test_io_file_buf.txt";
+        \\    $out = io.create(path)?;
+        \\    $scratch: [4]u8 = @zeroed([4]u8);
+        \\    $bw = io.buf_writer(out.writer(), scratch[0..]);
+        \\    io.puts(bw.writer(), "abcdefgh")?;
+        \\    bw.flush()?;
+        \\    out.close()?;
+        \\
+        \\    $inn = io.open(path)?;
+        \\    $rb: [3]u8 = @zeroed([3]u8);
+        \\    $br = io.buf_reader(inn.reader(), rb[0..]);
+        \\    $got: [8]u8 = @zeroed([8]u8);
+        \\    io.read_exact(br.reader(), got[0..])?;
+        \\    inn.close()?;
+        \\    print(@as(string, got[0..]));
+        \\
+        \\    $arn = mem.arena.init();
+        \\    defer arn.deinit();
+        \\    $cap = buffer.Buffer.init(arn.allocator());
+        \\    $sw = io.buf_writer(cap.writer(), scratch[0..]);
+        \\    io.puts(sw.writer(), "xy")?;
+        \\    print(cap.len() == 0);
+        \\    sw.flush()?;
+        \\    print(cap.str());
+        \\
+        \\    sys.io.unlink(path)?;
+        \\    print("ok");
+        \\}
+    ;
+    try expectNativeStdout(allocator, src, "abcdefgh\n1\nxy\nok\n");
+}
+
+test "native execution: std/log levels and scope" {
+    const allocator = std.testing.allocator;
+    const src =
+        \\@const $mem = @import("std/mem");
+        \\@const $buffer = @import("std/buffer");
+        \\@const $log = @import("std/log");
+        \\@const $io = @import("std/io");
+        \\
+        \\pub @func main() {
+        \\    $arn = mem.arena.init();
+        \\    defer arn.deinit();
+        \\    $buf = buffer.Buffer.init(arn.allocator());
+        \\    log.set_out(buf.writer());
+        \\    log.set_min(log.Level.Info);
+        \\    log.set_scope("");
+        \\    print(log.enabled(log.Level.Debug), log.enabled(log.Level.Warn));
+        \\    log.debug("hidden");
+        \\    log.info("boot");
+        \\    $net = log.scoped("net");
+        \\    net.warn("retry");
+        \\    io.print(buf.str())?;
+        \\
+        \\    @if (log.parse("WaRnInG")) |lv| {
+        \\        print(log.name(lv), log.rank(lv));
+        \\    } @else {
+        \\        print("parse-fail");
+        \\    }
+        \\    @if (log.parse("nope")) |_| {
+        \\        print("bad");
+        \\    } @else {
+        \\        print("null");
+        \\    }
+        \\
+        \\    $buf2 = buffer.Buffer.init(arn.allocator());
+        \\    $lg = log.Logger.init(buf2.writer(), log.Level.Debug, "disk");
+        \\    lg.trace("skip");
+        \\    lg.debug("ok");
+        \\    lg.err("boom");
+        \\    io.print(buf2.str())?;
+        \\
+        \\    log.set_out(io.discard_writer());
+        \\    log.info("gone");
+        \\    print("done");
+        \\}
+    ;
+    try expectNativeStdout(
+        allocator,
+        src,
+        "0 1\nINFO: boot\nWARN [net]: retry\nWARN 3\nnull\nDEBUG [disk]: ok\nERROR [disk]: boom\ndone\n",
     );
 }

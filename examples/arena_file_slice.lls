@@ -61,20 +61,21 @@ pub @func main() {
             uppercase_ascii(bytes);
             $buf = buffer.Buffer.init(a);
             defer buf.deinit();
-            _ = fmt.str(&buf, "path=");
-            _ = fmt.str(&buf, path);
-            _ = fmt.str(&buf, " bytes=");
-            _ = fmt.size(&buf, out.len());
+            $w = buf.writer();
+            _ = fmt.str(w, "path=");
+            _ = fmt.str(w, path);
+            _ = fmt.str(w, " bytes=");
+            _ = fmt.size(w, out.len());
             io.println(buf.str())?;
 
             buf.clear();
-            _ = fmt.str(&buf, "newlines=");
-            _ = fmt.int(&buf, count_newlines(bytes));
+            _ = fmt.str(w, "newlines=");
+            _ = fmt.int(w, count_newlines(bytes));
             io.println(buf.str())?;
 
             buf.clear();
-            _ = fmt.str(&buf, "preview=");
-            _ = fmt.str(&buf, string.slice(out.str(), 0, 120));
+            _ = fmt.str(w, "preview=");
+            _ = fmt.str(w, string.slice(out.str(), 0, 120));
             io.println(buf.str())?;
         }
     }

@@ -1,0 +1,171 @@
+# std/io/stream — Reader / Writer / Flusher / Seeker / Closer shapes.
+#
+# Same runtime-dispatch pattern as `std/mem` `Allocator`: opaque `ctx` plus
+# top-level function pointers. See `docs/design/streams.md`.
+#
+#   $w = io.stderr.writer();
+#   io.puts(w, "hello\n")?;
+#   io.stdout.puts("ok\n")?;
+
+@const $core = @import("std/syscall/core");
+@const $sio = @import("std/syscall/io");
+@const $alloc = @import("std/mem/alloc");
+@const $std = @import("std/core");
+
+# Errors spoken by every stream interface. File/socket thunks map
+# `core.SyscallError` through `from_sys`. `EndOfStream` is only for helpers
+# that demand a full fill (`read_exact`); a plain `read` returning `0` is EOF.
+pub @error IoError {
+    EndOfStream,
+    OutOfMemory,
+    AccessDenied,
+    AlreadyExists,
+    BadFileDescriptor,
+    BrokenPipe,
+    Busy,
+    FileNotFound,
+    FileTooLarge,
+    InputOutput,
+    Interrupted,
+    InvalidArgument,
+    IsDirectory,
+    NameTooLong,
+    NoSpace,
+    NotADirectory,
+    NotTerminal,
+    Overflow,
+    PermissionDenied,
+    ProcessNotFound,
+    ReadOnlyFileSystem,
+    TimedOut,
+    TooManyOpenFiles,
+    TooManySymbolicLinks,
+    WouldBlock,
+    Unknown,
+}
+
+# Map a syscall failure onto the stream error set.
+pub @func from_sys(e: core.SyscallError): IoError {
+    return @switch (e) {
+        core.SyscallError.AccessDenied => { break IoError.AccessDenied; },
+        core.SyscallError.AlreadyExists => { break IoError.AlreadyExists; },
+        core.SyscallError.BadFileDescriptor => { break IoError.BadFileDescriptor; },
+        core.SyscallError.BrokenPipe => { break IoError.BrokenPipe; },
+        core.SyscallError.Busy => { break IoError.Busy; },
+        core.SyscallError.FileNotFound => { break IoError.FileNotFound; },
+        core.SyscallError.FileTooLarge => { break IoError.FileTooLarge; },
+        core.SyscallError.InputOutput => { break IoError.InputOutput; },
+        core.SyscallError.Interrupted => { break IoError.Interrupted; },
+        core.SyscallError.InvalidArgument => { break IoError.InvalidArgument; },
+        core.SyscallError.IsDirectory => { break IoError.IsDirectory; },
+        core.SyscallError.NameTooLong => { break IoError.NameTooLong; },
+        core.SyscallError.NoSpace => { break IoError.NoSpace; },
+        core.SyscallError.NotADirectory => { break IoError.NotADirectory; },
+        core.SyscallError.NotTerminal => { break IoError.NotTerminal; },
+        core.SyscallError.OutOfMemory => { break IoError.OutOfMemory; },
+        core.SyscallError.Overflow => { break IoError.Overflow; },
+        core.SyscallError.PermissionDenied => { break IoError.PermissionDenied; },
+        core.SyscallError.ProcessNotFound => { break IoError.ProcessNotFound; },
+        core.SyscallError.ReadOnlyFileSystem => { break IoError.ReadOnlyFileSystem; },
+        core.SyscallError.TimedOut => { break IoError.TimedOut; },
+        core.SyscallError.TooManyOpenFiles => { break IoError.TooManyOpenFiles; },
+        core.SyscallError.TooManySymbolicLinks => { break IoError.TooManySymbolicLinks; },
+        core.SyscallError.WouldBlock => { break IoError.WouldBlock; },
+        core.SyscallError.Unknown => { break IoError.Unknown; },
+    };
+}
+
+pub @alias SeekWhence = sio.SeekWhence;
+
+# Recover typed state behind an opaque stream context pointer.
+pub @func ctx_ref(T: type, ctx: *u8): *T {
+    return alloc.ctx_ref(T, ctx);
+}
+
+# Byte sink. `write` may return a short count; use `puts` when everything must go.
+pub @type Writer = {
+    ctx: *u8;
+    write: @func(*u8, string): usize | IoError;
+};
+
+# Byte source. `read` returns `0` at end of stream (not an error).
+pub @type Reader = {
+    ctx: *u8;
+    read: @func(*u8, []u8): usize | IoError;
+};
+
+# Push buffered output. Unbuffered sinks no-op successfully.
+pub @type Flusher = {
+    ctx: *u8;
+    flush: @func(*u8): void | IoError;
+};
+
+# Reposition a seekable stream. Returns the resulting absolute offset.
+pub @type Seeker = {
+    ctx: *u8;
+    seek: @func(*u8, i64, SeekWhence): i64 | IoError;
+};
+
+# Release the underlying resource. Other slots after `close` are undefined.
+pub @type Closer = {
+    ctx: *u8;
+    close: @func(*u8): void | IoError;
+};
+
+# Write every byte of `data`. Loops `write` until done. A zero-byte success on
+# a non-empty remainder is `InputOutput` (stuck sink).
+pub @func puts(w: Writer, data: string): void | IoError {
+    $off: usize = 0;
+    $n: usize = @as(usize, data.len);
+    @for (true) {
+        @if (off >= n) {
+            return;
+        }
+        $chunk = data[@as(i64, off)..];
+        $wrote = w.write(w.ctx, chunk)?;
+        @if (wrote == 0) {
+            return IoError.InputOutput;
+        }
+        off = off + wrote;
+    }
+}
+
+# Write a single byte.
+pub @func write_byte(w: Writer, b: u8): void | IoError {
+    $tmp: [1]u8 = @zeroed([1]u8);
+    tmp[0] = b;
+    return puts(w, @as(string, tmp[0..1]));
+}
+
+# Fill `buf` completely or return `EndOfStream`.
+pub @func read_exact(r: Reader, buf: []u8): void | IoError {
+    $off: usize = 0;
+    $n: usize = std.len(buf);
+    @for (true) {
+        @if (off >= n) {
+            return;
+        }
+        $dst = buf[@as(i64, off)..];
+        $got = r.read(r.ctx, dst)?;
+        @if (got == 0) {
+            return IoError.EndOfStream;
+        }
+        off = off + got;
+    }
+}
+
+# Copy from `src` into `dst` until EOF. Returns total bytes copied.
+pub @func copy(dst: Writer, src: Reader): usize | IoError {
+    $scratch: [4096]u8 = @zeroed([4096]u8);
+    $total: usize = 0;
+    @for (true) {
+        $n = src.read(src.ctx, scratch[0..])?;
+        @if (n == 0) {
+            break;
+        }
+        $chunk = @as(string, scratch[0..@as(i64, n)]);
+        puts(dst, chunk)?;
+        total = total + n;
+    }
+    return total;
+}

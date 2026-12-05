@@ -1,61 +1,137 @@
-# std/io — stdin / stdout / stderr as `File` handles over `std/syscall`.
+# std/io — byte streams over `std/syscall`.
 #
+#   $f = io.open("/tmp/x")?;
 #   io.stdout.puts("hello\n")?;
+#   $w = io.stderr.writer();
+#   io.puts(w, "fail\n")?;
 #   io.println("ok")?;
-#   io.eprintln("fail")?;
 #
-# Note: do not `@alias` the error set into this module and then write
-# `void | SyscallError` — that currently confuses typecheck. Spell
-# `core.SyscallError` at each signature instead.
+# Layers (same pattern as `std/mem`):
+#
+#   * `io.stream` — `Writer` / `Reader` / `Flusher` / `Seeker` / `Closer`, `IoError`
+#   * `io.file` — `File`, path open/create, `Stdin`/`Stdout`/`Stderr`, print helpers
+#   * `io.buffered` — buffered Writer / Reader adapters
+#   * `io.discard` — discarding Writer
+#   * `io.bytes` — `BytesReader` over a string cursor
+#
+# See `docs/design/streams.md`. Do not `@alias` an error set into this module
+# and then write `void | Alias` — spell `stream.IoError` at each signature
+# instead. Prefer facade helpers (`open`, `bytes_reader`, …) over statics on
+# aliased types — `@alias` does not forward static methods.
 
 @const $core = @import("std/syscall/core");
-@const $sio = @import("std/syscall/io");
 
-pub @alias Fd = core.Fd;
+pub @const $stream = @import("std/io/stream");
+pub @const $file = @import("std/io/file");
+pub @const $buffered = @import("std/io/buffered");
+pub @const $discard = @import("std/io/discard");
+pub @const $bytes = @import("std/io/bytes");
 
-pub @struct File {
-    pub fd: Fd;
+pub @alias Fd = file.Fd;
+pub @alias Access = file.Access;
+pub @alias OpenFlag = file.OpenFlag;
+pub @alias Permission = file.Permission;
+pub @alias IoError = stream.IoError;
+pub @alias SeekWhence = stream.SeekWhence;
+pub @alias Writer = stream.Writer;
+pub @alias Reader = stream.Reader;
+pub @alias Flusher = stream.Flusher;
+pub @alias Seeker = stream.Seeker;
+pub @alias Closer = stream.Closer;
+# `File` / `BufWriter` / `BufReader` have no required statics at the facade —
+# use `open` / `buf_writer` / `buf_reader` (and `bytes_reader`) instead.
+pub @alias File = file.File;
+pub @alias Stdin = file.Stdin;
+pub @alias Stdout = file.Stdout;
+pub @alias Stderr = file.Stderr;
+pub @alias BufWriter = buffered.BufWriter;
+pub @alias BufReader = buffered.BufReader;
 
-    # Value receiver: a File is just an fd; I/O does not mutate the handle.
-    pub @func puts(self: File, data: string): void | core.SyscallError {
-        return sio.write_all(self.fd, data);
-    }
+pub @const $stdin = file.stdin;
+pub @const $stdout = file.stdout;
+pub @const $stderr = file.stderr;
+pub @const $DEFAULT_BUF_CAPACITY = buffered.DEFAULT_CAPACITY;
 
-    pub @func write(self: File, data: string): usize | core.SyscallError {
-        return sio.write(self.fd, data);
-    }
-
-    pub @func read(self: File, buf: []u8): usize | core.SyscallError {
-        return sio.read(self.fd, buf);
-    }
-
-    pub @func flush(self: File): void | core.SyscallError {
-        return sio.fsync(self.fd);
-    }
+pub @func from_sys(e: core.SyscallError): stream.IoError {
+    return stream.from_sys(e);
 }
 
-pub @const $stdin = File{ fd: core.STDIN };
-pub @const $stdout = File{ fd: core.STDOUT };
-pub @const $stderr = File{ fd: core.STDERR };
-
-pub @func of(handle: Fd): File {
-    return File{ fd: handle };
+pub @func ctx_ref(T: type, ctx: *u8): *T {
+    return stream.ctx_ref(T, ctx);
 }
 
-pub @func print(data: string): void | core.SyscallError {
-    return sio.write_all(core.STDOUT, data);
+pub @func puts(w: stream.Writer, data: string): void | stream.IoError {
+    return stream.puts(w, data);
 }
 
-pub @func println(data: string): void | core.SyscallError {
-    sio.write_all(core.STDOUT, data)?;
-    return sio.write_all(core.STDOUT, "\n");
+pub @func write_byte(w: stream.Writer, b: u8): void | stream.IoError {
+    return stream.write_byte(w, b);
 }
 
-pub @func eprint(data: string): void | core.SyscallError {
-    return sio.write_all(core.STDERR, data);
+pub @func read_exact(r: stream.Reader, buf: []u8): void | stream.IoError {
+    return stream.read_exact(r, buf);
 }
 
-pub @func eprintln(data: string): void | core.SyscallError {
-    sio.write_all(core.STDERR, data)?;
-    return sio.write_all(core.STDERR, "\n");
+pub @func copy(dst: stream.Writer, src: stream.Reader): usize | stream.IoError {
+    return stream.copy(dst, src);
+}
+
+pub @func of(handle: file.Fd): file.File {
+    return file.of(handle);
+}
+
+# Open an existing path for reading.
+pub @func open(path: string): file.File | stream.IoError {
+    return file.open(path);
+}
+
+# Create or truncate `path` for writing.
+pub @func create(path: string): file.File | stream.IoError {
+    return file.create(path);
+}
+
+# Open `path` for append, creating it if needed.
+pub @func open_append(path: string): file.File | stream.IoError {
+    return file.open_append(path);
+}
+
+# Open with raw POSIX flags and mode.
+pub @func open_flags(path: string, flags: i32, mode: i32): file.File | stream.IoError {
+    return file.open_flags(path, flags, mode);
+}
+
+pub @func print(data: string): void | stream.IoError {
+    return file.print(data);
+}
+
+pub @func println(data: string): void | stream.IoError {
+    return file.println(data);
+}
+
+pub @func eprint(data: string): void | stream.IoError {
+    return file.eprint(data);
+}
+
+pub @func eprintln(data: string): void | stream.IoError {
+    return file.eprintln(data);
+}
+
+pub @func discard_writer(): stream.Writer {
+    return discard.writer();
+}
+
+# Cursor Reader over `data`. Prefer this over `bytes.BytesReader.init` at the
+# facade so callers are not blocked by `@alias` not forwarding statics.
+pub @func bytes_reader(data: string): bytes.BytesReader {
+    return bytes.BytesReader.init(data);
+}
+
+# Buffered Writer over `inner` using caller-owned `scratch`.
+pub @func buf_writer(inner: stream.Writer, scratch: []u8): buffered.BufWriter {
+    return buffered.BufWriter.init(inner, scratch);
+}
+
+# Buffered Reader over `inner` using caller-owned `scratch`.
+pub @func buf_reader(inner: stream.Reader, scratch: []u8): buffered.BufReader {
+    return buffered.BufReader.init(inner, scratch);
 }

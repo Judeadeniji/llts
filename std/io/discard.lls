@@ -1,0 +1,30 @@
+# std/io/discard — Writer that drops every byte, plus a shared dummy `ctx`.
+#
+#   $w = discard.writer();
+#   io.puts(w, "ignored")?;
+#
+# Stdio adaptors that ignore `ctx` also borrow `dummy` so they do not need
+# mutable File globals.
+
+@const $stream = @import("std/io/stream");
+
+@struct Dummy {
+    pad: u8;
+}
+
+$dummy = Dummy{ pad: 0 };
+
+# Opaque context pointer for thunks that do not read `ctx`.
+pub @func ctx(): *u8 {
+    return @ptrFromInt(*u8, @addrOf(dummy));
+}
+
+@func discard_write(ctx: *u8, data: string): usize | stream.IoError {
+    _ = ctx;
+    return @as(usize, data.len);
+}
+
+# Writer that ignores all bytes. Useful for tests and a log "off" sink.
+pub @func writer(): stream.Writer {
+    return stream.Writer{ ctx: ctx(), write: discard_write };
+}
