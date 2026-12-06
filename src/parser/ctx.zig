@@ -142,15 +142,22 @@ pub const Parser = struct {
             if (prev.type == .delimiter and std.mem.eql(u8, prev.value, ";")) return;
             const next = self.peek(0).?;
             if (next.type == .delimiter and std.mem.eql(u8, next.value, "}")) return;
+            // Scanner stores compiler keywords without the leading '@'
+            // (e.g. "func", not "@func"). Sync on declaration / control
+            // starters so multi-error recovery can resume at the next stmt.
             if (next.type == .compiler_keyword) {
-                if (std.mem.eql(u8, next.value, "@func") or
-                    std.mem.eql(u8, next.value, "@const") or
-                    std.mem.eql(u8, next.value, "@struct") or
-                    std.mem.eql(u8, next.value, "@enum") or
-                    std.mem.eql(u8, next.value, "@for") or
-                    std.mem.eql(u8, next.value, "@if") or
-                    std.mem.eql(u8, next.value, "@while") or
-                    std.mem.eql(u8, next.value, "@return")) return;
+                if (std.mem.eql(u8, next.value, "func") or
+                    std.mem.eql(u8, next.value, "const") or
+                    std.mem.eql(u8, next.value, "struct") or
+                    std.mem.eql(u8, next.value, "enum") or
+                    std.mem.eql(u8, next.value, "error") or
+                    std.mem.eql(u8, next.value, "type") or
+                    std.mem.eql(u8, next.value, "alias") or
+                    std.mem.eql(u8, next.value, "extern") or
+                    std.mem.eql(u8, next.value, "for") or
+                    std.mem.eql(u8, next.value, "if") or
+                    std.mem.eql(u8, next.value, "switch") or
+                    std.mem.eql(u8, next.value, "comptime")) return;
             }
             if (next.type == .keyword and std.mem.eql(u8, next.value, "return")) return;
             _ = self.advance();
