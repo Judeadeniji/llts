@@ -167,6 +167,11 @@ pub const Binding = struct {
     /// closure's trampoline instead of through the fat pointer.
     closure_id: ?u32 = null,
     vt: ?ValType = null,
+    /// For a loop-carried slice binding (`keep = b`), the Zig name of the
+    /// `?rt.Owned` slot that holds the binding's current allocation. Assignments
+    /// clone into that slot and free the previous value, so memory tracks the
+    /// live set instead of the iteration count.
+    owned_slot: ?[]const u8 = null,
 };
 
 pub const Global = struct {
@@ -299,6 +304,9 @@ pub const Emitter = struct {
         display: []const u8,
         ir_type: ?ir.Type = null,
         is_zig_var: bool = false,
+        /// Non-null when this name is an owned loop-carried slice (see
+        /// `Binding.owned_slot`).
+        owned_slot: ?[]const u8 = null,
     };
 
     /// A C callback slot: `slot_zig` is the closure type stored in the slot
@@ -1082,7 +1090,7 @@ pub const Emitter = struct {
         while (i > 0) {
             i -= 1;
             if (self.scopes.items[i].get(name)) |b| {
-                return .{ .zig_name = b.zig_name, .display = b.display, .ir_type = b.ir_type, .is_zig_var = b.is_zig_var };
+                return .{ .zig_name = b.zig_name, .display = b.display, .ir_type = b.ir_type, .is_zig_var = b.is_zig_var, .owned_slot = b.owned_slot };
             }
         }
         if (self.globals.get(name)) |g| {

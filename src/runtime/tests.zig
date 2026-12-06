@@ -434,6 +434,69 @@ test "context: immortal is never rewound" {
     try testing.expectEqualStrings("hello", lit);
 }
 
+test "context: immortal loop watermark reclaims iteration boxes" {
+    var ctx = try Context.init(.{
+        .allocator = testing.allocator,
+        .frame_capacity = 64,
+        .immortal_capacity = 64,
+        .max_chunk_capacity = 4096,
+    });
+    defer ctx.deinit();
+
+    // A box allocated before the loop must survive the loop watermark.
+    const outer = try ctx.allocImmortal(8, 8);
+    @memcpy(outer, "outer!!!");
+
+    var first_ptr: usize = 0;
+    var committed_after_first: usize = 0;
+    for (0..10_000) |i| {
+        const mark = ctx.enterImmortal();
+        const box = try ctx.allocImmortal(8, 8);
+        if (i == 0) {
+            first_ptr = @intFromPtr(box.ptr);
+            committed_after_first = ctx.stats().immortal_committed;
+        } else {
+            // The previous iteration's box is released, so the same address
+            // comes back and committed bytes stay flat instead of appending.
+            try testing.expectEqual(first_ptr, @intFromPtr(box.ptr));
+            try testing.expectEqual(committed_after_first, ctx.stats().immortal_committed);
+        }
+        ctx.leaveImmortal(mark);
+    }
+
+    try testing.expectEqualStrings("outer!!!", outer);
+}
+
+test "context: owned slots are recycled instead of appended" {
+    var ctx = try Context.init(.{
+        .allocator = testing.allocator,
+        .frame_capacity = 64,
+        .immortal_capacity = 64,
+        .max_chunk_capacity = 4096,
+    });
+    defer ctx.deinit();
+
+    var first_ptr: usize = 0;
+    var committed_after_first: usize = 0;
+    var slot: ?rt.Owned = null;
+    for (0..10_000) |i| {
+        if (slot) |old| ctx.freeOwnedBytes(old);
+        const owned = try ctx.allocOwnedBytes(11, 1);
+        const view = owned.view;
+        @memcpy(view, "hello world");
+        if (i == 0) {
+            first_ptr = @intFromPtr(view.ptr);
+            committed_after_first = ctx.stats().owned_committed;
+        } else {
+            try testing.expectEqual(first_ptr, @intFromPtr(view.ptr));
+            try testing.expectEqual(committed_after_first, ctx.stats().owned_committed);
+        }
+        try testing.expectEqualStrings("hello world", owned.view);
+        slot = owned;
+    }
+    if (slot) |owned| ctx.freeOwnedBytes(owned);
+}
+
 test "context: grows past the initial chunk instead of capping" {
     var ctx = try Context.init(.{
         .allocator = testing.allocator,
