@@ -194,22 +194,50 @@ pub const Parser = struct {
 
     pub fn synchronize(self: *Parser) void {
         _ = self.advance();
+        // Nesting of `()` / `[]` from the error forward. Closers at depth 0
+        // belong to an outer construct (call, index, block) — leave them.
+        var group_depth: i32 = 0;
         while (!self.isAtEnd()) {
-            const prev = self.previous().?;
-            if (prev.type == .delimiter and prev.delim == .semicolon) return;
             const next = self.peek(0).?;
-            if (next.type == .delimiter and next.delim == .rbrace) return;
-            // Scanner stores compiler keywords without the leading '@'
-            // (e.g. "func", not "@func"). Sync on declaration / control
-            // starters so multi-error recovery can resume at the next stmt.
-            if (next.type == .compiler_keyword) {
+            if (next.type == .delimiter) {
+                switch (next.delim) {
+                    .lparen, .lbracket => {},
+                    .rparen, .rbracket => {
+                        if (group_depth == 0) return;
+                    },
+                    .rbrace => {
+                        // Always leave `}` for parseBlock / outer consumers.
+                        if (group_depth == 0) return;
+                    },
+                    .semicolon => {
+                        _ = self.advance();
+                        return;
+                    },
+                    .comma => {
+                        // At depth 0 a comma separates sibling list/call args;
+                        // stop before it so a future list-level recover can resume.
+                        if (group_depth == 0) return;
+                    },
+                    else => {},
+                }
+            }
+            // Scanner stores compiler keywords without the leading '@'.
+            if (group_depth == 0 and next.type == .compiler_keyword) {
                 switch (next.word) {
                     .func, .@"const", .@"struct", .@"enum", .@"error", .type, .alias, .@"extern", .@"for", .@"if", .@"switch", .comptime_ => return,
                     else => {},
                 }
             }
-            if (next.type == .keyword and next.word == .@"return") return;
+            if (group_depth == 0 and next.type == .keyword and next.word == .@"return") return;
+
             _ = self.advance();
+            if (next.type == .delimiter) {
+                switch (next.delim) {
+                    .lparen, .lbracket => group_depth += 1,
+                    .rparen, .rbracket => group_depth -= 1,
+                    else => {},
+                }
+            }
         }
     }
 

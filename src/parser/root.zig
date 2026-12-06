@@ -136,3 +136,23 @@ test "synchronize resumes at next compiler keyword" {
     try std.testing.expect(doc.statements[0].* == .function_decl);
     try std.testing.expectEqualStrings("ok", doc.statements[0].function_decl.name);
 }
+
+test "synchronize leaves closing paren for outer parse" {
+    // After a bad token inside `(…)`, sync must not consume the `)` so a
+    // surrounding statement/block can still see it.
+    var p: Parser = .{
+        .tokens = &.{
+            .{ .type = .identifier, .value = "x", .line = 1, .column = 1 },
+            .{ .type = .delimiter, .value = ")", .line = 1, .column = 2, .delim = .rparen },
+            .{ .type = .delimiter, .value = ";", .line = 1, .column = 3, .delim = .semicolon },
+            .{ .type = .eof, .value = "", .line = 1, .column = 4 },
+        },
+        .path = "t.lls",
+        .source = "x);",
+        .arena = std.testing.allocator,
+        .diag_allocator = std.testing.allocator,
+    };
+    // Pretend we failed on `x` and are synchronizing from there.
+    p.synchronize();
+    try std.testing.expect(p.checkDelim(")"));
+}
