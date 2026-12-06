@@ -477,13 +477,20 @@ fn loadModule(
 
     var parse_diags: std.ArrayList(ast.Diagnostic) = .empty;
     defer parse_diags.deinit(state.allocator);
-    const mod_doc = parser.parse(state.allocator, scan_result.tokens.items, key, source, &parse_diags) catch {
+    var mod_doc = parser.parse(state.allocator, scan_result.tokens.items, key, source, &parse_diags) catch {
         reportImportStack(state);
         return;
     };
-    for (mod_doc.diagnostics) |d| {
-        report.reportSourceErrorWithFrame(key, source, d.line, d.column, d.message, "<parse>");
-        reportImportStack(state);
+    if (mod_doc.diagnostics.len > 0) {
+        // Match the scan-error path: report, then skip nested imports /
+        // qualify / rewrite. A broken module is an empty namespace for the
+        // rest of the compile.
+        for (mod_doc.diagnostics) |d| {
+            report.reportSourceErrorWithFrame(key, source, d.line, d.column, d.message, "<parse>");
+            reportImportStack(state);
+        }
+        mod_doc.deinit();
+        return;
     }
     const owned_doc = try state.allocator.create(ast.Document);
     owned_doc.* = mod_doc;
