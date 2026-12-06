@@ -230,6 +230,9 @@ fn scanCompilerKeyword(self: *ctx.Scanner) ScanError!void {
     }
     if (self.pos == start) return failScan(self, error.ExpectedCompilerKeyword, "Expected compiler keyword after '@'");
     const kw = self.source[start..self.pos];
+    if (!keywords.isCompilerSymbol(kw)) {
+        return failScan(self, error.InvalidCompilerKeyword, "Unknown compiler keyword");
+    }
     try self.pushToken(.compiler_keyword, kw, col, line);
 }
 
@@ -309,6 +312,15 @@ test "scan compiler keywords" {
     try std.testing.expect(result.tokens.items[0].type == .compiler_keyword);
     try std.testing.expectEqualStrings("func", result.tokens.items[0].value);
     try std.testing.expectEqualStrings("enum", result.tokens.items[3].value);
+}
+
+test "scan rejects unknown compiler keyword" {
+    // Recovery skips the bad `@name` and continues; `@func` must still tokenize.
+    var result = try scan(std.testing.allocator, "@notARealThing @func", "t.lls");
+    defer deinitScanResult(&result);
+    try std.testing.expect(result.tokens.items.len >= 2);
+    try std.testing.expect(result.tokens.items[0].type == .compiler_keyword);
+    try std.testing.expectEqualStrings("func", result.tokens.items[0].value);
 }
 
 test "scan simple template" {

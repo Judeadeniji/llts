@@ -1,10 +1,19 @@
 const std = @import("std");
 
+/// Bare names after `@` that the language recognizes (decls, control, intrinsics).
+/// Keep in sync with `src/compiler/intrinsics.zig` and parser `@` forms.
 const compiler_map = std.StaticStringMap(void).initComptime(.{
-    .{ "import", {} },  .{ "const", {} },  .{ "func", {} },   .{ "for", {} },      .{ "if", {} },     .{ "else", {} },
-    .{ "switch", {} },  .{ "struct", {} }, .{ "enum", {} },   .{ "error", {} },    .{ "type", {} },   .{ "alias", {} },
-    .{ "isError", {} }, .{ "typeOf", {} }, .{ "sizeOf", {} }, .{ "alignOf", {} },  .{ "zeroed", {} }, .{ "nameOf", {} },
-    .{ "as", {} },      .{ "extern", {} }, .{ "new", {} },    .{ "comptime", {} },
+    // Declarations / control
+    .{ "import", {} }, .{ "const", {} }, .{ "func", {} }, .{ "for", {} }, .{ "if", {} }, .{ "else", {} },
+    .{ "switch", {} }, .{ "struct", {} }, .{ "enum", {} }, .{ "error", {} }, .{ "type", {} }, .{ "alias", {} },
+    .{ "extern", {} }, .{ "comptime", {} }, .{ "new", {} },
+    // Intrinsics (see docs/intrinsics.md)
+    .{ "asm", {} }, .{ "as", {} }, .{ "typeOf", {} }, .{ "isError", {} }, .{ "sizeOf", {} }, .{ "alignOf", {} },
+    .{ "zeroed", {} }, .{ "nameOf", {} }, .{ "fieldCount", {} }, .{ "fieldName", {} }, .{ "fieldType", {} },
+    .{ "fieldOffset", {} }, .{ "addrOf", {} }, .{ "concat", {} }, .{ "sliceOf", {} }, .{ "bytesOf", {} },
+    .{ "fromBytes", {} }, .{ "ptrFromInt", {} }, .{ "memcpy", {} }, .{ "memset", {} }, .{ "fail", {} },
+    // Cast helpers recognized by analyze (even when not fully intrinsic-backed)
+    .{ "constCast", {} }, .{ "alignCast", {} },
 });
 
 const keyword_map = std.StaticStringMap(void).initComptime(.{
