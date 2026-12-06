@@ -33,6 +33,8 @@ pub const EmitZigOptions = struct {
     /// Maximum diagnostics collected before suppression (0 = unlimited).
     /// `null` uses the process default (`--max-errors` / `LLTS_MAX_ERRORS`).
     max_errors: ?usize = null,
+    /// Optional stage progress reporter (CLI). Null keeps library/tests silent.
+    progress: ?*io.Progress = null,
 
     pub const EmitMode = enum {
         bin,
@@ -45,6 +47,22 @@ pub const EmitZigOptions = struct {
         zig_source,
     };
 };
+
+fn progressBegin(options: EmitZigOptions, name: []const u8) void {
+    if (options.progress) |p| p.begin(name);
+}
+
+fn progressBeginWaiting(options: EmitZigOptions, name: []const u8) void {
+    if (options.progress) |p| p.beginWaiting(name);
+}
+
+fn progressEnd(options: EmitZigOptions) void {
+    if (options.progress) |p| p.end();
+}
+
+fn progressDone(options: EmitZigOptions) void {
+    if (options.progress) |p| p.done();
+}
 
 /// Emit a source file as runtime-driving Zig code (the native backend output).
 /// Pass any `std.io` writer; the result is a monolithic `.zig` compilation unit.
@@ -61,7 +79,16 @@ pub fn emitZigCode(
     collector_mod.setActive(&coll);
     defer collector_mod.clearActive();
 
-    var scan_result = try scanner.scan(allocator, source, path);
+    if (options.progress) |p| {
+        if (p.path == null) p.path = path;
+    }
+
+    progressBegin(options, "scanning");
+    var scan_result = scanner.scan(allocator, source, path) catch |err| {
+        progressEnd(options);
+        return err;
+    };
+    progressEnd(options);
     defer scanner.deinitScanResult(&scan_result);
     if (coll.hasErrors()) {
         coll.reportAll();
@@ -70,7 +97,12 @@ pub fn emitZigCode(
 
     var parse_diags: std.ArrayList(ast.Diagnostic) = .empty;
     defer parse_diags.deinit(allocator);
-    var doc = try parser.parse(allocator, scan_result.tokens.items, path, source, &parse_diags);
+    progressBegin(options, "parsing");
+    var doc = parser.parse(allocator, scan_result.tokens.items, path, source, &parse_diags) catch |err| {
+        progressEnd(options);
+        return err;
+    };
+    progressEnd(options);
     defer doc.deinit();
 
     for (doc.diagnostics) |d| {
@@ -81,14 +113,17 @@ pub fn emitZigCode(
         return error.CompilationFailed;
     }
 
+    progressBegin(options, "analyzing");
     var state = compiler.analyze(allocator, &doc, .{
         .debug = options.debug,
         .strict = options.strict,
         .comptime_max_loop_iterations = options.comptime_max_loop_iterations,
     }) catch |err| {
+        progressEnd(options);
         if (coll.hasErrors()) coll.reportAll();
         return err;
     };
+    progressEnd(options);
 
     if (coll.hasErrors()) {
         compiler.state_mod.deinit(&state);
@@ -96,14 +131,17 @@ pub fn emitZigCode(
         return error.CompilationFailed;
     }
 
+    progressBegin(options, "emitting");
     zig_backend.emitRuntimeZig(allocator, &doc, &state, writer, .{
         .release = !options.debug,
         .runtime_path = options.runtime_path,
     }) catch |err| {
+        progressEnd(options);
         compiler.state_mod.deinit(&state);
         if (coll.items.items.len > 0) coll.reportAll();
         return err;
     };
+    progressEnd(options);
     compiler.state_mod.deinit(&state);
 
     // The emitter recovers per declaration, so it can return success while
@@ -356,39 +394,47 @@ pub fn compileNativeBinary(
     try args.append(allocator, try std.fmt.bufPrint(&out_flag_buf, "-f{s}={s}", .{ spec.kind, out_binary_path }));
     try appendZigModules(allocator, &args, options, root_flag, rt_flag);
 
-    var child = std.process.Child.init(args.items, allocator);
-    child.stdout_behavior = .Ignore;
-    child.stderr_behavior = .Pipe;
-    child.spawn() catch |err| {
-        std.debug.print("error: failed to run '{s}': {s} (set --zig-bin or LLTS_ZIG_BIN)\n", .{
-            options.zig_bin,
-            @errorName(err),
-        });
+    const zig_ok = blk: {
+        progressBeginWaiting(options, "compiling");
+        defer progressEnd(options);
+
+        var child = std.process.Child.init(args.items, allocator);
+        child.stdout_behavior = .Ignore;
+        child.stderr_behavior = .Pipe;
+        child.spawn() catch |err| {
+            std.debug.print("error: failed to run '{s}': {s} (set --zig-bin or LLTS_ZIG_BIN)\n", .{
+                options.zig_bin,
+                @errorName(err),
+            });
+            diag.markEmitted();
+            return error.NativeBuildFailed;
+        };
+        const zig_stderr = child.stderr.?.readToEndAlloc(allocator, 8 * 1024 * 1024) catch {
+            _ = child.wait() catch {};
+            std.debug.print("error: failed to read zig build output\n", .{});
+            diag.markEmitted();
+            return error.NativeBuildFailed;
+        };
+        defer allocator.free(zig_stderr);
+        const term = child.wait() catch |err| {
+            std.debug.print("error: waiting for zig failed: {s}\n", .{@errorName(err)});
+            diag.markEmitted();
+            return error.NativeBuildFailed;
+        };
+        switch (term) {
+            .Exited => |code| if (code == 0) break :blk true,
+            else => {},
+        }
+        try reportNativeBuildFailure(allocator, path, source, out.items, staged.path, zig_stderr);
         diag.markEmitted();
-        return error.NativeBuildFailed;
+        break :blk false;
     };
-    const zig_stderr = child.stderr.?.readToEndAlloc(allocator, 8 * 1024 * 1024) catch {
-        _ = child.wait() catch {};
-        std.debug.print("error: failed to read zig build output\n", .{});
-        diag.markEmitted();
-        return error.NativeBuildFailed;
-    };
-    defer allocator.free(zig_stderr);
-    const term = child.wait() catch |err| {
-        std.debug.print("error: waiting for zig failed: {s}\n", .{@errorName(err)});
-        diag.markEmitted();
-        return error.NativeBuildFailed;
-    };
-    switch (term) {
-        .Exited => |code| if (code == 0) return,
-        else => {},
-    }
-    try reportNativeBuildFailure(allocator, path, source, out.items, staged.path, zig_stderr);
-    diag.markEmitted();
-    return error.NativeBuildFailed;
+    if (!zig_ok) return error.NativeBuildFailed;
+    progressDone(options);
 }
 
-/// Run an LLTS source directly via `zig run` without creating a persistent binary.
+/// Compile to a temp binary via `zig build-exe`, then exec it with piped
+/// stdio so the live `… running` line can clear before any program output.
 pub fn runNativeBinary(
     allocator: std.mem.Allocator,
     path: []const u8,
@@ -406,90 +452,132 @@ pub fn runNativeBinary(
     const runtime_path = try resolveRuntimeFile(allocator, options.runtime_path);
     defer allocator.free(runtime_path);
 
-    var args: std.ArrayList([]const u8) = .empty;
-    defer args.deinit(allocator);
+    const bin_path = try std.fmt.allocPrint(allocator, "{s}/llts-run", .{staged.dir});
+    defer allocator.free(bin_path);
 
+    var build_args: std.ArrayList([]const u8) = .empty;
+    defer build_args.deinit(allocator);
+
+    var out_flag_buf: [std.fs.max_path_bytes + 32]u8 = undefined;
     var root_flag_buf: [std.fs.max_path_bytes + 16]u8 = undefined;
     var rt_flag_buf: [std.fs.max_path_bytes + 16]u8 = undefined;
     const root_flag = try std.fmt.bufPrint(&root_flag_buf, "-Mroot={s}", .{staged.path});
     const rt_flag = try std.fmt.bufPrint(&rt_flag_buf, "-Mrt={s}", .{runtime_path});
 
-    try args.append(allocator, options.zig_bin);
-    try args.append(allocator, "run");
+    try build_args.append(allocator, options.zig_bin);
+    try build_args.append(allocator, "build-exe");
     const native_cache_dir = if (zigArgsSetCacheDir(options.zig_args)) null else try resolveNativeCacheDir(allocator);
     defer if (native_cache_dir) |dir| allocator.free(dir);
     if (native_cache_dir) |dir| {
-        try args.append(allocator, "--cache-dir");
-        try args.append(allocator, dir);
+        try build_args.append(allocator, "--cache-dir");
+        try build_args.append(allocator, dir);
     }
-    try appendZigModules(allocator, &args, options, root_flag, rt_flag);
-    if (script_args.len > 0) {
-        try args.append(allocator, "--");
-        for (script_args) |arg| {
-            try args.append(allocator, arg);
+    try build_args.append(allocator, try std.fmt.bufPrint(&out_flag_buf, "-femit-bin={s}", .{bin_path}));
+    try appendZigModules(allocator, &build_args, options, root_flag, rt_flag);
+
+    const built = blk: {
+        progressBeginWaiting(options, "compiling");
+        defer progressEnd(options);
+
+        var child = std.process.Child.init(build_args.items, allocator);
+        child.stdout_behavior = .Ignore;
+        child.stderr_behavior = .Pipe;
+        child.spawn() catch |err| {
+            std.debug.print("error: failed to run '{s}': {s} (set --zig-bin or LLTS_ZIG_BIN)\n", .{
+                options.zig_bin,
+                @errorName(err),
+            });
+            diag.markEmitted();
+            return error.NativeBuildFailed;
+        };
+        const zig_stderr = child.stderr.?.readToEndAlloc(allocator, 8 * 1024 * 1024) catch {
+            _ = child.wait() catch {};
+            std.debug.print("error: failed to read zig build output\n", .{});
+            diag.markEmitted();
+            return error.NativeBuildFailed;
+        };
+        defer allocator.free(zig_stderr);
+        const term = child.wait() catch |err| {
+            std.debug.print("error: waiting for zig failed: {s}\n", .{@errorName(err)});
+            diag.markEmitted();
+            return error.NativeBuildFailed;
+        };
+        switch (term) {
+            .Exited => |c| if (c == 0) break :blk true,
+            else => {},
         }
-    }
-
-    var child = std.process.Child.init(args.items, allocator);
-    child.stdin_behavior = .Inherit;
-    child.stdout_behavior = .Inherit;
-    child.stderr_behavior = .Pipe;
-    child.spawn() catch |err| {
-        std.debug.print("error: failed to run '{s}': {s} (set --zig-bin or LLTS_ZIG_BIN)\n", .{
-            options.zig_bin,
-            @errorName(err),
-        });
-        diag.markEmitted();
-        return error.NativeBuildFailed;
-    };
-
-    const zig_stderr = child.stderr.?.readToEndAlloc(allocator, 8 * 1024 * 1024) catch {
-        _ = child.wait() catch {};
-        std.debug.print("error: failed to read zig output\n", .{});
-        diag.markEmitted();
-        return error.NativeBuildFailed;
-    };
-    defer allocator.free(zig_stderr);
-
-    const term = child.wait() catch |err| {
-        std.debug.print("error: waiting for zig failed: {s}\n", .{@errorName(err)});
-        diag.markEmitted();
-        return error.NativeBuildFailed;
-    };
-
-    const code: u8 = switch (term) {
-        .Exited => |c| c,
-        .Signal => |sig| {
-            io.printStderr("Error: native program terminated by signal {d}\n", .{sig});
-            return 1;
-        },
-        .Stopped => |sig| {
-            io.printStderr("Error: native program stopped by signal {d}\n", .{sig});
-            return 1;
-        },
-        .Unknown => |c| {
-            io.printStderr("Error: native program ended with status {d}\n", .{c});
-            return 1;
-        },
-    };
-
-    if (code == 0) {
-        if (zig_stderr.len > 0) {
-            io.printStderr("{s}", .{zig_stderr});
-        }
-        return 0;
-    }
-
-    if (firstZigDiagnostic(zig_stderr, staged.path) != null) {
         try reportNativeBuildFailure(allocator, path, source, out.items, staged.path, zig_stderr);
         diag.markEmitted();
-        return code;
-    }
+        break :blk false;
+    };
+    if (!built) return error.NativeBuildFailed;
 
-    if (zig_stderr.len > 0) {
-        io.printStderr("{s}", .{zig_stderr});
-    }
+    progressBeginWaiting(options, "running");
+    const code: u8 = blk: {
+        defer progressEnd(options);
+
+        var run_argv: std.ArrayList([]const u8) = .empty;
+        defer run_argv.deinit(allocator);
+        try run_argv.append(allocator, bin_path);
+        for (script_args) |arg| try run_argv.append(allocator, arg);
+
+        // Always pipe both streams so INFO/print cannot glue onto `… running`
+        // (`zig run` used to let the program inherit the real tty).
+        var child = std.process.Child.init(run_argv.items, allocator);
+        child.stdin_behavior = .Inherit;
+        child.stdout_behavior = .Pipe;
+        child.stderr_behavior = .Pipe;
+        child.spawn() catch |err| {
+            std.debug.print("error: failed to exec '{s}': {s}\n", .{ bin_path, @errorName(err) });
+            diag.markEmitted();
+            return error.NativeBuildFailed;
+        };
+
+        const stdout_thread = std.Thread.spawn(.{}, forwardProgramStream, .{ options.progress, child.stdout.?, true }) catch null;
+        const stderr_thread = std.Thread.spawn(.{}, forwardProgramStream, .{ options.progress, child.stderr.?, false }) catch null;
+
+        const term = child.wait() catch |err| {
+            if (stdout_thread) |t| t.join();
+            if (stderr_thread) |t| t.join();
+            std.debug.print("error: waiting for program failed: {s}\n", .{@errorName(err)});
+            diag.markEmitted();
+            return error.NativeBuildFailed;
+        };
+        if (stdout_thread) |t| t.join();
+        if (stderr_thread) |t| t.join();
+
+        break :blk switch (term) {
+            .Exited => |c| c,
+            .Signal => |sig| sig: {
+                io.printStderr("Error: native program terminated by signal {d}\n", .{sig});
+                break :sig 1;
+            },
+            .Stopped => |sig| sig: {
+                io.printStderr("Error: native program stopped by signal {d}\n", .{sig});
+                break :sig 1;
+            },
+            .Unknown => |c| unk: {
+                io.printStderr("Error: native program ended with status {d}\n", .{c});
+                break :unk 1;
+            },
+        };
+    };
+    if (code == 0) progressDone(options);
     return code;
+}
+
+fn forwardProgramStream(progress: ?*io.Progress, file: std.fs.File, to_stdout: bool) void {
+    var buf: [8192]u8 = undefined;
+    while (true) {
+        const n = file.read(buf[0..]) catch break;
+        if (n == 0) break;
+        if (progress) |p| p.noteProgramOutput();
+        if (to_stdout) {
+            io.writeStdout(buf[0..n]);
+        } else {
+            io.writeStderr(buf[0..n]);
+        }
+    }
 }
 
 const GeneratedSite = struct {

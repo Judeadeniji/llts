@@ -38,9 +38,24 @@ llts run src/main.lls arg1 arg2 42
 # Run with ReleaseFast optimizations
 llts run -O ReleaseFast src/main.lls
 
+# Hide stage timings
+llts run -q src/main.lls
+
 # Evaluate code directly without creating a file
 llts -e 'print("Hello, world!")'
 llts run -e 'print(1 + 2)'
+```
+
+`llts run` / `llts build` print stage progress on stderr by default. On a TTY each stage shows a live elapsed timer from `0` (rewritten in place), then a checkmark when it finishes. `llts run` compiles with a `compiling` stage, then execs the binary with piped stdio so `… running` clears before any program output; only `✓ ran in …` is kept (no `✓ running` row). Pass `--quiet` / `-q` to silence it; diagnostics and program I/O are unchanged.
+
+```text
+llts · main.lls
+  ✓ scanning      0.8ms
+  ✓ parsing       2.1ms
+  ✓ analyzing      45ms
+  ✓ emitting       12ms
+  ✓ compiling     890ms
+✓ built in 950ms
 ```
 
 > [!NOTE]
@@ -123,6 +138,7 @@ llts emit-zig src/main.lls -o generated.zig
 | `--comptime-max-loop-iterations` | — | `LLTS_COMPTIME_MAX_LOOP_ITERATIONS` | `100000` | Safety limit for loops evaluated at compile time. |
 | `--max-errors` | — | `LLTS_MAX_ERRORS` | `100` | Maximum collected compile errors before suppressing the rest (`0` = unlimited). |
 | `--log-level` | — | — | `warn` | Toolchain verbosity (`trace`, `debug`, `info`, `warn`, `error`). |
+| `--quiet` | `-q` | — | `false` | Hide compiler stage progress timings on stderr. |
 | `--version` | `-V` | — | — | Print compiler version and exit. |
 
 ### Install layout & library root

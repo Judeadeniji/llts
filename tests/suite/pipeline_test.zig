@@ -1,5 +1,6 @@
 const std = @import("std");
 const helpers = @import("helpers.zig");
+const llts = @import("llts");
 
 test "pipeline native execution: @const folds every literal type" {
     const allocator = std.testing.allocator;
@@ -845,4 +846,49 @@ test "pipeline native execution: arrays of small aggregates carry no blanket pad
     // footprint is now exactly N * @sizeOf(Tiny). Nested aggregates and array
     // element access keep working against the packed layout.
     try helpers.expectNativeStdout(allocator, src, "2 200 1\n8 4\n0 7 8\n1 2 3 4\n");
+}
+
+test "pipeline emitZigCode: progress reports stages; quiet stays silent" {
+    const allocator = std.testing.allocator;
+    const src = "pub @func main() { print(1); }\n";
+    llts.io.color.setEnabled(false);
+
+    {
+        var sink: std.ArrayList(u8) = .empty;
+        defer sink.deinit(allocator);
+        llts.io.out.captureStderr(&sink, allocator);
+        defer llts.io.out.captureStderr(null, allocator);
+
+        var progress: llts.io.Progress = .{
+            .enabled = true,
+            .summary = "emitted",
+            .path = "test.lls",
+        };
+        var out: std.ArrayList(u8) = .empty;
+        defer out.deinit(allocator);
+        try helpers.pipeline.emitZigCode(allocator, "test.lls", src, out.writer(allocator), .{
+            .progress = &progress,
+        });
+        progress.done();
+
+        try std.testing.expect(std.mem.indexOf(u8, sink.items, "llts") != null);
+        try std.testing.expect(std.mem.indexOf(u8, sink.items, "scanning") != null);
+        try std.testing.expect(std.mem.indexOf(u8, sink.items, "parsing") != null);
+        try std.testing.expect(std.mem.indexOf(u8, sink.items, "analyzing") != null);
+        try std.testing.expect(std.mem.indexOf(u8, sink.items, "emitting") != null);
+        try std.testing.expect(std.mem.indexOf(u8, sink.items, "emitted in") != null);
+        try std.testing.expect(out.items.len > 0);
+    }
+
+    {
+        var sink: std.ArrayList(u8) = .empty;
+        defer sink.deinit(allocator);
+        llts.io.out.captureStderr(&sink, allocator);
+        defer llts.io.out.captureStderr(null, allocator);
+
+        var out: std.ArrayList(u8) = .empty;
+        defer out.deinit(allocator);
+        try helpers.pipeline.emitZigCode(allocator, "test.lls", src, out.writer(allocator), .{});
+        try std.testing.expectEqual(@as(usize, 0), sink.items.len);
+    }
 }

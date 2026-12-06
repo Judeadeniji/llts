@@ -14,6 +14,11 @@ pub fn setLogLevel(ctx: zli.CommandContext) void {
     }
 }
 
+/// Stage progress is on by default; `--quiet` / `-q` silences it.
+pub fn wantProgress(ctx: zli.CommandContext) bool {
+    return !ctx.flag("quiet", bool);
+}
+
 /// Maximum collected compile errors before suppressing the rest.
 /// `0` means unlimited; defaults to 100.
 pub fn getMaxErrors(allocator: std.mem.Allocator, ctx: zli.CommandContext) usize {

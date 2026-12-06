@@ -52,6 +52,7 @@ pub fn execute(ctx: zli.CommandContext) !void {
             opt,
             runtime_path,
             zig_args,
+            common.wantProgress(ctx),
         );
     } else blk: {
         const maybe_file = ctx.getArg("file");
@@ -76,6 +77,7 @@ pub fn execute(ctx: zli.CommandContext) !void {
             opt,
             runtime_path,
             zig_args,
+            common.wantProgress(ctx),
         );
     };
 

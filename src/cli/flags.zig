@@ -8,6 +8,14 @@ pub const log_level = zli.Flag{
     .default_value = .{ .String = "" },
 };
 
+pub const quiet = zli.Flag{
+    .name = "quiet",
+    .shortcut = "q",
+    .description = "Hide compiler stage progress timings",
+    .type = .Bool,
+    .default_value = .{ .Bool = false },
+};
+
 pub const release = zli.Flag{
     .name = "release",
     .shortcut = "r",
@@ -120,6 +128,7 @@ pub const eval = zli.Flag{
 
 pub fn addCompileFlags(cmd: *zli.Command) !void {
     try cmd.addFlag(log_level);
+    try cmd.addFlag(quiet);
     try cmd.addFlag(release);
     try cmd.addFlag(optimize);
     try cmd.addFlag(target);
@@ -142,6 +151,7 @@ pub fn addRunFlags(cmd: *zli.Command) !void {
 
 pub fn addEmitZigFlags(cmd: *zli.Command) !void {
     try cmd.addFlag(log_level);
+    try cmd.addFlag(quiet);
     try cmd.addFlag(release);
     try cmd.addFlag(strict);
     try cmd.addFlag(runtime_path);

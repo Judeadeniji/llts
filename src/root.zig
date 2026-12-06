@@ -21,6 +21,7 @@ test {
     _ = ast;
     _ = parser;
     _ = pipeline;
+    _ = io;
     _ = runtime;
     _ = zig_backend;
     _ = package;

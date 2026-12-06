@@ -33,6 +33,10 @@ pub fn prepareEvalSource(allocator: std.mem.Allocator, code: []const u8) ![]u8 {
     }
 }
 
+fn progressPtr(progress: *io.Progress) ?*io.Progress {
+    return if (progress.enabled) progress else null;
+}
+
 pub fn emitZig(
     allocator: std.mem.Allocator,
     path: []const u8,
@@ -41,11 +45,17 @@ pub fn emitZig(
     output_path: ?[]const u8,
     comptime_max_loop_iterations: ?usize,
     runtime_path: ?[]const u8,
+    progress_enabled: bool,
 ) !void {
     llts.diag.reset();
     const source = common.readSourceOrExit(allocator, path);
     defer allocator.free(source);
 
+    var progress: io.Progress = .{
+        .enabled = progress_enabled,
+        .summary = "emitted",
+        .path = path,
+    };
     var out: std.ArrayList(u8) = .empty;
     defer out.deinit(allocator);
 
@@ -54,12 +64,14 @@ pub fn emitZig(
         .strict = strict,
         .comptime_max_loop_iterations = comptime_max_loop_iterations,
         .runtime_path = runtime_path orelse "src/runtime/root.zig",
+        .progress = progressPtr(&progress),
     }) catch |err| {
         if (!llts.diag.wasEmitted()) {
             common.failExit("Zig emit failed: {s}", .{common.reason(err)});
         }
         std.process.exit(1);
     };
+    if (progress_enabled) progress.done();
 
     if (output_path) |out_path| {
         std.fs.cwd().writeFile(.{ .sub_path = out_path, .data = out.items }) catch |err| {
@@ -84,8 +96,14 @@ pub fn compileNativeSource(
     emit_mode: llts.pipeline.EmitZigOptions.EmitMode,
     runtime_path: ?[]const u8,
     zig_args: []const []const u8,
+    progress_enabled: bool,
 ) !void {
     llts.diag.reset();
+    var progress: io.Progress = .{
+        .enabled = progress_enabled,
+        .summary = "built",
+        .path = path,
+    };
     llts.pipeline.compileNativeBinary(allocator, path, source, out_path, .{
         .debug = !release,
         .strict = strict,
@@ -96,6 +114,7 @@ pub fn compileNativeSource(
         .emit_mode = emit_mode,
         .runtime_path = runtime_path orelse "src/runtime/root.zig",
         .zig_args = zig_args,
+        .progress = progressPtr(&progress),
     }) catch |err| {
         if (!llts.diag.wasEmitted()) {
             common.failExit("Native compile failed: {s}", .{common.reason(err)});
@@ -119,6 +138,7 @@ pub fn compileNative(
     emit_mode: llts.pipeline.EmitZigOptions.EmitMode,
     runtime_path: ?[]const u8,
     zig_args: []const []const u8,
+    progress_enabled: bool,
 ) !void {
     const source = common.readSourceOrExit(allocator, path);
     defer allocator.free(source);
@@ -136,6 +156,7 @@ pub fn compileNative(
         emit_mode,
         runtime_path,
         zig_args,
+        progress_enabled,
     );
 }
 
@@ -152,8 +173,14 @@ pub fn runNativeSource(
     zig_opt: ?[]const u8,
     runtime_path: ?[]const u8,
     zig_args: []const []const u8,
+    progress_enabled: bool,
 ) !u8 {
     llts.diag.reset();
+    var progress: io.Progress = .{
+        .enabled = progress_enabled,
+        .summary = "ran",
+        .path = path,
+    };
     return llts.pipeline.runNativeBinary(allocator, path, source, script_args, .{
         .debug = !release,
         .strict = strict,
@@ -163,6 +190,7 @@ pub fn runNativeSource(
         .zig_optimize = zig_opt,
         .runtime_path = runtime_path orelse "src/runtime/root.zig",
         .zig_args = zig_args,
+        .progress = progressPtr(&progress),
     }) catch |err| {
         if (!llts.diag.wasEmitted()) {
             common.failExit("Native run failed: {s}", .{common.reason(err)});
@@ -186,6 +214,7 @@ pub fn runNative(
     zig_opt: ?[]const u8,
     runtime_path: ?[]const u8,
     zig_args: []const []const u8,
+    progress_enabled: bool,
 ) !u8 {
     const source = common.readSourceOrExit(allocator, path);
     defer allocator.free(source);
@@ -202,5 +231,6 @@ pub fn runNative(
         zig_opt,
         runtime_path,
         zig_args,
+        progress_enabled,
     );
 }
