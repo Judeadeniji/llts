@@ -7,7 +7,7 @@
 //! Substrates:
 //!   * `context` — two-buffer bump heap (frame + immortal) with fixed
 //!     capacity and stable pointers, plus the LLTS shadow call stack.
-//!   * `mem`     — allocation/clone/concat primitives.
+//!   * `mem`     — allocation/clone/join primitives.
 //!   * `arith`   — arithmetic/bitwise/comparison ops with exact traps.
 //!   * `err`     — LLTS error values (`error(code)`).
 //!   * `print`   — value formatting and `print(...)`.

@@ -113,7 +113,7 @@ print(report);
   $label = ```Total: $${price}```; # Prints "Total: $25"
   ```
 - **Escaping Holes:** To emit a literal `${` without triggering interpolation, escape the dollar sign: `\${expr}`.
-- **Desugaring:** The compiler lowers template literals into `@concat(...)` calls at compile-time with zero runtime overhead.
+- **Desugaring:** The compiler lowers template literals into a single interpolation operation at compile time; there is no runtime parsing.
 
 ---
 
@@ -154,15 +154,20 @@ $msg = "A";
 $first_byte: u8 = msg[0]; # 65 (ASCII for 'A')
 ```
 
-### 4. String Concatenation: `@concat`
-Multiple strings and byte slices can be joined together using the `@concat` intrinsic:
+### 4. Building Strings
+Join parts with a template literal. Interpolation writes each piece into a
+single byte slice:
 
-```llts
+````llts
 $first = "foo";
 $second = "bar";
-$combined = @concat(first, "-", second);
+$combined = ```
+${first}-${second}
+```;
 print(combined); # "foo-bar"
-```
+````
+
+For byte-accurate accumulation, append the pieces to a `std/buffer` `Buffer`.
 
 ### 5. String Equality
 Strings are compared by byte content using `==` and `!=`:

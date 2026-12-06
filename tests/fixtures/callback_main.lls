@@ -37,12 +37,18 @@ $delivered: i64 = 0;
 }
 
 pub @func main() {
-    $dir = @concat(0, "/tmp/llts_cb_", sys.process.process_id());
+    $dir = ```
+/tmp/llts_cb_${sys.process.process_id()}
+```;
     sys.dir.mkdir(dir, 0o755)?;
     defer sys.dir.rmdir(dir)?;
 
-    $wanted = @concat(0, dir, "/keep.txt");
-    $skipped = @concat(0, dir, "/skip.log");
+    $wanted = ```
+${dir}/keep.txt
+```;
+    $skipped = ```
+${dir}/skip.log
+```;
     
     defer sys.dir.unlink(wanted)?;
     defer sys.dir.unlink(skipped)?;

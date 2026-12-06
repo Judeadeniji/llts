@@ -232,6 +232,8 @@ pub @func main() {
 
 The `string` type is an immutable byte slice (`[]u8` / `[]byte`) specialized for human-readable text and ASCII/UTF-8 data.
 
+> **Byte semantics.** `string` and `[]u8` share the same runtime representation: a 16-byte fat pointer (`ptr` + `len`). `string` is the immutable (`const []u8`) spelling; there is no separate header or NUL terminator. All lengths and indices are **byte** offsets, not Unicode code points: `"é".len` is `2` (UTF-8 `C3 A9`), `s[i]` yields a `u8`, and `s[a..b]` may split a multi-byte sequence. UTF-8 validation and grapheme handling belong in the standard library.
+
 ### 4.1 String Literals & Escape Sequences
 
 Single-line strings are enclosed in double quotes (`"..."`) or single quotes (`'...'`):
@@ -290,7 +292,7 @@ Status: ${@if (attempts >= 3) { break "LOCKED"; } @else { break "ACTIVE"; }}
 - **Expressions Only:** `${...}` accepts variables, function calls, arithmetic, and control-flow expressions (`@if`, `@switch`). Declarations (`$x = 1;`) and statements are forbidden inside the hole.
 - **Literal Dollars:** A bare `$` not followed by `{` is treated as a literal dollar sign (`$100` remains `$100`).
 - **Escaping:** Write `\${expr}` to emit a literal `${expr}` string.
-- **Compile-Time Desugaring:** The compiler translates template literals into a sequence of `@concat(...)` operations, avoiding runtime parsing overhead.
+- **Compile-Time Desugaring:** The compiler translates template literals into a single interpolation operation, avoiding runtime parsing overhead.
 
 ### 4.4 String Operations
 
@@ -319,11 +321,17 @@ $greeting = "ABC";
 $first: u8 = greeting[0]; # 65 (ASCII 'A')
 ```
 
-#### Concatenation (`@concat`)
-```llts
-$joined = @concat("Host: ", "localhost", ":", "8080");
+#### Building Strings
+Join parts with a template literal:
+
+````llts
+$host = "localhost";
+$port = "8080";
+$joined = ```
+Host: ${host}:${port}
+```;
 print(joined); # "Host: localhost:8080"
-```
+````
 
 #### Equality Comparison
 Strings are compared by byte content using `==` and `!=`:

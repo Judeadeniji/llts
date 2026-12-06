@@ -2,11 +2,17 @@
 @const $sys = @import("syscall");
 
 pub @func main() {
-    $dir = @concat(0, "/tmp/llts_scan_", sys.process.process_id());
+    $dir = ```
+/tmp/llts_scan_${sys.process.process_id()}
+```;
     sys.dir.mkdir(dir, 0o755)?;
 
-    $alpha = @concat(0, dir, "/alpha.txt");
-    $beta = @concat(0, dir, "/beta.txt");
+    $alpha = ```
+${dir}/alpha.txt
+```;
+    $beta = ```
+${dir}/beta.txt
+```;
     $fa = sys.io.open_write(alpha)?;
     sys.io.write_all(fa, "a")?;
     sys.io.close(fa)?;
@@ -35,7 +41,9 @@ pub @func main() {
     $watch = sys.event.inotify_add_watch(fd, dir, sys.event.IN_CREATE | sys.event.IN_ISDIR)?;
     print(watch > 0);
 
-    $gamma = @concat(0, dir, "/gamma.txt");
+    $gamma = ```
+${dir}/gamma.txt
+```;
     $fg = sys.io.open_write(gamma)?;
     sys.io.close(fg)?;
 

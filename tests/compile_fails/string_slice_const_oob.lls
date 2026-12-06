@@ -1,0 +1,5 @@
+# expect: Slice [1..5] out of bounds for string of length 3
+pub @func main() {
+    $s = "abc"[1..5];
+    print(s);
+}

@@ -553,7 +553,7 @@ test "mem: cloneBytes is a deep copy ([]byte value semantics)" {
     try testing.expectEqualStrings("abc", copy);
 }
 
-test "mem: concat lands in the frame and is rewound by leaveFrame" {
+test "mem: join lands in the frame and is rewound by leaveFrame" {
     var ctx = try Context.init(.{
         .allocator = testing.allocator,
         .frame_capacity = 256,
@@ -562,29 +562,35 @@ test "mem: concat lands in the frame and is rewound by leaveFrame" {
     defer ctx.deinit();
 
     const mark = ctx.enterFrame();
-    const joined = try mem.concat(&ctx, "Hello, ", "world");
+    const joined = try mem.join(&ctx, "Hello, ", "world");
     try testing.expectEqualStrings("Hello, world", joined);
     ctx.leaveFrame(mark);
-    // Frame rewind reclaims the concat bytes; do not read `joined` after leave.
+    // Frame rewind reclaims the joined bytes; do not read `joined` after leave.
 }
 
-test "mem: concatInto writes into a caller buffer" {
-    var buf: [16]u8 = undefined;
-    const joined = try mem.concatInto(buf[0..], "Hello, ", "world");
-    try testing.expectEqualStrings("Hello, world", joined);
-    try testing.expectError(error.OutOfMemory, mem.concatInto(buf[0..4], "Hello, ", "world"));
-}
-
-test "mem: concat with empty operands" {
+test "mem: join with empty operands" {
     var ctx = try Context.init(.{
         .allocator = testing.allocator,
         .frame_capacity = 64,
         .immortal_capacity = 64,
     });
     defer ctx.deinit();
-    try testing.expectEqualStrings("ab", try mem.concat(&ctx, "ab", ""));
-    try testing.expectEqualStrings("ab", try mem.concat(&ctx, "", "ab"));
-    try testing.expectEqualStrings("", try mem.concat(&ctx, "", ""));
+    try testing.expectEqualStrings("ab", try mem.join(&ctx, "ab", ""));
+    try testing.expectEqualStrings("ab", try mem.join(&ctx, "", "ab"));
+    try testing.expectEqualStrings("", try mem.join(&ctx, "", ""));
+}
+
+test "print: interpolate stringifies and joins pieces" {
+    var ctx = try Context.init(.{
+        .allocator = testing.allocator,
+        .frame_capacity = 256,
+        .immortal_capacity = 64,
+    });
+    defer ctx.deinit();
+    const mark = ctx.enterFrame();
+    const joined = try print.interpolate(&ctx, .{ "a", @as(i64, 1), true });
+    try testing.expectEqualStrings("a1true", joined);
+    ctx.leaveFrame(mark);
 }
 
 test "mem: allocArray / cloneArrayBytes" {

@@ -17,7 +17,7 @@ pub fn cloneBytes(ctx: *Context, src: []const u8) error{OutOfMemory}![]u8 {
 }
 
 /// Copy a byte span into the immortal buffer — string literals materialised
-/// at runtime (concat operands, `@as(string, …)` conversions).
+/// at runtime (interpolated operands, `@as(string, …)` conversions).
 pub fn cloneBytesImmortal(ctx: *Context, src: []const u8) error{OutOfMemory}![]u8 {
     const dst = try ctx.allocImmortal(src.len, 1);
     @memcpy(dst, src);
@@ -45,26 +45,15 @@ pub fn allocArray(
     return ctx.allocFrame(len, elem_align);
 }
 
-/// Concatenate two string views into the **frame** buffer. Results do not
-/// survive `leaveFrame`; returning them needs an explicit immortalize /
-/// caller-owned buffer. Prefer `@concat(allocator, a, b)` or
-/// `@concat(buf, a, b)`.
-pub fn concat(ctx: *Context, a: []const u8, b: []const u8) error{OutOfMemory}![]const u8 {
+/// Join two string views into the **frame** buffer. Results do not survive
+/// `leaveFrame`; returning them needs an explicit immortalize / caller-owned
+/// buffer.
+pub fn join(ctx: *Context, a: []const u8, b: []const u8) error{OutOfMemory}![]const u8 {
     const total = std.math.add(usize, a.len, b.len) catch return error.OutOfMemory;
     const dst = try ctx.allocFrame(total, 1);
     @memcpy(dst[0..a.len], a);
     @memcpy(dst[a.len..], b);
     return dst;
-}
-
-/// Write `a ++ b` into a caller-provided mutable buffer. `buf.len` is the
-/// capacity; returns the written prefix. Errors if `a.len + b.len > buf.len`.
-pub fn concatInto(buf: []u8, a: []const u8, b: []const u8) error{OutOfMemory}![]u8 {
-    const total = std.math.add(usize, a.len, b.len) catch return error.OutOfMemory;
-    if (total > buf.len) return error.OutOfMemory;
-    @memcpy(buf[0..a.len], a);
-    @memcpy(buf[a.len..total], b);
-    return buf[0..total];
 }
 
 /// Allocate and NUL-terminate an LLTS string slice in the frame buffer as a C string.

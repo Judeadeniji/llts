@@ -1,0 +1,6 @@
+# expect: Slice [1..6] out of bounds for array of length 3
+pub @func main() {
+    $a: [3]i64 = [1, 2, 3];
+    $s: []i64 = a[1..6];
+    print(len(s));
+}

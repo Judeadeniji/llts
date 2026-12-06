@@ -669,7 +669,7 @@ test "typecheck: @zeroed accepts zeroable scalars and aggregates" {
         \\    $slices: []byte = @zeroed([]byte);
         \\    $opt: ?*Inner = @zeroed(?*Inner);
         \\    print(i, f, b, arr[0], n.value, n.next == null, p.1, s == "", opt == null);
-        \\    print(empty[0], c, slices == slices);
+        \\    print(empty.len, c, slices == slices);
         \\}
     ;
     var analyzed = try helpers.analyzeSource(allocator, src, null, true);

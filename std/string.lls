@@ -1,7 +1,8 @@
 # std/string — byte-string helpers over immutable `string` (`[]u8`) views.
 #
 # No allocation: every result is a boolean, an index, an ordering, or a
-# sub-slice of the input. Growing / joining belongs in `std/buffer` + `@concat`.
+# sub-slice of the input. Building strings belongs in `std/buffer` or a
+# template literal.
 
 pub @func len(s: string): usize {
     return @as(usize, s.len);

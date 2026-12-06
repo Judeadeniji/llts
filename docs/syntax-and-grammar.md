@@ -97,7 +97,6 @@ Directives handled intrinsically by the compiler front end:
 | `@nameOf` | Display name introspection of a type |
 | `@isError` | Runtime error check |
 | `@addrOf` | Explicit memory address intrinsic |
-| `@concat` | Byte and string concatenation intrinsic |
 | `@new` | Removed — use `std/mem` |
 
 ---

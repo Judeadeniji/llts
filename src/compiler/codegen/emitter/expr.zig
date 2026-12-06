@@ -39,7 +39,7 @@ fn emitBinaryTyped(self: *Emitter, node: *ast_mod.Node, b: *const ast_mod.Binary
     }
 
     if (std.mem.eql(u8, op, "+") and (try isStringy(self, b.left) or try isStringy(self, b.right) or try isStringBufferPtr(self, b.left) or try isStringBufferPtr(self, b.right))) {
-        return self.failAt(node, "string concatenation requires @concat(allocator, a, b) or @concat(buffer, a, b); '+' no longer concatenates strings", .{});
+        return self.failAt(node, "'+' does not join strings; use a template literal or std/buffer", .{});
     }
 
     if (isComparison(op)) return emitComparison(self, node, b);
@@ -623,24 +623,13 @@ pub fn emitCall(self: *Emitter, node: *ast_mod.Node, c: *const ast_mod.Call) any
             }
             return emitStrongCoercion(self, c.args[1], target);
         }
-        if (std.mem.eql(u8, intrinsic, "@concat")) {
-            if (c.args.len != 3) return self.failAt(node, "@concat expects (allocator|buffer, a, b)", .{});
-            const dest_t = try self.valueType(c.args[0]);
-            const a_code = try emitExpr(self, c.args[1]);
-            const b_code = try emitExpr(self, c.args[2]);
-            // Buffer form: first arg is a caller-owned `*[]u8` / `*[]byte`.
-            if (dest_t.kind == .pointer and dest_t.payload != null and (dest_t.payload.?.kind == .string or dest_t.payload.?.kind == .slice)) {
-                return std.fmt.allocPrint(a, "(try rt.mem.concatInto(@constCast(({s}).*), {s}, {s}))", .{
-                    try emitExpr(self, c.args[0]), a_code, b_code,
-                });
-            }
-            // Allocator form: dest is evaluated for effect then ignored (until #16);
-            // operands are stringified (template holes, ints, …) into the frame.
-            // Unique label — templates nest `@concat` and Zig rejects reused `blk:`.
-            self.counter += 1;
-            const label = try std.fmt.allocPrint(a, "lls_concat_{d}", .{self.counter});
-            return std.fmt.allocPrint(a, "{s}: {{ _ = {s}; break :{s} (try rt.print.concatDisplay(ctx, {s}, {s})); }}", .{
-                label, try emitExpr(self, c.args[0]), label, a_code, b_code,
+        if (std.mem.eql(u8, intrinsic, "@interpolate")) {
+            // Template lowering: stringify every piece and join into one
+            // frame-backed slice via the runtime formatter.
+            const codes = try a.alloc([]const u8, c.args.len);
+            for (c.args, 0..) |arg, i| codes[i] = try emitExpr(self, arg);
+            return std.fmt.allocPrint(a, "(try rt.print.interpolate(ctx, .{{ {s} }}))", .{
+                try std.mem.join(a, ", ", codes),
             });
         }
         if (std.mem.eql(u8, intrinsic, "@sliceOf")) {

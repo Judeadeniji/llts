@@ -30,7 +30,7 @@ pub const Intrinsic = enum {
     as,
     new,
     addrOf,
-    concat,
+    interpolate,
     sliceOf,
     bytesOf,
     fromBytes,
@@ -58,7 +58,9 @@ const intrinsics = std.StaticStringMap(Intrinsic).initComptime(.{
     // can point at `std/mem` instead of "unknown intrinsic".
     .{ "@new", .new },
     .{ "@addrOf", .addrOf },
-    .{ "@concat", .concat },
+    // Internal: templates lower to this. It is deliberately absent from
+    // `scanner/keywords.zig`, so user code cannot spell it.
+    .{ "@interpolate", .interpolate },
     .{ "@sliceOf", .sliceOf },
     .{ "@bytesOf", .bytesOf },
     .{ "@fromBytes", .fromBytes },
@@ -94,7 +96,7 @@ pub fn arity(intr: Intrinsic) Arity {
         .as => .{ .exact = 2 },
         .new => .{ .range = .{ .min = 2, .max = 3 } },
         .addrOf => .{ .exact = 1 },
-        .concat => .{ .exact = 3 },
+        .interpolate => .{ .range = .{ .min = 1, .max = 255 } },
         .sliceOf => .{ .exact = 2 },
         .bytesOf => .{ .exact = 1 },
         .fromBytes => .{ .exact = 2 },
@@ -250,20 +252,15 @@ pub fn typecheck(state: *CompilerState, env: *typecheck_root.Env, ta: ir.TypeAll
         .as => {
             return try typecheckCast(state, env, ta, c.args[0], c.args[1]);
         },
-        .concat => {
-            // `@concat(dest, a, b)` — `dest` is an allocator placeholder (like
-            // `@new`) or a `*[]byte` buffer. Operands are stringified
-            // (ints/bools/etc. render, then join). Result is `[]byte`.
-            _ = try typecheck_root.inferExpr(state, env, ta, c.args[0]);
-            const a_t = try typecheck_root.inferExpr(state, env, ta, c.args[1]);
-            const b_t = try typecheck_root.inferExpr(state, env, ta, c.args[2]);
-            if (a_t == .void or a_t == .type_ or a_t == .never) {
-                const d = try typecheck_root.ownDisplay(state, a_t);
-                return compile_errors.compileFailFmt(state, "@concat cannot stringify '{s}'", .{d});
-            }
-            if (b_t == .void or b_t == .type_ or b_t == .never) {
-                const d = try typecheck_root.ownDisplay(state, b_t);
-                return compile_errors.compileFailFmt(state, "@concat cannot stringify '{s}'", .{d});
+        .interpolate => {
+            // Template lowering: stringify every piece and join into one
+            // frame-backed byte slice. Internal — not a user-spellable form.
+            for (c.args) |arg| {
+                const t = try typecheck_root.inferExpr(state, env, ta, arg);
+                if (t == .void or t == .type_ or t == .never) {
+                    const d = try typecheck_root.ownDisplay(state, t);
+                    return compile_errors.compileFailFmt(state, "cannot interpolate a value of type '{s}'", .{d});
+                }
             }
             return ir.TString;
         },

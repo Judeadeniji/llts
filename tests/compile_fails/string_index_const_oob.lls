@@ -1,0 +1,4 @@
+# expect: Index 5 out of bounds for string of length 3
+pub @func main() {
+    print("abc"[5]);
+}

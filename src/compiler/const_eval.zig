@@ -322,7 +322,7 @@ fn noteDiag(state: *CompilerState, node: *ast.Node) void {
     if (loc.path.len > 0) state.diag_path = loc.path;
 }
 
-/// Stringify a const value for `@concat` folding (mirrors runtime `concatDisplay`).
+/// Stringify a const value for template folding (mirrors runtime `interpolate`).
 fn constValueToString(state: *CompilerState, val: ConstValue) anyerror!?[]const u8 {
     return switch (val) {
         .string => |s| s,
@@ -385,10 +385,6 @@ pub fn evalBinaryOp(state: *CompilerState, op: []const u8, left_val: ConstValue,
             return .{ .i64 = r[0] };
         }
         if (left_val == .f64 and right_val == .f64) return .{ .f64 = left_val.f64 + right_val.f64 };
-        if (left_val == .string and right_val == .string) {
-            const joined = try std.mem.concat(state.comptimeAlloc(), u8, &[_][]const u8{ left_val.string, right_val.string });
-            return .{ .string = joined };
-        }
         return null;
     }
     if (std.mem.eql(u8, op, "+%")) {
@@ -704,15 +700,19 @@ fn evalExprInner(state: *CompilerState, scope: ?*ComptimeScope, n: *ast.Node) an
                         else => return null,
                     }
                 }
-                // `@concat(dest, a, b)` — fold when both operands are const-foldable
-                // (templates desugar to this; dest is ignored at comptime).
-                if (std.mem.eql(u8, callee_name, "@concat")) {
-                    if (c.args.len != 3) return null;
-                    const left_val = (try evalExpr(state, scope, c.args[1])) orelse return null;
-                    const right_val = (try evalExpr(state, scope, c.args[2])) orelse return null;
-                    const left_s = (try constValueToString(state, left_val)) orelse return null;
-                    const right_s = (try constValueToString(state, right_val)) orelse return null;
-                    const joined = try std.mem.concat(state.comptimeAlloc(), u8, &[_][]const u8{ left_s, right_s });
+                // `@interpolate(a, b, …)` — fold when every piece is
+                // const-foldable (templates lower to this).
+                if (std.mem.eql(u8, callee_name, "@interpolate")) {
+                    if (c.args.len == 0) return null;
+                    const alloc = state.comptimeAlloc();
+                    var parts: std.ArrayList([]const u8) = .empty;
+                    defer parts.deinit(alloc);
+                    for (c.args) |arg| {
+                        const val = (try evalExpr(state, scope, arg)) orelse return null;
+                        const s = (try constValueToString(state, val)) orelse return null;
+                        try parts.append(alloc, s);
+                    }
+                    const joined = try std.mem.join(alloc, "", parts.items);
                     return .{ .string = joined };
                 }
             }

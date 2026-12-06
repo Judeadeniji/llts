@@ -186,7 +186,8 @@ fn stringLiteralNode(self: *Parser, value: []const u8, loc: ast.Location) ParseE
     } });
 }
 
-/// Parse a fenced template token and desugar to a left-folded `@concat(0, …, …)` chain.
+/// Parse a fenced template token and desugar it to a single `@interpolate(...)`
+/// call over the text and hole pieces.
 pub fn parseTemplate(self: *Parser, token: ctx.Token) ParseError!*Node {
     _ = self.advance(); // consume .template
     const parts = token.template_parts orelse {
@@ -231,40 +232,25 @@ pub fn parseTemplate(self: *Parser, token: ctx.Token) ParseError!*Node {
     if (pieces.items.len == 0) {
         return stringLiteralNode(self, "", base_loc);
     }
-    // Pure text → string literal(s). Any `${…}` → `@concat(0, "", …)` so a lone
-    // hole still yields a string (`${n}` → `@concat(0, "", n)`).
-    if (pieces.items.len == 1 and !has_hole) {
+    // Pure text is already a string literal. Any `${…}` becomes one
+    // `@interpolate(…)` call over every piece, so a lone hole still yields a
+    // string (`${n}` → `@interpolate(n)`).
+    if (!has_hole) {
         return pieces.items[0];
     }
-
-    var acc = if (has_hole)
-        try stringLiteralNode(self, "", base_loc)
-    else
-        pieces.items[0];
-    const start: usize = if (has_hole) 0 else 1;
-    for (pieces.items[start..]) |right| {
-        acc = try concatCallNode(self, acc, right, base_loc);
-    }
-    return acc;
+    return interpolateCallNode(self, pieces.items, base_loc);
 }
 
-/// `@concat(0, left, right)` — `0` selects the current frame-backed concat
-/// path until allocation moves to the standard library.
-fn concatCallNode(self: *Parser, left: *Node, right: *Node, loc: ast.Location) ParseError!*Node {
+/// `@interpolate(piece1, piece2, …)` — internal lowering for template
+/// interpolation. The intrinsic is not spellable in source.
+fn interpolateCallNode(self: *Parser, pieces: []*Node, loc: ast.Location) ParseError!*Node {
     const callee = try self.create(.{ .primary = .{
-        .name = try self.dupe("@concat"),
+        .name = try self.dupe("@interpolate"),
         .kind = .identifier,
         .loc = loc,
     } });
-    const zero = try self.create(.{ .literal = .{
-        .value = try self.dupe("0"),
-        .literal_type = .number,
-        .loc = loc,
-    } });
-    const args = try self.arena.alloc(*Node, 3);
-    args[0] = zero;
-    args[1] = left;
-    args[2] = right;
+    const args = try self.arena.alloc(*Node, pieces.len);
+    @memcpy(args, pieces);
     return self.create(.{ .call = .{
         .callee = callee,
         .args = args,

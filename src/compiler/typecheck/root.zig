@@ -2724,11 +2724,11 @@ fn inferBinaryExpr(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAlloc,
     }
     if (std.mem.eql(u8, op, "+")) {
         if (ir.isByteSlice(l) or ir.isByteSlice(r) or l == .str_lit or r == .str_lit or isStringBufferPtr(l) or isStringBufferPtr(r)) {
-            // String `+` no longer allocates. Use `@concat(allocator, a, b)`
-            // (frame-backed) or `@concat(buffer, a, b)` (writes into a `@new` buffer).
+            // String `+` is rejected: build strings with a template literal or
+            // `std/buffer` instead of implicit allocation.
             return compiler_errors.compileFailFmt(
                 state,
-                "string concatenation requires @concat(allocator, a, b) or @concat(buffer, a, b); '+' no longer concatenates strings",
+                "'+' does not join strings; use a template literal or std/buffer",
                 .{},
             );
         }
@@ -2895,6 +2895,40 @@ fn inferMemberExpr(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAlloc,
     return ir.TUnknown;
 }
 
+/// Reject a constant index that is provably outside a fixed sequence's length
+/// at compile time. Dynamic or non-foldable indices keep the runtime check.
+fn checkConstIndexBounds(state: *state_mod.CompilerState, len: usize, index_node: *ast.Node, what: []const u8) TypecheckError!void {
+    const ci = evalUntypedInt(state, index_node) orelse return;
+    const n: i128 = @intCast(len);
+    if (ci < 0 or ci >= n) {
+        return compiler_errors.compileFailFmt(state, "Index {d} out of bounds for {s} of length {d}", .{ ci, what, len });
+    }
+}
+
+/// Same for slice ranges on a fixed sequence; missing start/end mean `0`/`len`.
+/// If a supplied bound is not compile-time constant, skip the check and let the
+/// emitted runtime trap handle it.
+fn checkConstSliceBounds(state: *state_mod.CompilerState, len: usize, start_node: ?*ast.Node, end_node: ?*ast.Node, what: []const u8) TypecheckError!void {
+    var lo: i128 = 0;
+    if (start_node) |n| lo = evalUntypedInt(state, n) orelse return;
+    var hi: i128 = @intCast(len);
+    if (end_node) |n| hi = evalUntypedInt(state, n) orelse return;
+    const n: i128 = @intCast(len);
+    if (lo < 0 or hi < lo or hi > n) {
+        return compiler_errors.compileFailFmt(state, "Slice [{d}..{d}] out of bounds for {s} of length {d}", .{ lo, hi, what, len });
+    }
+}
+
+/// Byte length of a string literal expression, if it is one. A template made
+/// only of text is parsed to the same `.literal` node, so it is covered too.
+fn stringLiteralLen(node: *ast.Node) ?usize {
+    return switch (node.*) {
+        .literal => |lit| if (lit.literal_type == .string) lit.value.len else null,
+        .unary => |u| if (std.mem.eql(u8, u.operator, "const")) stringLiteralLen(u.arg) else null,
+        else => null,
+    };
+}
+
 fn inferIndexExpr(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAlloc, idx: ast.Index) TypecheckError!ir.Type {
     const obj_rec = try inferExprRec(state, env, ta, idx.object);
     if (!obj_rec.ok) return ir.TUnknown;
@@ -2911,6 +2945,11 @@ fn inferIndexExpr(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAlloc, 
             if (!ir.involvesUnknown(e)) try requireAssignFrom(state, e, ir.TInt, "slice end", end_node);
         }
         if (obj == .array) {
+            if (obj.array.length) |len| {
+                try checkConstSliceBounds(state, len, idx.index, idx.end, "array");
+            } else if (stringLiteralLen(idx.object)) |len| {
+                try checkConstSliceBounds(state, len, idx.index, idx.end, "string");
+            }
             const is_const_view = obj.array.is_const or env.anyConstPlaceRoot(idx.object) != null;
             return try ta.arrayType(obj.array.elem.*, null, is_const_view);
         }
@@ -2925,7 +2964,14 @@ fn inferIndexExpr(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAlloc, 
     };
     const i = try inferExpr(state, env, ta, start_node);
     if (!ir.involvesUnknown(i)) try requireAssignFrom(state, i, ir.TInt, "index", start_node);
-    if (obj == .array) return obj.array.elem.*;
+    if (obj == .array) {
+        if (obj.array.length) |len| {
+            try checkConstIndexBounds(state, len, start_node, "array");
+        } else if (stringLiteralLen(idx.object)) |len| {
+            try checkConstIndexBounds(state, len, start_node, "string");
+        }
+        return obj.array.elem.*;
+    }
     if (obj == .tuple) {
         if (try constIntIndex(idx.index.?)) |ci| {
             if (ci < 0 or ci >= obj.tuple.len) {

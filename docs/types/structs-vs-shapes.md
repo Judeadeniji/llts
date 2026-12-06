@@ -271,8 +271,8 @@ and the first parameter is the receiver:
 
 pub @func main() {
     $c = Counter { count: 10 };
-    $u = c.add(5);  # value receiver: returns a new Counter
-    c.bump();       # pointer receiver: mutates c
+    $u = c.add(5);  # unannotated `self` is `*Counter`: returns a new Counter
+    c.bump();       # explicit pointer receiver: mutates c
     print(u.count, c.count);
 }
 ```

@@ -194,6 +194,12 @@ pub const Parser = struct {
 
     pub fn synchronize(self: *Parser) void {
         _ = self.advance();
+        // If the failing token was the statement terminator itself, the next
+        // token already starts a fresh statement: resume there instead of
+        // scanning ahead to that statement's own semicolon.
+        if (self.previous()) |prev| {
+            if (prev.type == .delimiter and prev.delim == .semicolon) return;
+        }
         // Nesting of `()` / `[]` from the error forward. Closers at depth 0
         // belong to an outer construct (call, index, block) — leave them.
         var group_depth: i32 = 0;
@@ -229,6 +235,8 @@ pub const Parser = struct {
                 }
             }
             if (group_depth == 0 and next.type == .keyword and next.word == .@"return") return;
+            // `$name` only opens a declaration, so it starts a new statement.
+            if (group_depth == 0 and next.type == .v_register) return;
 
             _ = self.advance();
             if (next.type == .delimiter) {

@@ -10,7 +10,7 @@ const compiler_map = std.StaticStringMap(void).initComptime(.{
     // Intrinsics (see docs/intrinsics.md)
     .{ "asm", {} }, .{ "as", {} }, .{ "typeOf", {} }, .{ "isError", {} }, .{ "sizeOf", {} }, .{ "alignOf", {} },
     .{ "zeroed", {} }, .{ "nameOf", {} }, .{ "fieldCount", {} }, .{ "fieldName", {} }, .{ "fieldType", {} },
-    .{ "fieldOffset", {} }, .{ "addrOf", {} }, .{ "concat", {} }, .{ "sliceOf", {} }, .{ "bytesOf", {} },
+    .{ "fieldOffset", {} }, .{ "addrOf", {} }, .{ "sliceOf", {} }, .{ "bytesOf", {} },
     .{ "fromBytes", {} }, .{ "ptrFromInt", {} }, .{ "memcpy", {} }, .{ "memset", {} }, .{ "fail", {} },
     // Cast helpers recognized by analyze (even when not fully intrinsic-backed)
     .{ "constCast", {} }, .{ "alignCast", {} },

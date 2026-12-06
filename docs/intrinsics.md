@@ -26,7 +26,6 @@ Compiler intrinsics are built-in hooks recognized directly by the LLTS compiler 
 | [`@fromBytes`](#frombytes) | 2 | Native | View a byte slice as a slice of records |
 | [`@memcpy`](#memcpy) | 2 | Native | Copy a buffer into another, wholesale |
 | [`@memset`](#memset) | 2 | Native | Fill a buffer with one element value |
-| [`@concat`](#concat) | 3 | Native | String and byte span concatenation |
 | [`@fail`](#fail) | 1 | Compile-time | Fail compilation with a message |
 | [`@extern`](#extern) | — | Native | External C symbol binding declaration |
 | [`@new`](#new) | — | Removed | Use `std/mem` (`alloc.create` / `alloc_slice`) |
@@ -383,22 +382,7 @@ Writes one element value across a whole buffer:
 
 ---
 
-## 6. Strings & Concatenation
-
-### `@concat`
-Concatenates strings or stringified expressions:
-
-```lls
-$greeting = @concat(0, "Hello, ", "World!");
-```
-
-- **Signature:** `@concat(dest_placeholder, a, b)`
-- **Return Type:** `string` (`[]byte`).
-- Stringifies operands `a` and `b` and produces a combined byte slice. Cannot stringify `void`, `never`, or `type`.
-
----
-
-## 7. External Interop
+## 6. External Interop
 
 ### `@extern`
 Declares an external C function or data symbol for linking. Extern declarations are file-scope only and are resolved by the native backend.
@@ -445,7 +429,7 @@ Fixed arguments are checked against the declared C type. For variadic calls, tra
 
 ---
 
-## 8. Legacy Allocations
+## 7. Legacy Allocations
 
 ### `@new` *(Removed)*
 Former heap/arena allocation hook. The compiler **rejects** `@new`. Allocate through the standard library instead:

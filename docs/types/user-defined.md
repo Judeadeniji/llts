@@ -103,14 +103,14 @@ While grammatically accepted by the parser, double typing is redundant boilerpla
 
 Methods are declared inside the `@struct` body with `@func`. Instance methods are **module-private by default**; mark them `pub` for cross-module calls. Modifier order is optional `pub`, optional `static`, then `@func`. **`static` methods are always public** — write `static @func` (a leading `pub` is redundant).
 
-1. **Value receiver (`self`):** Reads (or works with a copy of) the instance. Use when the method does not need to mutate the caller's value through `self`:
+1. **Default receiver (`self`):** An unannotated `self` is a pointer receiver (`*StructName`). Reads go through the caller's instance, and writes mutate it in place — the same as spelling `self: *StructName`:
    ```lls
    pub @func len(self): f64 {
        return (self.x * self.x + self.y * self.y) ** 0.5;
    }
    ```
 
-2. **Pointer receiver (`self: *StructName`):** In-place mutation of non-`readonly` fields:
+2. **Explicit pointer receiver (`self: *StructName`):** Identical to the default; writing it out documents in-place mutation of non-`readonly` fields:
    ```lls
    pub @func translate(self: *Point, dx: f64, dy: f64) {
        self.x = self.x + dx;
@@ -119,7 +119,14 @@ Methods are declared inside the `@struct` body with `@func`. Instance methods ar
    ```
    Assigning a `readonly` field through `self` is still a compile error.
 
-3. **Static / associated (`static @func`):** A type-level constructor or helper — always cross-module visible. Call it on the type, not a value — including generic instances. `self` is not allowed on static methods:
+3. **Value receiver (`self: StructName`):** The struct is copied onto the callee's frame, so reads and writes leave the caller's value untouched:
+   ```lls
+   pub @func offset(self: Point, dx: f64): Point {
+       return Point { x: self.x + dx, y: self.y };
+   }
+   ```
+
+4. **Static / associated (`static @func`):** A type-level constructor or helper — always cross-module visible. Call it on the type, not a value — including generic instances. `self` is not allowed on static methods:
    ```lls
    static @func init(a: Allocator): List(T) {
        return List(T){ allocator: a };

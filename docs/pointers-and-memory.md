@@ -268,9 +268,9 @@ $next_ptr: *Node = head.next.?;
 
 ---
 
-## 7. Methods & Receiver Modes (`self` vs `self: *T`)
+## 7. Methods & Receiver Modes (`self` vs `self: T`)
 
-Struct methods define whether they operate on an immutable copy or an in-place mutable reference:
+An unannotated `self` is a pointer receiver (`*StructName`), so the method operates on the caller's instance. Annotate it as `self: StructName` to receive an immutable copy instead:
 
 ```llts
 @struct Counter {

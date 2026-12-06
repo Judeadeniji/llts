@@ -20,7 +20,7 @@ Welcome to the documentation for LLTS — a small systems language with a compac
   Checked arithmetic traps, modular wrapping (`+%`, `-%`, `*%`), power (`^`/`**`), bitwise operators & shift ranges (`0..63`), boolean logic, null-coalescing (`??`), pipes (`|>`), and the complete 14-level precedence table.
 
 - [**Strings & Multiline Templates**](strings-and-templates.md)  
-  The `string` immutable byte slice type, character escapes, multiline fenced templates (`` ```...``` ``), string interpolation (`${expr}`), `.len`, string slicing, and concatenation via `@concat`.
+  The `string` immutable byte slice type, character escapes, multiline fenced templates (`` ```...``` ``), string interpolation (`${expr}`), `.len`, and string slicing.
 
 - [**Strings, Arrays, Slices & Tuples**](sequences.md)  
   In-depth architectural guide to linear collections: sized arrays (`[N]T`), fat-pointer slices (`[]T`), strings, heterogeneous tuples (`[A, B]`), bounds safety, bidirectional literal propagation, in-place slice mutation, and escape analysis.
@@ -45,7 +45,7 @@ Welcome to the documentation for LLTS — a small systems language with a compac
   Comprehensive guide to statements and expressions: `@if` (value-producing, captures), `@switch` pattern matching, labeled switch continue (`continue :lbl`), `@for` (range, condition, iter), labels, and `break`/`continue`/`return`.
 
 - [**Functions & Methods**](functions.md)  
-  Function declarations (`@func`), entry point (`pub @func main`), parameter conventions, variadics (`...args`), struct methods with value and pointer receivers (`self` vs `self: *T`), first-class function values and closures, the pipe operator (`|>`), and compile-time type functions.
+  Function declarations (`@func`), entry point (`pub @func main`), parameter conventions, variadics (`...args`), struct methods with default pointer receivers and explicit value receivers (`self` vs `self: T`), first-class function values and closures, the pipe operator (`|>`), and compile-time type functions.
 
 - [**Functional Programming & The Pipe Operator**](functional-and-pipes.md)  
   First-class function types (`@func(...)`), function variables, higher-order functions, closures and captures, the pipe operator (`|>`), chaining syntax, precedence, method pipes, and zero-cost backend lowering.
@@ -57,13 +57,13 @@ Welcome to the documentation for LLTS — a small systems language with a compac
   Frame-local region memory allocation, compile-time escape analysis preventing dangling frame references, auto-cloning scalar structs, deterministic scope cleanups (`defer` and `errdefer`), and pointer rules (`*T`, `&`).
 
 - [**Pointers & Memory Mechanics**](pointers-and-memory.md)  
-  Aggregate-only pointers (`*T`, `?*T`), automatic dereferencing (`ptr.field`, `ptr[i]`), address-of rules (`&`), value copying vs pointer aliasing, method receiver modes (`self` vs `self: *T`), `@addrOf` reflection, and strict frame escape analysis.
+  Aggregate-only pointers (`*T`, `?*T`), automatic dereferencing (`ptr.field`, `ptr[i]`), address-of rules (`&`), value copying vs pointer aliasing, method receiver modes (`self` pointer by default vs `self: T` value), `@addrOf` reflection, and strict frame escape analysis.
 
 - [**Metaprogramming & Compile-Time Evaluation**](metaprogramming.md)  
   Compile-time type reflection (`@typeOf`, `@sizeOf`, `@nameOf`), explicit casting (`@as`), generic type functions (`@func Opt(T: type): type`), generic functions with monomorphization, and constant evaluation via `@comptime`.
 
 - [**Compiler Intrinsics**](intrinsics.md)  
-  Exhaustive reference of all `@`-prefixed builtins: `@import`, `@asm`, `@as`, `@typeOf`, `@sizeOf`, `@nameOf`, `@isError`, `@addrOf`, `@concat`, `@extern` (allocation lives in `std/mem`).
+  Exhaustive reference of all `@`-prefixed builtins: `@import`, `@asm`, `@as`, `@typeOf`, `@sizeOf`, `@nameOf`, `@isError`, `@addrOf`, `@extern` (allocation lives in `std/mem`).
 
 - [**Modules & Organization**](modules.md)  
   Multi-file project architecture, `@import` path rules (`./`, `std/…`, bare package names), `llts.mod` path dependencies, the `pub` visibility modifier, imported types/methods, circular dependency detection, and diagnostic import stacks.

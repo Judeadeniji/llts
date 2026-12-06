@@ -221,12 +221,12 @@ Structs group fields and define methods:
     x: f64;
     y: f64;
 
-    # Value receiver (copies or reads fields)
+    # Unannotated `self` is a pointer receiver (*Vector2)
     @func length(self): f64 {
         return (self.x * self.x + self.y * self.y) ** 0.5;
     }
 
-    # Pointer receiver (modifies the caller's struct in-place)
+    # Explicit pointer receiver (modifies the caller's struct in-place)
     @func scale(self: *Vector2, factor: f64) {
         self.x = self.x * factor;
         self.y = self.y * factor;

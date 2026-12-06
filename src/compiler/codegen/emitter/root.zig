@@ -8,7 +8,7 @@
 //!   - Entry wrapper → `pub fn main()` wiring Context + the LLTS-owned trap sink
 //!
 //! Supported subset: functions, returns, locals, scalar arithmetic,
-//! comparisons, string concatenation, `print`, structured `@if`, scalar
+//! comparisons, string interpolation, `print`, structured `@if`, scalar
 //! `@switch`, loops, aggregates (structs/arrays/slices/optionals/pointers),
 //! error values and unions, struct methods (pointer and by-value `self`),
 //! and `@import` modules (qualified calls, structs, and globals). Calls are
