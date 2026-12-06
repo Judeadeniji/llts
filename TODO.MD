@@ -50,7 +50,7 @@ Zig implementation. The TypeScript prototype/reference is [`llts-js`](../llts-js
 - [x] `std/io` stream shapes (`Reader`/`Writer`/`Flusher`/`Seeker`/`Closer`) + `IoError`; design note `docs/design/streams.md`.
 - [x] `std/io` path open/create, buffered Reader/Writer adapters, print helpers on `IoError`.
 - [x] `std/log`: leveled text logging onto a `Writer`.
-- [ ] `std/math`: still to rebuild on the syscall/base layer.
+- [ ] `std/math`: still to rebuild on the syscall/base layer ([#43](https://github.com/Judeadeniji/llts/issues/43)).
 - [x] `std/slog`: structured `Record` builder on the stream `Writer` (logfmt-ish fields; shares `std/log` levels).
 
 ### Tooling
@@ -145,7 +145,7 @@ Tracked remaining emitter gaps:
 - [x] **Closure environments and devirtualization** — non-escaping closures get a stack-allocated `lls_env_<id>` seeded at their declaration and direct calls through `lls_closure_fn_<id>`; escaping closures get immortal environments; immediate invocation of a closure literal is supported. Commits: `d3c2bf8`, `98f2629`. Tests: `tests/suite/pipeline_test.zig`.
 - [x] **Standard library modules (`std/*`)** — shipped on main: `core`, `syscall` (+ area modules), `mem` (+ pages/bump/arena/heap/alloc), `list`, `buffer`, `map`, `string`, `fmt`, `io`. Remaining gaps under P2 / std roadmap (hashed map, math/log/slog, io helpers).
 - [x] **Printing pointers and nested aggregates** — struct values, struct pointers, nested struct fields, and aggregates containing structs are printed as Node.js/Bun-compatible objects with struct name prefix and field indentation; pointer values to structs are dereferenced and formatted recursively; arrays containing structs format each element as an object. Tests: `tests/55_emit_zig.test.ts`.
-- [ ] **Standalone library compilation mode** — compiling modules without `pub @func main()` fails with an entry-point requirement (`examples/import_test_lib.lls`). Solution: support library/module emission mode in `emit-zig`.
+- [ ] **Standalone library compilation mode** — [`#41`](https://github.com/Judeadeniji/llts/issues/41); compiling modules without `pub @func main()` fails with an entry-point requirement (`examples/import_test_lib.lls`). Solution: support library/module emission mode in `emit-zig`.
 
 ### Documentation Gaps
 
@@ -184,11 +184,11 @@ Discrepancies where current documentation in `docs/` differs from compiler capab
 
 - [x] **`std/string`, `std/fmt`, `std/io`** — rebuilt on syscall + alloc; stream shapes + path open + buffered adapters landed.
 - [x] **`std/io` thin helpers** — `read_all` / `read_line` on `Reader`, `FixedWriter`, noop `discard_flusher` (shape-first; see `docs/design/streams.md`).
-- [ ] **Hashed `std/map`** — upgrade from O(n) linear `==` scan to a typed open-addressing hash map on the allocator API.
-- [ ] **`std/math`** — `min`, `max`, `abs`, `floor`, `ceil`, etc. as library code.
+- [ ] **Hashed `std/map`** — [`#42`](https://github.com/Judeadeniji/llts/issues/42); upgrade from O(n) linear `==` scan to a typed open-addressing hash map on the allocator API.
+- [ ] **`std/math`** — [`#43`](https://github.com/Judeadeniji/llts/issues/43); `min`, `max`, `abs`, `floor`, `ceil`, etc. as library code.
 - [x] **`std/log`** — leveled text logging onto a `Writer`.
 - [x] **`std/slog`** — structured fields on the same `Writer` surface (`std/slog.lls`: `Logger` / `Record`, logfmt-ish attrs, swallow I/O errors).
-- [ ] **Bare std imports + `std.lls` barrel** — drop the `std/` import prefix; resolve bare names to the library root after package/same-package miss; add `std.lls` that re-exports the public surface. Wide rename across std, tests, examples, docs.
+- [ ] **Bare std imports + `std.lls` barrel** — [`#44`](https://github.com/Judeadeniji/llts/issues/44); drop the `std/` import prefix; resolve bare names to the library root after package/same-package miss; add `std.lls` that re-exports the public surface. Wide rename across std, tests, examples, docs.
 
 ### P2b — Packages
 
