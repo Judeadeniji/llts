@@ -30,11 +30,11 @@ pub fn scan(allocator: std.mem.Allocator, source: []const u8, path: []const u8) 
 
 pub fn deinitScanResult(result: *ScanResult) void {
     for (result.tokens.items) |t| {
-        if (t.type == .string or t.type == .template) {
-            result.allocator.free(t.value);
-        }
+        if (t.owned_value) result.allocator.free(t.value);
         if (t.template_parts) |parts| {
-            for (parts) |p| result.allocator.free(p.value);
+            for (parts) |p| {
+                if (p.owned_value) result.allocator.free(p.value);
+            }
             result.allocator.free(parts);
         }
     }

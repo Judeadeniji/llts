@@ -142,12 +142,12 @@ pub fn scanTemplate(self: *ctx.Scanner) ctx.ScanError!void {
 
     const body = self.source[body_start..body_end];
     const body_line = open_line + 1;
-    const owned_body = self.allocator.dupe(u8, body) catch return error.OutOfMemory;
-    errdefer self.allocator.free(owned_body);
 
     var parts: std.ArrayList(tokens.TemplatePart) = .empty;
     defer {
-        for (parts.items) |p| self.allocator.free(p.value);
+        for (parts.items) |p| {
+            if (p.owned_value) self.allocator.free(p.value);
+        }
         parts.deinit(self.allocator);
     }
 
@@ -156,7 +156,8 @@ pub fn scanTemplate(self: *ctx.Scanner) ctx.ScanError!void {
     const owned_parts = parts.toOwnedSlice(self.allocator) catch return error.OutOfMemory;
     parts = .empty;
 
-    try self.pushTemplateToken(owned_body, owned_parts, open_col, open_line);
+    // Body and part text/holes borrow from `source`; only the parts slice is owned.
+    try self.pushTemplateToken(body, owned_parts, open_col, open_line, false);
 }
 
 fn splitTemplateParts(
@@ -177,11 +178,10 @@ fn splitTemplateParts(
         if (body[i] == '$' and i + 1 < body.len and body[i + 1] == '{') {
             if (i > text_start) {
                 const raw = body[text_start..i];
-                const owned = self.allocator.dupe(u8, raw) catch return error.OutOfMemory;
                 const p = posInBody(body, text_start, body_line);
                 try out.append(self.allocator, .{
                     .is_hole = false,
-                    .value = owned,
+                    .value = raw,
                     .line = p.line,
                     .column = p.column,
                 });
@@ -237,10 +237,9 @@ fn splitTemplateParts(
                 );
             }
             const hole_src = body[hole_off..i];
-            const owned_hole = self.allocator.dupe(u8, hole_src) catch return error.OutOfMemory;
             try out.append(self.allocator, .{
                 .is_hole = true,
-                .value = owned_hole,
+                .value = hole_src,
                 .line = hole_pos.line,
                 .column = hole_pos.column,
             });
@@ -253,21 +252,19 @@ fn splitTemplateParts(
 
     if (text_start < body.len) {
         const raw = body[text_start..];
-        const owned = self.allocator.dupe(u8, raw) catch return error.OutOfMemory;
         const p = posInBody(body, text_start, body_line);
         try out.append(self.allocator, .{
             .is_hole = false,
-            .value = owned,
+            .value = raw,
             .line = p.line,
             .column = p.column,
         });
     }
 
     if (out.items.len == 0) {
-        const owned = self.allocator.dupe(u8, "") catch return error.OutOfMemory;
         try out.append(self.allocator, .{
             .is_hole = false,
-            .value = owned,
+            .value = "",
             .line = open_line,
             .column = 1,
         });

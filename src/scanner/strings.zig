@@ -31,6 +31,32 @@ pub fn scanString(self: *ctx.Scanner) ctx.ScanError!void {
     const quote = self.advance();
     const col = self.column - 1;
     const line = self.line;
+    const content_start = self.pos;
+
+    // Fast path: no escapes → borrow the source slice (parser dupes into its arena).
+    var i = self.pos;
+    while (i < self.source.len) : (i += 1) {
+        const c = self.source[i];
+        if (c == quote) {
+            const raw = self.source[content_start..i];
+            // Advance scanner state to the closing quote, then consume it.
+            while (self.pos < i) _ = self.advance();
+            _ = self.advance(); // closing quote
+            try self.pushToken(.string, raw, col, line);
+            return;
+        }
+        if (c == '\n') {
+            while (self.pos < i) _ = self.advance();
+            return fail(self, quote, error.MultilineString, "Multiline strings are not supported; write '\\n' escapes instead");
+        }
+        if (c == '\\') break;
+    }
+    if (i >= self.source.len) {
+        while (self.pos < self.source.len) _ = self.advance();
+        return fail(self, quote, error.UnterminatedString, "Unterminated string literal; add a closing quote");
+    }
+
+    // Slow path: cook escapes into an owned buffer.
     var buf: std.ArrayList(u8) = .empty;
     defer buf.deinit(self.allocator);
 
@@ -65,8 +91,8 @@ pub fn scanString(self: *ctx.Scanner) ctx.ScanError!void {
                 },
                 'u' => {
                     var cp: u32 = 0;
-                    var i: usize = 0;
-                    while (i < 4) : (i += 1) {
+                    var ui: usize = 0;
+                    while (ui < 4) : (ui += 1) {
                         const ch = self.peek(0) orelse return fail(self, quote, error.UnterminatedString, "Unterminated Unicode escape sequence; expected 4 hex digits");
                         const h = hexVal(ch) orelse return fail(self, quote, error.InvalidEscapeSequence, "Invalid Unicode escape sequence '\\uNNNN'; expected 4 hex digits");
                         _ = self.advance();
@@ -83,8 +109,8 @@ pub fn scanString(self: *ctx.Scanner) ctx.ScanError!void {
                 },
                 'U' => {
                     var cp: u32 = 0;
-                    var i: usize = 0;
-                    while (i < 8) : (i += 1) {
+                    var Ui: usize = 0;
+                    while (Ui < 8) : (Ui += 1) {
                         const ch = self.peek(0) orelse return fail(self, quote, error.UnterminatedString, "Unterminated Unicode escape sequence; expected 8 hex digits");
                         const h = hexVal(ch) orelse return fail(self, quote, error.InvalidEscapeSequence, "Invalid Unicode escape sequence '\\UNNNNNNNN'; expected 8 hex digits");
                         _ = self.advance();
@@ -137,5 +163,5 @@ pub fn scanString(self: *ctx.Scanner) ctx.ScanError!void {
     if (self.peek(0) == null) return fail(self, quote, error.UnterminatedString, "Unterminated string literal; add a closing quote");
     _ = self.advance();
     const final_str = try buf.toOwnedSlice(self.allocator);
-    try self.pushToken(.string, final_str, col, line);
+    try self.pushTokenOwned(.string, final_str, col, line, true);
 }

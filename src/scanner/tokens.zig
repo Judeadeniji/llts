@@ -156,6 +156,8 @@ pub const TemplatePart = struct {
     value: []const u8,
     line: u32,
     column: u32,
+    /// When true, `value` was allocated by the scanner and must be freed.
+    owned_value: bool = false,
 };
 
 pub const Token = struct {
@@ -168,6 +170,9 @@ pub const Token = struct {
     delim: Delim = .none,
     op: Op = .none,
     word: Word = .none,
+    /// When true, `value` was allocated by the scanner (cooked strings /
+    /// template bodies that could not borrow from source) and must be freed.
+    owned_value: bool = false,
 };
 
 pub const ScanResult = struct {
