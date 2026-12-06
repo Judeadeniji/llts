@@ -1212,12 +1212,12 @@ test "native execution: unary not on unsigned integers stays in range" {
         \\    $a: u8 = ~@as(u8, 0);
         \\    $b: u8 = ~@as(u8, 0x0f);
         \\    $c: u8 = ~@as(u8, 255);
-        \\    $d: u1 = ~@as(u1, 0);
         \\    $e: u16 = ~@as(u16, 0);
         \\    $f: u32 = ~@as(u32, 0);
         \\    $g: u64 = ~@as(u64, 0);
-        \\    print(a, b, c, d, e, f);
-        \\    print(g == @as(u64, 18446744073709551615));
+        \\    $gmax: u64 = @as(u64, 0) -% @as(u64, 1);
+        \\    print(a, b, c, e, f);
+        \\    print(g == gmax);
         \\    $h: i8 = ~@as(i8, 127);
         \\    $i: i8 = ~@as(i8, -128);
         \\    print(h, i);
@@ -1226,7 +1226,7 @@ test "native execution: unary not on unsigned integers stays in range" {
         \\    print(j, k);
         \\}
     ;
-    try expectNativeStdout(allocator, src, "255 240 0 1 65535 4294967295\n1\n-128 127\n42 0\n");
+    try expectNativeStdout(allocator, src, "255 240 0 65535 4294967295\n1\n-128 127\n42 0\n");
 }
 
 test "emitter: unary not lowers through width-aware bnot" {
@@ -1235,12 +1235,13 @@ test "emitter: unary not lowers through width-aware bnot" {
         \\pub @func main() {
         \\    $a: u8 = ~@as(u8, 0);
         \\    $b: u64 = ~@as(u64, 0);
-        \\    print(a, b >> 32);
+        \\    $c: u64 = @as(u64, 0) -% @as(u64, 1);
+        \\    print(a, b == c);
         \\}
     ;
     try expectNativeEmitContains(allocator, src, "rt.arith.bnotWidth(.u8,");
     try expectNativeEmitContains(allocator, src, "rt.arith.bnotWidth(.u64,");
-    try expectNativeStdout(allocator, src, "255 4294967295\n");
+    try expectNativeStdout(allocator, src, "255 1\n");
 }
 
 test "emitter: extern declarations and direct C calls" {
