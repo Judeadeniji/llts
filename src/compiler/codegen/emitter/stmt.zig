@@ -1646,6 +1646,100 @@ fn leaksFrame(s: *LeakScan, node: *ast_mod.Node) bool {
     }
 }
 
+/// Conservative: could evaluating `node` add bytes to the frame arena?
+///
+/// Used only to skip the per-iteration watermark when there is nothing to
+/// reclaim. A scalar-only loop should not pay for a rewind it never needs.
+/// Unknown shapes answer `true`; a false negative would let allocations
+/// accumulate, while a false positive only costs a cheap watermark.
+fn mayAllocateFrame(self: *Emitter, node: *ast_mod.Node) bool {
+    switch (node.*) {
+        // Places and constants do not allocate on their own; the context that
+        // consumes them (declaration, assignment, call, return) checks the
+        // value type.
+        .literal, .primary => {},
+        else => if (self.recordedType(node)) |t| {
+            if (!irIsFrameFree(t)) return true;
+        },
+    }
+    switch (node.*) {
+        .call, .function_decl, .struct_init, .array_literal => return true,
+        .unary => |u| {
+            // `&x` can require a frame cell (non-escaping) or an immortal box.
+            if (std.mem.eql(u8, u.operator, "&")) return true;
+            return mayAllocateFrame(self, u.arg);
+        },
+        .declaration => |d| {
+            const t = self.recordedType(d.value) orelse return true;
+            if (!irIsFrameFree(t)) return true;
+            return mayAllocateFrame(self, d.value);
+        },
+        .assignment => |a| {
+            const t = self.recordedType(a.right) orelse return true;
+            if (!irIsFrameFree(t)) return true;
+            return mayAllocateFrame(self, a.right) or mayAllocateFrame(self, a.left);
+        },
+        .return_expr => |r| {
+            if (r.return_value) |v| {
+                const t = self.recordedType(v) orelse return true;
+                if (!irIsFrameFree(t)) return true;
+                return mayAllocateFrame(self, v);
+            }
+            return false;
+        },
+        .break_expr => |b| {
+            if (b.value) |v| {
+                const t = self.recordedType(v) orelse return true;
+                if (!irIsFrameFree(t)) return true;
+                return mayAllocateFrame(self, v);
+            }
+            return false;
+        },
+        .continue_expr => |c| {
+            if (c.value) |v| {
+                const t = self.recordedType(v) orelse return true;
+                if (!irIsFrameFree(t)) return true;
+                return mayAllocateFrame(self, v);
+            }
+            return false;
+        },
+        .binary => |b| return mayAllocateFrame(self, b.left) or mayAllocateFrame(self, b.right),
+        .member => |m| return mayAllocateFrame(self, m.object),
+        .index => |ix| {
+            if (mayAllocateFrame(self, ix.object)) return true;
+            if (ix.index) |v| if (mayAllocateFrame(self, v)) return true;
+            if (ix.end) |v| if (mayAllocateFrame(self, v)) return true;
+            return false;
+        },
+        .block => |b| {
+            for (b.statements) |st| if (mayAllocateFrame(self, st)) return true;
+            return false;
+        },
+        .if_expr => |i| {
+            if (mayAllocateFrame(self, i.condition)) return true;
+            if (i.pipe_value) |v| if (mayAllocateFrame(self, v)) return true;
+            if (mayAllocateFrame(self, i.body)) return true;
+            return if (i.else_body) |e| mayAllocateFrame(self, e) else false;
+        },
+        .switch_expr => |sw| {
+            if (mayAllocateFrame(self, sw.condition)) return true;
+            for (sw.prongs) |prong| if (mayAllocateFrame(self, prong.body)) return true;
+            return false;
+        },
+        .for_expr => |f| return mayAllocateFrame(self, f.expr) or mayAllocateFrame(self, f.body),
+        .defer_stmt => |d| return mayAllocateFrame(self, d.body),
+        .try_expr => |t| return mayAllocateFrame(self, t.expression),
+        .unwrap_expr => |u| return mayAllocateFrame(self, u.expression),
+        .comptime_expr => |ce| return mayAllocateFrame(self, ce.expr),
+        else => return false,
+    }
+}
+
+fn loopBodyMayAllocateFrame(self: *Emitter, body: *const ast_mod.Block) bool {
+    for (body.statements) |st| if (mayAllocateFrame(self, st)) return true;
+    return false;
+}
+
 fn loopBodyRewindable(self: *Emitter, body: *const ast_mod.Block) bool {
     var s = LeakScan{ .emitter = self };
     for (body.statements) |st| collectBodyDecls(&s, st);
@@ -1654,9 +1748,11 @@ fn loopBodyRewindable(self: *Emitter, body: *const ast_mod.Block) bool {
 }
 
 /// Emit a loop body, giving each iteration its own frame watermark when that
-/// is provably safe (see the notes above).
+/// is provably safe (see the notes above). Bodies that cannot touch the frame
+/// are left alone: there is nothing to reclaim and the watermark is pure
+/// per-iteration overhead.
 fn emitLoopBodyStatements(self: *Emitter, body: *const ast_mod.Block) !void {
-    if (loopBodyRewindable(self, body)) {
+    if (loopBodyMayAllocateFrame(self, body) and loopBodyRewindable(self, body)) {
         self.counter += 1;
         try self.writeIndent();
         try self.writer.print("const lls_lm_{d} = ctx.enterFrame();\n", .{self.counter});

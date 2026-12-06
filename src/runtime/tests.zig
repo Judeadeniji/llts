@@ -279,6 +279,27 @@ test "context: alignment" {
     try testing.expectEqual(@as(usize, 16), @intFromPtr(d.ptr) - @intFromPtr(c.ptr));
 }
 
+test "context: zero-length allocations are aligned and allocation-free" {
+    var ctx = try Context.init(.{
+        .allocator = testing.allocator,
+        .frame_capacity = 64,
+        .immortal_capacity = 64,
+    });
+    defer ctx.deinit();
+
+    const f = try ctx.allocFrame(0, 64);
+    try testing.expectEqual(@as(usize, 0), f.len);
+    try testing.expectEqual(@as(usize, 0), @intFromPtr(f.ptr) % 64);
+
+    const i = try ctx.allocImmortal(0, 8);
+    try testing.expectEqual(@as(usize, 0), i.len);
+    try testing.expectEqual(@as(usize, 0), @intFromPtr(i.ptr) % 8);
+
+    // A zero-byte request must not create a chunk.
+    try testing.expectEqual(@as(usize, 0), ctx.stats().frame_committed);
+    try testing.expectEqual(@as(usize, 0), ctx.stats().immortal_committed);
+}
+
 test "context: alignment is computed from the real chunk address" {
     var ctx = try Context.init(.{
         .allocator = testing.allocator,

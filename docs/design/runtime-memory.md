@@ -56,12 +56,16 @@ emitted program already holds.
 ## 3. Allocation rules
 
 ```
-Chunk { raw: []u8, base: []u8, used: usize }
+Chunk { raw: []u8, base: []u8 }
 Mark  { chunk: usize, offset: usize }
+Arena { chunks: []Chunk, cur_base: []u8, cur_used: usize, cur_index: usize, … }
 ```
 
 - `raw` is the owned allocation; `base` is `raw` advanced to the requested
   alignment. `base.len` can be slightly smaller than `raw.len`.
+- Only the newest chunk has a live bump offset, so `used` is cached in the
+  arena (`cur_base`, `cur_used`, `cur_index`) instead of in `Chunk`. That keeps
+  the hot allocation path free of a pointer chase into the chunk list.
 - Alignment is computed from the **real address** (`base.ptr + used`), not from
   the offset, because chunk bases have mixed alignment (each was sized for the
   request that created it).
@@ -72,17 +76,24 @@ Mark  { chunk: usize, offset: usize }
   power of two; `raw` reserves `cap + alignment - 1` bytes so the aligned base
   can still hold `cap`.
 - Zero-length allocations return an empty slice without touching the arena.
+  Its pointer is a dangling address aligned for the request (Zig's allocator
+  uses the same trick), so callers can still `@alignCast` it.
+- The arena hands back a **pointer**, and `allocFrame`/`allocImmortal` build
+  the slice afterwards (`ptr[0..len]`). Returning a slice from the fast/slow
+  join hid the request length from LLVM, which turned an 11-byte
+  `cloneBytes` of a literal into a `memcpy@plt` call on every loop iteration.
+  Keeping the length at the caller restores the inline stores.
 - Exhaustion surfaces as `error.OutOfMemory` (mapped to the runtime diagnostic).
 
 ---
 
 ## 4. Rewind and reuse
 
-`enterFrame` records the newest chunk index and its `used` offset.
+`enterFrame` records the cached chunk index and bump offset.
 `leaveFrame(mark)`:
 
-1. **Fast path (inlined):** the mark is in the newest chunk → set
-   `used = offset`. One compare and one store.
+1. **Fast path (inlined):** the mark's chunk is the cached current chunk → set
+   `cur_used = offset`. One compare and one store.
 2. **Slow path, empty watermark (`NO_CHUNK`):** keep the base chunk, zero its
    `used`, and release the rest. This is what a loop that is the first
    allocator in its function sees on its first iteration. Keeping the base chunk

@@ -41,8 +41,6 @@ const Arena = struct {
         raw: []u8,
         /// Aligned start of the usable region.
         base: []u8,
-        /// Bump offset within `base`.
-        used: usize = 0,
     };
 
     /// A position in the arena. `chunk == NO_CHUNK` means "empty arena".
@@ -60,6 +58,12 @@ const Arena = struct {
     spare: ?Chunk = null,
     initial_chunk: usize,
     max_chunk: usize,
+    /// Hot fields for the newest chunk, cached directly in the arena. Reading
+    /// them here avoids chasing a pointer into `chunks` on every allocation;
+    /// they are refreshed whenever the chunk list changes.
+    cur_base: []u8 = &.{},
+    cur_used: usize = 0,
+    cur_index: usize = NO_CHUNK,
     /// Bytes currently owned (chunks + spare). Peak is monotonic.
     committed_bytes: usize = 0,
     peak_bytes: usize = 0,
@@ -79,20 +83,30 @@ const Arena = struct {
         self.* = undefined;
     }
 
+    /// Point the cached hot fields at the newest chunk. Callers set
+    /// `cur_used` themselves, since a rewind and a fresh chunk start from
+    /// different offsets.
+    fn refreshCurrent(self: *Arena) void {
+        const n = self.chunks.items.len;
+        if (n == 0) {
+            self.cur_index = NO_CHUNK;
+            self.cur_base = &.{};
+        } else {
+            self.cur_index = n - 1;
+            self.cur_base = self.chunks.items[n - 1].base;
+        }
+    }
+
     inline fn mark(self: *const Arena) Mark {
-        if (self.chunks.items.len == 0) return .{ .chunk = NO_CHUNK, .offset = 0 };
-        const i = self.chunks.items.len - 1;
-        return .{ .chunk = i, .offset = self.chunks.items[i].used };
+        return .{ .chunk = self.cur_index, .offset = self.cur_used };
     }
 
     /// Common case: the mark is in the newest chunk, so rewinding is a single
     /// store. Anything else (released chunks, empty watermark) goes through
     /// `releaseSlow`.
     inline fn rewindFast(self: *Arena, m: Mark) bool {
-        if (m.chunk == NO_CHUNK) return false;
-        const keep = m.chunk + 1;
-        if (keep != self.chunks.items.len) return false;
-        self.chunks.items[keep - 1].used = m.offset;
+        if (m.chunk == NO_CHUNK or m.chunk != self.cur_index) return false;
+        self.cur_used = m.offset;
         return true;
     }
 
@@ -111,14 +125,14 @@ const Arena = struct {
             }
             if (self.chunks.items.len == 1) {
                 const base = &self.chunks.items[0];
-                if (self.max_chunk == 0 or base.raw.len <= self.max_chunk) {
-                    base.used = 0;
-                } else {
+                if (self.max_chunk != 0 and base.raw.len > self.max_chunk) {
                     self.allocator.free(base.raw);
                     self.committed_bytes -= base.raw.len;
                     self.chunks.items.len = 0;
                 }
             }
+            self.cur_used = 0;
+            self.refreshCurrent();
             return;
         }
 
@@ -129,14 +143,9 @@ const Arena = struct {
             self.releaseSlow(.{ .chunk = NO_CHUNK, .offset = 0 });
             return;
         }
-        if (keep == self.chunks.items.len) {
-            self.chunks.items[keep - 1].used = m.offset;
-            return;
-        }
 
         while (self.chunks.items.len > keep) {
-            var chunk = self.chunks.pop().?;
-            chunk.used = 0;
+            const chunk = self.chunks.pop().?;
             // Keep at most one chunk for the next iteration; anything larger
             // than the growth ceiling is not worth holding.
             if (self.spare == null and (self.max_chunk == 0 or chunk.raw.len <= self.max_chunk)) {
@@ -146,37 +155,54 @@ const Arena = struct {
             self.allocator.free(chunk.raw);
             self.committed_bytes -= chunk.raw.len;
         }
-        self.chunks.items[keep - 1].used = m.offset;
+        self.cur_used = m.offset;
+        self.refreshCurrent();
     }
 
     /// Byte offset of the next `align`-aligned address at or after `used`.
-    /// Alignment is measured from the real address, not from `base`: chunk
+    /// Alignment is measured from the real address, not from the offset: chunk
     /// bases have mixed alignment because each one was sized for the request
     /// that created it.
-    fn alignedOffset(chunk: *const Chunk, alignment: usize) usize {
-        const base = @intFromPtr(chunk.base.ptr);
-        return std.mem.alignForward(usize, base + chunk.used, alignment) - base;
+    fn alignedOffset(base: []const u8, used: usize, alignment: usize) usize {
+        const addr = @intFromPtr(base.ptr);
+        return std.mem.alignForward(usize, addr + used, alignment) - addr;
+    }
+
+    /// A dangling pointer aligned for `alignment`. Zero-length allocations do
+    /// not touch memory, but their pointer must still satisfy the caller's
+    /// `@alignCast` (e.g. `allocArray(0, elem_size, elem_align)`); an empty
+    /// literal is only alignment 1. Zig's allocator uses the same trick.
+    fn emptyPtr(alignment: usize) [*]u8 {
+        const a = if (alignment == 0) 1 else alignment;
+        return @ptrFromInt(std.mem.alignBackward(usize, std.math.maxInt(usize), a));
     }
 
     /// Inlineable common case: the request fits in the newest chunk.
-    inline fn allocFast(self: *Arena, len: usize, alignment: usize) ?[]u8 {
-        if (len == 0) return @constCast(&[_]u8{});
+    ///
+    /// Returns a pointer, not a slice: the caller slices it with its own
+    /// `len`. Keeping the length out of the returned value lets LLVM see a
+    /// constant length across the fast/slow join, which is what allows a
+    /// `cloneBytes` of a literal to fold into stores instead of a `memcpy`
+    /// call on every loop iteration.
+    inline fn allocFast(self: *Arena, len: usize, alignment: usize) ?[*]u8 {
         const a = if (alignment == 0) 1 else alignment;
-        if (self.chunks.items.len == 0) return null;
-        const chunk = &self.chunks.items[self.chunks.items.len - 1];
-        const start = alignedOffset(chunk, a);
-        if (start > chunk.base.len or len > chunk.base.len - start) return null;
-        chunk.used = start + len;
-        return chunk.base[start..][0..len];
+        if (len == 0) return emptyPtr(a);
+        const base = self.cur_base;
+        if (base.len == 0) return null;
+        const start = alignedOffset(base, self.cur_used, a);
+        if (start > base.len or len > base.len - start) return null;
+        self.cur_used = start + len;
+        return base[start..].ptr;
     }
 
-    fn allocSlow(self: *Arena, len: usize, alignment: usize) error{OutOfMemory}![]u8 {
+    fn allocSlow(self: *Arena, len: usize, alignment: usize) error{OutOfMemory}![*]u8 {
         const a = if (alignment == 0) 1 else alignment;
+        if (len == 0) return emptyPtr(a);
         try self.grow(len, a);
-        const chunk = &self.chunks.items[self.chunks.items.len - 1];
-        const start = alignedOffset(chunk, a);
-        chunk.used = start + len;
-        return chunk.base[start..][0..len];
+        const base = self.cur_base;
+        const start = alignedOffset(base, self.cur_used, a);
+        self.cur_used = start + len;
+        return base[start..].ptr;
     }
 
     fn grow(self: *Arena, len: usize, alignment: usize) error{OutOfMemory}!void {
@@ -186,10 +212,7 @@ const Arena = struct {
 
         // Grow geometrically from the previous chunk, but never below the
         // initial chunk or the request, and never above the per-chunk ceiling.
-        const prev_cap = if (self.chunks.items.len > 0)
-            self.chunks.items[self.chunks.items.len - 1].base.len
-        else
-            0;
+        const prev_cap = self.cur_base.len;
         var target = @max(@max(self.initial_chunk, len), prev_cap *| 2);
         if (self.max_chunk != 0 and target > self.max_chunk) {
             target = @max(self.max_chunk, len);
@@ -206,12 +229,13 @@ const Arena = struct {
                 var chunk = spare;
                 const off = std.mem.alignForward(usize, @intFromPtr(chunk.raw.ptr), alignment) - @intFromPtr(chunk.raw.ptr);
                 chunk.base = chunk.raw[off..];
-                chunk.used = 0;
                 self.chunks.append(self.allocator, chunk) catch {
                     self.allocator.free(chunk.raw);
                     self.committed_bytes -= chunk.raw.len;
                     return error.OutOfMemory;
                 };
+                self.refreshCurrent();
+                self.cur_used = 0;
                 return;
             }
         }
@@ -223,6 +247,8 @@ const Arena = struct {
         const off = std.mem.alignForward(usize, @intFromPtr(raw.ptr), alignment) - @intFromPtr(raw.ptr);
         const base = raw[off..];
         try self.chunks.append(self.allocator, .{ .raw = raw, .base = base });
+        self.refreshCurrent();
+        self.cur_used = 0;
 
         self.committed_bytes += raw_len;
         if (self.committed_bytes > self.peak_bytes) self.peak_bytes = self.committed_bytes;
@@ -340,15 +366,20 @@ pub const Context = struct {
     }
 
     /// Bump-allocate `len` bytes with `alignment` in the frame arena.
+    ///
+    /// The slice is built here, after the fast/slow join, so its length stays
+    /// a compile-time constant at inlined call sites.
     pub inline fn allocFrame(self: *Context, len: usize, alignment: usize) error{OutOfMemory}![]u8 {
-        if (self.frame.allocFast(len, alignment)) |slice| return slice;
-        return self.frame.allocSlow(len, alignment);
+        const ptr = self.frame.allocFast(len, alignment) orelse
+            try self.frame.allocSlow(len, alignment);
+        return ptr[0..len];
     }
 
     /// Bump-allocate `len` bytes with `alignment` in the immortal arena.
     pub inline fn allocImmortal(self: *Context, len: usize, alignment: usize) error{OutOfMemory}![]u8 {
-        if (self.immortal.allocFast(len, alignment)) |slice| return slice;
-        return self.immortal.allocSlow(len, alignment);
+        const ptr = self.immortal.allocFast(len, alignment) orelse
+            try self.immortal.allocSlow(len, alignment);
+        return ptr[0..len];
     }
 };
 
