@@ -1,6 +1,6 @@
 # Test verification of major type re-exports from std/syscall facade.
 
-@const $sys = @import("std/syscall");
+@const $sys = @import("syscall");
 
 # Verify nominal and alias type annotations
 $my_fd: sys.Fd = @as(sys.Fd, 0);

@@ -37,7 +37,7 @@
 # Sizes at or above `2^63` fail closed. Checked arithmetic treats them as
 # negative, so this layer refuses them instead of trapping.
 
-@const $alloc = @import("std/mem/alloc");
+@const $alloc = @import("mem/alloc");
 
 # Previous cursor and the exact user size, sitting immediately before the
 # user bytes. `size` is what `free` / `resize` match against the slice length.

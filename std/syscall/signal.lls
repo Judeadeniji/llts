@@ -1,7 +1,7 @@
 # Signal dispatch and signal constants.
 
-@const $c = @import("std/syscall/c");
-@const $core = @import("std/syscall/core");
+@const $c = @import("syscall/c");
+@const $core = @import("syscall/core");
 
 
 # Standard POSIX signals (Linux x86-64).

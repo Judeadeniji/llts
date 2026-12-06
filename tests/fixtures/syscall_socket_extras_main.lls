@@ -1,4 +1,4 @@
-@const $sys = @import("std/syscall");
+@const $sys = @import("syscall");
 
 pub @func main() {
     # socketpair, descriptor typing, out-of-band mark, and options

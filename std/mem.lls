@@ -4,7 +4,7 @@
 # comes from an explicit allocator, and every allocator speaks the same
 # interface:
 #
-#   @const $mem = @import("std/mem");
+#   @const $mem = @import("mem");
 #   $arena: mem.Arena = mem.arena.init();      # shared pages, default chunk
 #   $heap: mem.Heap = mem.heap.init();
 #   $a = arena.allocator();
@@ -28,11 +28,11 @@
 # through their module (`mem.alloc.allocate`, `mem.pages.map`), which keeps the
 # facade free of function-valued bindings the native backend cannot type.
 
-pub @const $alloc = @import("std/mem/alloc");
-pub @const $pages = @import("std/mem/pages");
-pub @const $bump = @import("std/mem/bump");
-pub @const $arena = @import("std/mem/arena");
-pub @const $heap = @import("std/mem/heap");
+pub @const $alloc = @import("mem/alloc");
+pub @const $pages = @import("mem/pages");
+pub @const $bump = @import("mem/bump");
+pub @const $arena = @import("mem/arena");
+pub @const $heap = @import("mem/heap");
 
 pub @alias Allocator = alloc.Allocator;
 pub @alias AllocError = alloc.AllocError;

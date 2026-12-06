@@ -1,8 +1,8 @@
 # Directory operations, links, and filesystem navigation.
 
-@const $c = @import("std/syscall/c");
-@const $core = @import("std/syscall/core");
-@const $std = @import("std/core");
+@const $c = @import("syscall/c");
+@const $core = @import("syscall/core");
+@const $std = @import("core");
 
 pub @const $PATH_CAPACITY: usize = c.PATH_CAPACITY;
 pub @const $DEFAULT_DIR_MODE: i32 = 0o755;

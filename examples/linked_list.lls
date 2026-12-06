@@ -5,10 +5,10 @@
 #
 #   zig-out/bin/llts run examples/linked_list.lls
 
-@const $mem = @import("std/mem");
-@const $log = @import("std/log");
-@const $fmt = @import("std/fmt");
-@const $buffer = @import("std/buffer");
+@const $mem = @import("mem");
+@const $log = @import("log");
+@const $fmt = @import("fmt");
+@const $buffer = @import("buffer");
 
 @struct Node {
     value: i64;

@@ -12,8 +12,8 @@
 # The boolean result is "an entry was found". The string fields of the record
 # point into `buf`, which must stay alive while they are used.
 
-@const $c = @import("std/syscall/c");
-@const $core = @import("std/syscall/core");
+@const $c = @import("syscall/c");
+@const $core = @import("syscall/core");
 
 # A password database record (`struct passwd`).
 pub @alias Passwd = c.CPasswd;

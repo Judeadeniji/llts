@@ -1,4 +1,4 @@
-@const $sys = @import("std/syscall");
+@const $sys = @import("syscall");
 
 pub @func main() {
     $groups = @zeroed([16]sys.core.Gid);

@@ -8,8 +8,8 @@
 #   io.puts(bw.writer(), "hello")?;
 #   bw.flush()?;
 
-@const $stream = @import("std/io/stream");
-@const $std = @import("std/core");
+@const $stream = @import("io/stream");
+@const $std = @import("core");
 
 pub @const $DEFAULT_CAPACITY: usize = 4096;
 

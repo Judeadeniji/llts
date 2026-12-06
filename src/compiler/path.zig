@@ -51,7 +51,12 @@ pub fn aliasModuleType(state: *CompilerState, alias: []const u8) ?[]const u8 {
 }
 
 /// Resolve `lib.Vector3` → `examples/import_test_lib::Vector3` via `$lib` → `module:…`.
+///
+/// Already-qualified names (`slog.lls::Attr`) must not be re-split on `.`: with
+/// flat toolchain keys the prefix before `.lls` is often the same as the import
+/// alias (`$slog`), and rewriting would produce `slog.lls::lls::Attr`.
 pub fn resolveModuleType(state: *CompilerState, type_name: []const u8) ![]const u8 {
+    if (std.mem.indexOf(u8, type_name, "::") != null) return type_name;
     if (std.mem.indexOfScalar(u8, type_name, '.')) |dot| {
         const mod_alias = type_name[0..dot];
         const short = type_name[dot + 1 ..];
@@ -137,7 +142,7 @@ pub fn tryResolveStaticPath(state: *CompilerState, node: *ast.Node) !?[]const u8
             if (p.kind != .identifier) return null;
             // A value that shadows a module alias still has a non-module IR on
             // this node from typecheck (`$list = c.DirentList{…}` vs nested
-            // `@import("std/list")`).
+            // `@import("list")`).
             if (state.type_ir_of_results.get(node)) |t| {
                 const peeled = ir.peelDefined(t);
                 const is_module = peeled == .struct_ and std.mem.startsWith(u8, peeled.struct_, "module:");

@@ -3,7 +3,7 @@
 # The API is grouped by area; this module re-exports every group so one import
 # reaches all of it:
 #
-#   @const $sys = @import("std/syscall");
+#   @const $sys = @import("syscall");
 #   $file = sys.io.open_write(path)?;
 #   sys.io.write_all(file, "hi")?;
 #
@@ -12,23 +12,23 @@
 # termination. Raw extern declarations live in `std/syscall/c`; do not import
 # that module directly.
 
-pub @const $core = @import("std/syscall/core");
-pub @const $io = @import("std/syscall/io");
-pub @const $stat = @import("std/syscall/stat");
-pub @const $dir = @import("std/syscall/dir");
-pub @const $process = @import("std/syscall/process");
-pub @const $signal = @import("std/syscall/signal");
-pub @const $time = @import("std/syscall/time");
-pub @const $memory = @import("std/syscall/memory");
-pub @const $event = @import("std/syscall/event");
-pub @const $poll = @import("std/syscall/poll");
-pub @const $term = @import("std/syscall/term");
-pub @const $system = @import("std/syscall/system");
-pub @const $ipc = @import("std/syscall/ipc");
-pub @const $socket = @import("std/syscall/socket");
-pub @const $user = @import("std/syscall/user");
+pub @const $core = @import("syscall/core");
+pub @const $io = @import("syscall/io");
+pub @const $stat = @import("syscall/stat");
+pub @const $dir = @import("syscall/dir");
+pub @const $process = @import("syscall/process");
+pub @const $signal = @import("syscall/signal");
+pub @const $time = @import("syscall/time");
+pub @const $memory = @import("syscall/memory");
+pub @const $event = @import("syscall/event");
+pub @const $poll = @import("syscall/poll");
+pub @const $term = @import("syscall/term");
+pub @const $system = @import("syscall/system");
+pub @const $ipc = @import("syscall/ipc");
+pub @const $socket = @import("syscall/socket");
+pub @const $user = @import("syscall/user");
 
-@const $c = @import("std/syscall/c");
+@const $c = @import("syscall/c");
 
 # Re-exported primary types for callers using the top-level facade.
 

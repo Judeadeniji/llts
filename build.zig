@@ -1,26 +1,29 @@
 const std = @import("std");
 
 /// Install stdlib + runtime next to the tools so `bin/llts` → `../lib/llts`
-/// matches the release tarball layout (and rustc-style discovery).
+/// matches the release tarball layout (rustc-style prefix; Go-style flat
+/// package paths under the library root: `mem.lls`, `io/…`, `std.lls`).
 fn installLibraryRoot(b: *std.Build) void {
+    // Repo keeps sources under `std/`; the sysroot flattens them to `lib/llts/`
+    // so `@import("mem")` resolves like Go's `GOROOT/src/fmt`.
     b.installDirectory(.{
         .source_dir = b.path("std"),
         .install_dir = .prefix,
-        .install_subdir = "lib/llts/std",
+        .install_subdir = "lib/llts",
     });
     b.installDirectory(.{
         .source_dir = b.path("src/runtime"),
         .install_dir = .prefix,
         .install_subdir = "lib/llts/runtime",
     });
+    b.getInstallStep().dependOn(&b.addInstallFile(b.path("std.lls"), "lib/llts/std.lls").step);
 }
 
-fn addBuildOptions(b: *std.Build, mod: *std.Build.Module) void {
-    const opts = b.addOptions();
-    // Go-style default: bake the install library path into the binary so
-    // in-process tests (whose selfExe is not `bin/llts`) still resolve.
-    opts.addOption([]const u8, "lib_dir", b.getInstallPath(.prefix, "lib/llts"));
-    mod.addOptions("build_options", opts);
+/// In-process tests use a zig-cache test binary (not `bin/llts`), so point
+/// them at this build's installed library root via the env override — never
+/// bake that absolute path into the shipped `llts` binary.
+fn setTestLibHome(b: *std.Build, run: *std.Build.Step.Run) void {
+    run.setEnvironmentVariable("LLTS_HOME", b.getInstallPath(.prefix, "lib/llts"));
 }
 
 /// Builds each tool a second time in ReleaseSafe and registers the `release`
@@ -39,7 +42,6 @@ fn addReleaseTools(b: *std.Build, target: std.Build.ResolvedTarget) *std.Build.S
         .optimize = opt,
     });
     llts_mod.link_libc = true;
-    addBuildOptions(b, llts_mod);
 
     const tools = [_]struct { name: []const u8, root: []const u8 }{
         .{ .name = "llts", .root = "src/main.zig" },
@@ -89,7 +91,6 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
     });
     llts_mod.link_libc = true;
-    addBuildOptions(b, llts_mod);
     installLibraryRoot(b);
 
     const exe = b.addExecutable(.{
@@ -149,6 +150,7 @@ pub fn build(b: *std.Build) void {
     const run_integration = b.addRunArtifact(integration_tests);
     run_integration.step.dependOn(b.getInstallStep());
     run_integration.setCwd(b.path("."));
+    setTestLibHome(b, run_integration);
 
     const lsp_e2e_tests = b.addTest(.{
         .root_module = b.createModule(.{
@@ -160,6 +162,7 @@ pub fn build(b: *std.Build) void {
     const run_lsp_e2e = b.addRunArtifact(lsp_e2e_tests);
     run_lsp_e2e.step.dependOn(b.getInstallStep());
     run_lsp_e2e.setCwd(b.path("."));
+    setTestLibHome(b, run_lsp_e2e);
 
     const lsp_unit_tests = b.addTest(.{
         .root_module = b.createModule(.{
@@ -172,7 +175,9 @@ pub fn build(b: *std.Build) void {
         }),
     });
     const run_lsp_unit = b.addRunArtifact(lsp_unit_tests);
+    run_lsp_unit.step.dependOn(b.getInstallStep());
     run_lsp_unit.setCwd(b.path("."));
+    setTestLibHome(b, run_lsp_unit);
 
     const runtime_tests = b.addTest(.{
         .root_module = b.createModule(.{
@@ -204,6 +209,7 @@ pub fn build(b: *std.Build) void {
     const run_native_tests = b.addRunArtifact(native_tests);
     run_native_tests.step.dependOn(b.getInstallStep());
     run_native_tests.setCwd(b.path("."));
+    setTestLibHome(b, run_native_tests);
 
     const native_test_step = b.step("native-test", "Run native backend suite");
     native_test_step.dependOn(&run_native_tests.step);
@@ -222,6 +228,7 @@ pub fn build(b: *std.Build) void {
     const run_suite_tests = b.addRunArtifact(suite_tests);
     run_suite_tests.step.dependOn(b.getInstallStep());
     run_suite_tests.setCwd(b.path("."));
+    setTestLibHome(b, run_suite_tests);
 
     const suite_test_step = b.step("suite-test", "Run compiler pipeline suite (scanner, parser, compiler, typecheck, pipeline)");
     suite_test_step.dependOn(&run_suite_tests.step);

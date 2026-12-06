@@ -2,7 +2,7 @@
 #
 #   zig-out/bin/llts run examples/test-string-print.lls
 
-@const $log = @import("std/log");
+@const $log = @import("log");
 
 pub @func main() {
     $s: string = "hello";

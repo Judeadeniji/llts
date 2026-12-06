@@ -11,8 +11,8 @@
 # All path-accepting functions allocate a temporary NUL-terminated CBuffer and
 # ensure it is freed with `defer core.release_buffer(buf)`.
 
-@const $c = @import("std/syscall/c");
-@const $core = @import("std/syscall/core");
+@const $c = @import("syscall/c");
+@const $core = @import("syscall/core");
 
 # Re-exported types for public consumption
 pub @alias Timespec = c.Timespec;

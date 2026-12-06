@@ -28,10 +28,10 @@
 # call those functions directly: a thunk reached only through a vtable cannot
 # mark a method reachable.
 
-@const $alloc = @import("std/mem/alloc");
-@const $bump = @import("std/mem/bump");
-@const $pages = @import("std/mem/pages");
-@const $std = @import("std/core");
+@const $alloc = @import("mem/alloc");
+@const $bump = @import("mem/bump");
+@const $pages = @import("mem/pages");
+@const $std = @import("core");
 
 # Payload bytes a chunk gets when the caller does not pick a size.
 pub @const $DEFAULT_CHUNK_SIZE: usize = 64 * 1024;

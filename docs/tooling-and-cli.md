@@ -46,7 +46,7 @@ llts -e 'print("Hello, world!")'
 llts run -e 'print(1 + 2)'
 ```
 
-`llts run` / `llts build` print stage progress on stderr by default. On a TTY each stage shows a live elapsed timer from `0` (rewritten in place), then a checkmark when it finishes. `llts run` compiles with a `compiling` stage, then execs the binary with piped stdio so `… running` clears before any program output; only `✓ ran in …` is kept (no `✓ running` row). Pass `--quiet` / `-q` to silence it; diagnostics and program I/O are unchanged.
+`llts run` / `llts build` print stage progress on stderr by default. On a TTY each stage shows a live elapsed timer from `0` (rewritten in place), then a checkmark when it finishes. `llts build` keeps the per-stage rows. `llts run` shows those rows while compiling, then on a TTY collapses them into one `✓ compiled` line (with a timing breakdown) before the binary starts; program I/O is framed with blank lines, `… running` clears on first output, and only `✓ ran in …` remains afterward (no `✓ running` row). Non-TTY/CI leaves the stage rows expanded. Pass `--quiet` / `-q` to silence progress; diagnostics and program I/O are unchanged.
 
 ```text
 llts · main.lls
@@ -56,6 +56,15 @@ llts · main.lls
   ✓ emitting       12ms
   ✓ compiling     890ms
 ✓ built in 950ms
+```
+
+```text
+llts · hello-world.lls
+  ✓ compiled  16.3s  (scan 52.7ms · parse 52.6ms · analyze 11.96s · emit 1.11s · compile 3.18s)
+
+INFO: hello, builder=11
+
+✓ ran in 18.15s
 ```
 
 > [!NOTE]
@@ -149,11 +158,11 @@ A release/install prefix looks like Rust/FHS tooling:
 <prefix>/
   bin/llts
   bin/llts-lsp
-  lib/llts/std/…
+  lib/llts/mem.lls, io/…, std.lls, …
   lib/llts/runtime/…
 ```
 
-`std/…` imports and the default runtime resolve from that library root (`LLTS_HOME` override, else `<exe>/../lib/llts`, else the path baked at build time). Project packages use `llts.mod` beside your sources — see [Modules: Packages](modules.md#packages).
+Bare std imports (`@import("mem")`) and the default runtime resolve from that library root (`LLTS_HOME` override, else `<exe>/../lib/llts` including after symlink resolve). No install path is baked into the binary. Project packages use `llts.mod` beside your sources — see [Modules: Packages](modules.md#packages).
 
 ### `--emit` Artifact Kinds
 

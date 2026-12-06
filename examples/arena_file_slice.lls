@@ -2,12 +2,12 @@
 #
 #   zig-out/bin/llts run examples/arena_file_slice.lls
 
-@const $mem = @import("std/mem");
-@const $string = @import("std/string");
-@const $buffer = @import("std/buffer");
-@const $fmt = @import("std/fmt");
-@const $log = @import("std/log");
-@const $sys = @import("std/syscall");
+@const $mem = @import("mem");
+@const $string = @import("string");
+@const $buffer = @import("buffer");
+@const $fmt = @import("fmt");
+@const $log = @import("log");
+@const $sys = @import("syscall");
 
 @func count_newlines(buf: []u8): i64 {
     $lines: i64 = 0;

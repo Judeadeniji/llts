@@ -1,5 +1,5 @@
 # scandir over a C pointer list and inotify record walking, both through slices.
-@const $sys = @import("std/syscall");
+@const $sys = @import("syscall");
 
 pub @func main() {
     $dir = @concat(0, "/tmp/llts_scan_", sys.process.process_id());

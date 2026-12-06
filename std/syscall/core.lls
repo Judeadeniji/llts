@@ -4,8 +4,8 @@
 # error set, and the `last_error` helper; `std/syscall` re-exports it so callers
 # can name the same types.
 
-@const $c = @import("std/syscall/c");
-@const $std = @import("std/core");
+@const $c = @import("syscall/c");
+@const $std = @import("core");
 
 # An open file descriptor. Use the `STDIN`/`STDOUT`/`STDERR` constants for the
 # three inherited descriptors.

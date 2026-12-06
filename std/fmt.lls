@@ -6,7 +6,7 @@
 #   fmt.int(buf.writer(), n)?;
 #   io.println(buf.str())?;
 
-@const $stream = @import("std/io/stream");
+@const $stream = @import("io/stream");
 
 pub @func str(w: stream.Writer, s: string): void | stream.IoError {
     return stream.puts(w, s);

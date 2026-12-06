@@ -36,13 +36,14 @@ When resolving `@import("path")`:
 1. **Extension:** If `.lls` is omitted, it is appended (`@import("./math")` → `./math.lls`).
 2. **`./` and `../`:** Relative to the importing file only.
 3. **Absolute paths:** Used as given (tests and tooling); not rewritten through packages.
-4. **`std/...`:** Under the LLTS library root (sysroot-style): `LLTS_HOME`, else `<exe>/../lib/llts` when `llts` is in `bin/`, else the path baked in at build time. Not found by searching for a folder named `std`.
-5. **Bare names** (`foo`, `foo/bar`): Resolved through the nearest `llts.mod` package (see [Packages](#packages)), or — when no manifest is present — as a path under the project working directory.
+4. **Bare names** (`mem`, `io/stream`, `foo`): Package dependency or same-package file first; otherwise the LLTS library root (Go-style: short path under the sysroot). Local package files shadow the toolchain.
+5. **`std` / legacy `std/...`:** `@import("std")` loads the `std.lls` barrel at the library root; a leftover `std/mem` spelling is accepted and rewritten to `mem.lls` under that root.
+6. **Library root discovery:** `LLTS_HOME` (library root or install prefix), else `<exe>/../lib/llts` when `llts` lives in `bin/` (including after resolving symlinks). No build-machine path is baked into the binary.
 
 If the module cannot be found, the compiler reports where it looked:
 ```text
-Error: Unknown module 'std/mem' (looked under …)
-Error: Unknown module 'foo' (not a dependency of 'myapp'; add `require foo path …` to llts.mod or use ./)
+Error: Unknown module 'mem' (looked under project root … and …)
+Error: Unknown module 'foo' (not a dependency of 'myapp', not under …; add `require foo path …` to llts.mod or use ./)
 ```
 
 ---

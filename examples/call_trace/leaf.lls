@@ -1,5 +1,5 @@
 # Leaf of the call-chain demo.
-@const $log = @import("std/log");
+@const $log = @import("log");
 
 pub @func boom() {
     log.info("boom from leaf");

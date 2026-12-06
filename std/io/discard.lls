@@ -8,7 +8,7 @@
 # Stdio adaptors that ignore `ctx` also borrow `dummy` so they do not need
 # mutable File globals.
 
-@const $stream = @import("std/io/stream");
+@const $stream = @import("io/stream");
 
 @struct Dummy {
     pad: u8;

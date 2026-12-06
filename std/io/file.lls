@@ -5,10 +5,10 @@
 #   $w = file.stderr.writer();
 #   file.println("ok")?;
 
-@const $core = @import("std/syscall/core");
-@const $sio = @import("std/syscall/io");
-@const $stream = @import("std/io/stream");
-@const $discard = @import("std/io/discard");
+@const $core = @import("syscall/core");
+@const $sio = @import("syscall/io");
+@const $stream = @import("io/stream");
+@const $discard = @import("io/discard");
 
 pub @alias Fd = core.Fd;
 pub @alias Access = sio.Access;

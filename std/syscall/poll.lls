@@ -2,9 +2,9 @@
 #
 # Provides safe LLTS wrappers over POSIX poll() and ppoll() calls using Pollfd descriptors.
 
-@const $c = @import("std/syscall/c");
-@const $core = @import("std/syscall/core");
-@const $std = @import("std/core");
+@const $c = @import("syscall/c");
+@const $core = @import("syscall/core");
+@const $std = @import("core");
 
 # Re-export Pollfd and Timespec aggregates.
 pub @alias Pollfd = c.Pollfd;

@@ -5,9 +5,9 @@
 #
 #   zig-out/bin/llts run examples/file_manager.lls
 
-@const $io = @import("std/io");
-@const $mem = @import("std/mem");
-@const $log = @import("std/log");
+@const $io = @import("io");
+@const $mem = @import("mem");
+@const $log = @import("log");
 
 pub @func main() {
     @const $path = "/tmp/llts-file-manager-demo.txt";

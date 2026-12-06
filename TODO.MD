@@ -33,13 +33,13 @@ Zig implementation. The TypeScript prototype/reference is [`llts-js`](../llts-js
 - [x] Struct layout, field offsets, and method dispatch.
 - [x] Module import system (`module:` bindings) with compile-time resolution.
 - [x] Packages: `llts.mod` manifests, path deps, bare-import resolution (`src/package/`).
-- [x] Library root / sysroot discovery (`LLTS_HOME`, `<exe>/../lib/llts`, build-time `lib_dir`) for `std/…` and the runtime.
+- [x] Library root / sysroot discovery (`LLTS_HOME`, `<exe>/../lib/llts`, exe-relative — no baked build-machine path).
 - [x] Mutual recursion + call graph cycle detection.
 - [x] Gradual typecheck + `@typeOf`; `--release` strips debug type asserts.
 
 ### Standard Library (`std/`) — in progress, not language core
 
-- Imports today use `std/…` under the library root (e.g. `@import("std/syscall")`). Planned: drop the prefix so bare `@import("mem")` hits the sysroot, with a `std.lls` barrel re-exporting the public surface.
+- Bare imports hit the flat library root (`@import("mem")`, `@import("io/stream")`); `@import("std")` is the barrel. Repo sources still live under `std/`; `zig build` flattens them into `lib/llts/`.
 - [x] `std/core`: generic `len`.
 - [x] `std/syscall`: raw `call` + typed POSIX wrappers (`read`/`write`/`open`/…) and host `SYS_*` / `O_*` constants. Area modules live under `std/syscall/` and are re-exported by the facade.
 - [x] `std/mem`: unified `Allocator` interface; page primitive; bump; arena; size-class freelist heap. Design note: `docs/design/allocators.md`.
@@ -192,7 +192,7 @@ Discrepancies where current documentation in `docs/` differs from compiler capab
 - [ ] **`std/math`** — [`#43`](https://github.com/Judeadeniji/llts/issues/43); `min`, `max`, `abs`, `floor`, `ceil`, etc. as library code.
 - [x] **`std/log`** — leveled text logging onto a `Writer`.
 - [x] **`std/slog`** — structured fields on the same `Writer` surface (`std/slog.lls`: `Logger` / `Record`, logfmt-ish attrs, swallow I/O errors).
-- [ ] **Bare std imports + `std.lls` barrel** — [`#44`](https://github.com/Judeadeniji/llts/issues/44); drop the `std/` import prefix; resolve bare names to the library root after package/same-package miss; add `std.lls` that re-exports the public surface. Wide rename across std, tests, examples, docs.
+- [x] **Bare std imports + `std.lls` barrel** — [`#44`](https://github.com/Judeadeniji/llts/issues/44); drop the `std/` import prefix; resolve bare names to the library root after package/same-package miss; `std.lls` re-exports the public surface. Wide rename across std, tests, examples, docs.
 
 ### P2b — Packages
 

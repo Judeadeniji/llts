@@ -2,11 +2,11 @@
 #
 #   zig-out/bin/llts run examples/error.lls
 
-@const $list = @import("std/list");
-@const $mem = @import("std/mem");
-@const $log = @import("std/log");
-@const $fmt = @import("std/fmt");
-@const $buffer = @import("std/buffer");
+@const $list = @import("list");
+@const $mem = @import("mem");
+@const $log = @import("log");
+@const $fmt = @import("fmt");
+@const $buffer = @import("buffer");
 
 @func f(state: *list.List(i64), fail: bool): bool | error {
     defer _ = state.append(1);

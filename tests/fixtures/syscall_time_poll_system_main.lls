@@ -1,6 +1,6 @@
 # Verification of std/syscall time, poll, system rlimits, and termios operations.
 
-@const $sys = @import("std/syscall");
+@const $sys = @import("syscall");
 @const $core = sys.core;
 @const $time = sys.time;
 @const $poll = sys.poll;

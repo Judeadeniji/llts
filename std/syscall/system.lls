@@ -1,8 +1,8 @@
 # System configuration, priority, scheduling parameters, hardware info, and random bytes.
 
-@const $std = @import("std/core");
-@const $c = @import("std/syscall/c");
-@const $core = @import("std/syscall/core");
+@const $std = @import("core");
+@const $c = @import("syscall/c");
+@const $core = @import("syscall/core");
 
 # Priority targets for `getpriority` and `setpriority`.
 pub @const $PRIO_PROCESS: i32 = 0;

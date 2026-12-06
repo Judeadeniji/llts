@@ -1,8 +1,8 @@
 # Process identity, credentials, sessions, and termination.
 
-@const $c = @import("std/syscall/c");
-@const $core = @import("std/syscall/core");
-@const $std = @import("std/core");
+@const $c = @import("syscall/c");
+@const $core = @import("syscall/core");
+@const $std = @import("core");
 
 
 # Terminate the process with `code`. Does not return: deferred LLTS cleanup is

@@ -1,21 +1,19 @@
-//! Locate the LLTS library root the way other toolchains do: from the
-//! executable (and explicit overrides), not by sniffing for a `std` folder.
+//! Locate the LLTS library root the way Go does: from the executable (and an
+//! explicit override), never from a path baked on the build machine.
 //!
-//! Install / `zig-out` layout:
+//! Install / `zig-out` layout (rustc-style prefix; flat Go-style packages):
 //!   <prefix>/bin/llts
-//!   <prefix>/lib/llts/std/…
+//!   <prefix>/lib/llts/mem.lls, io/…, std.lls, …
 //!   <prefix>/lib/llts/runtime/root.zig
 //!
-//! Resolution order (first hit wins):
+//! Resolution order (first hit wins), mirroring Go's findGOROOT:
 //! 1. `LLTS_HOME` — library root (`…/lib/llts`), or install prefix containing it
 //! 2. `<selfExe>/../lib/llts` when the executable lives in a `bin/` directory
-//!    (rustc-style: pop `bin/<name>`, then take `lib/llts`)
-//! 3. compile-time `build_options.lib_dir` (Go-style GOROOT default from the build)
+//! 3. same check after resolving symlinks on the executable
 //!
-//! A computed root is accepted only when it has the expected layout file
-//! `runtime/root.zig`. That is validation of a derived path, not a search.
+//! A candidate is accepted only when it contains `runtime/root.zig` (layout
+//! validation of a derived path, not a filesystem search for std sources).
 const std = @import("std");
-const build_options = @import("build_options");
 
 const runtime_marker = "runtime" ++ std.fs.path.sep_str ++ "root.zig";
 
@@ -58,6 +56,20 @@ fn libRootFromExe(allocator: std.mem.Allocator, exe: []const u8) !?[]u8 {
     return acceptLibRoot(allocator, candidate);
 }
 
+fn libRootFromSelfExe(allocator: std.mem.Allocator) !?[]u8 {
+    const exe = std.fs.selfExePathAlloc(allocator) catch return null;
+    defer allocator.free(exe);
+
+    if (try libRootFromExe(allocator, exe)) |root| return root;
+
+    // Go: if the binary is a symlink (e.g. /usr/local/bin/llts → real prefix),
+    // resolve and try again.
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const real = std.fs.cwd().realpath(exe, &buf) catch return null;
+    if (std.mem.eql(u8, real, exe)) return null;
+    return libRootFromExe(allocator, real);
+}
+
 fn collectSearched(allocator: std.mem.Allocator, out: *std.ArrayList([]u8)) !void {
     if (std.process.getEnvVarOwned(allocator, "LLTS_HOME")) |home| {
         try out.append(allocator, home);
@@ -72,10 +84,6 @@ fn collectSearched(allocator: std.mem.Allocator, out: *std.ArrayList([]u8)) !voi
             }
         }
     } else |_| {}
-
-    if (build_options.lib_dir.len > 0) {
-        try out.append(allocator, try allocator.dupe(u8, build_options.lib_dir));
-    }
 }
 
 /// Absolute library root (`…/lib/llts`), or null if none of the derived paths work.
@@ -88,15 +96,7 @@ pub fn findHome(allocator: std.mem.Allocator) !?[]u8 {
         if (try acceptLibRoot(allocator, nested)) |root| return root;
     } else |_| {}
 
-    if (std.fs.selfExePathAlloc(allocator)) |exe| {
-        defer allocator.free(exe);
-        if (try libRootFromExe(allocator, exe)) |root| return root;
-    } else |_| {}
-
-    if (build_options.lib_dir.len > 0) {
-        if (try acceptLibRoot(allocator, build_options.lib_dir)) |root| return root;
-    }
-
+    if (try libRootFromSelfExe(allocator)) |root| return root;
     return null;
 }
 

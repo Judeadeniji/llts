@@ -91,18 +91,43 @@ pub fn resolveImportKey(state: *CompilerState, from_path: []const u8, import_pat
     return moduleKeyForImport(state, import_path, resolved);
 }
 
-/// Module keys identify a file in diagnostics and qualified names. Standard
-/// library modules keep their logical `std/...lls` spelling even though they
-/// are read from the installed toolchain; that keeps output stable regardless
-/// of where LLTS is installed.
+/// Module keys identify a file in diagnostics and qualified names. Toolchain
+/// modules use their path relative to the library root (Go-style: import path,
+/// not the absolute install location) so output does not depend on where LLTS
+/// lives — e.g. `mem.lls`, `io/stream.lls`, `std.lls`.
 fn moduleKeyForImport(state: *CompilerState, import_path: []const u8, resolved: []const u8) ModuleError![]const u8 {
-    if (!isStdImport(import_path)) return moduleKey(resolved);
-    const key = if (std.mem.endsWith(u8, import_path, ".lls"))
-        try state.allocator.dupe(u8, import_path)
-    else
-        try std.fmt.allocPrint(state.allocator, "{s}.lls", .{import_path});
-    try state.owned.append(state.allocator, key);
-    return key;
+    _ = import_path;
+    if (try libraryRelativeKey(state, resolved)) |key| {
+        try state.owned.append(state.allocator, key);
+        return key;
+    }
+    return moduleKey(resolved);
+}
+
+fn libraryRelativeKey(state: *CompilerState, resolved: []const u8) ModuleError!?[]const u8 {
+    const home = (try resources.findHome(state.allocator)) orelse return null;
+    defer state.allocator.free(home);
+    if (!pathIsUnder(resolved, home)) return null;
+    var rel = resolved[home.len..];
+    if (rel.len > 0 and (rel[0] == '/' or rel[0] == '\\')) rel = rel[1..];
+    if (rel.len == 0) return null;
+    // Diagnostics always use `/`, matching `@import` spelling.
+    if (std.fs.path.sep == '/') {
+        return try state.allocator.dupe(u8, rel);
+    }
+    const buf = try state.allocator.alloc(u8, rel.len);
+    for (rel, 0..) |c, i| {
+        buf[i] = if (c == std.fs.path.sep) '/' else c;
+    }
+    return buf;
+}
+
+fn pathIsUnder(path: []const u8, root: []const u8) bool {
+    if (path.len < root.len) return false;
+    if (!std.mem.startsWith(u8, path, root)) return false;
+    if (path.len == root.len) return true;
+    const next = path[root.len];
+    return next == '/' or next == '\\';
 }
 
 fn treeContainsImport(node: *ast.Node) bool {
@@ -418,7 +443,7 @@ fn loadModule(
         // Root-document imports always own the bare `$alias`. Nested imports
         // still register a bare key when free (modules resolve `core.Fd` etc.
         // through it) but must not clobber a binding the root already set —
-        // e.g. `$io = @import("std/io")` vs `std/syscall`'s `pub $io = …`.
+        // e.g. `$io = @import("io")` vs `std/syscall`'s `pub $io = …`.
         if (current_module == null or !state.global_type_irs.contains(owned_key)) {
             try state.global_types.put(owned_key, mod_val);
             try state.global_type_irs.put(owned_key, .{ .struct_ = mod_val });
@@ -541,30 +566,66 @@ fn unresolvedImportHint(state: *CompilerState, from: []const u8, import_path: []
         defer state.allocator.free(roots);
         return try std.fmt.allocPrint(state.allocator, " (looked under {s})", .{roots});
     }
+    // Bare name: package/project first, then the toolchain library root (Go).
     if (state.packages.forFile(from) catch null) |pkg| {
         const head = if (std.mem.indexOfScalar(u8, import_path, '/')) |at| import_path[0..at] else import_path;
         if (pkg.findDep(head) == null and std.mem.indexOfScalar(u8, import_path, '/') == null) {
+            const roots = resources.formatSearchRoots(state.allocator) catch {
+                return try std.fmt.allocPrint(
+                    state.allocator,
+                    " (not a dependency of '{s}' and not in the LLTS library root; add `require {s} path …` to {s} or use ./)",
+                    .{ pkg.name, import_path, package_mod.ManifestName },
+                );
+            };
+            defer state.allocator.free(roots);
             return try std.fmt.allocPrint(
                 state.allocator,
-                " (not a dependency of '{s}'; add `require {s} path …` to {s} or use ./)",
-                .{ pkg.name, import_path, package_mod.ManifestName },
+                " (not a dependency of '{s}', not under {s}; add `require {s} path …` to {s} or use ./)",
+                .{ pkg.name, roots, import_path, package_mod.ManifestName },
             );
         }
         return try std.fmt.allocPrint(state.allocator, " (looked in package '{s}' at {s})", .{ pkg.name, pkg.dir });
     }
+    const roots = resources.formatSearchRoots(state.allocator) catch {
+        return try state.allocator.dupe(u8, " (looked under the project root and the LLTS library root)");
+    };
+    defer state.allocator.free(roots);
     const root = std.fs.cwd().realpathAlloc(state.allocator, ".") catch {
-        return try state.allocator.dupe(u8, " (bare imports resolve from the project root)");
+        return try std.fmt.allocPrint(state.allocator, " (looked under the project root and {s})", .{roots});
     };
     defer state.allocator.free(root);
-    return try std.fmt.allocPrint(state.allocator, " (looked under project root {s})", .{root});
+    return try std.fmt.allocPrint(state.allocator, " (looked under project root {s} and {s})", .{ root, roots });
+}
+
+/// Path under the library root for a toolchain import.
+/// `std` → `std.lls`; `std/mem` → `mem.lls` (legacy prefix); `mem` → `mem.lls`.
+fn toolchainRelative(allocator: std.mem.Allocator, import_path: []const u8) error{OutOfMemory}![]u8 {
+    if (std.mem.eql(u8, import_path, "std") or std.mem.eql(u8, import_path, "std.lls")) {
+        return try allocator.dupe(u8, "std.lls");
+    }
+    var path = import_path;
+    if (std.mem.startsWith(u8, path, "std/")) {
+        path = path["std/".len..];
+    }
+    if (std.mem.endsWith(u8, path, ".lls")) {
+        return try allocator.dupe(u8, path);
+    }
+    return try std.fmt.allocPrint(allocator, "{s}.lls", .{path});
+}
+
+fn resolveToolchain(state: *CompilerState, import_path: []const u8) ModuleError!?[]const u8 {
+    const rel = try toolchainRelative(state.allocator, import_path);
+    defer state.allocator.free(rel);
+    return resources.resolveInHome(state.allocator, rel) catch return error.OutOfMemory;
 }
 
 /// Resolve an `@import` path.
 ///
 /// - `./x` / `../x` — relative to the importing file
 /// - absolute path — as given (optional `.lls` appended)
-/// - `std/...` — under the LLTS library root (sysroot)
-/// - bare `name` / `name/path` — package dependency or file under the current package
+/// - `std` / `std/...` — under the LLTS library root (legacy `std/` prefix stripped)
+/// - bare `name` / `name/path` — package dependency or same-package file, else
+///   the toolchain library root (Go: module path under GOROOT/src)
 fn resolvePath(state: *CompilerState, from: []const u8, import_path: []const u8) ModuleError![]const u8 {
     if (isPathImport(import_path)) {
         const with_ext = if (std.mem.endsWith(u8, import_path, ".lls"))
@@ -594,28 +655,28 @@ fn resolvePath(state: *CompilerState, from: []const u8, import_path: []const u8)
     }
 
     if (isStdImport(import_path)) {
-        const with_ext = if (std.mem.endsWith(u8, import_path, ".lls"))
-            try state.allocator.dupe(u8, import_path)
-        else
-            try std.fmt.allocPrint(state.allocator, "{s}.lls", .{import_path});
-        const abs = resources.resolveInHome(state.allocator, with_ext) catch {
-            state.allocator.free(with_ext);
-            return error.OutOfMemory;
-        };
-        state.allocator.free(with_ext);
-        return abs orelse error.CompileError;
+        return (try resolveToolchain(state, import_path)) orelse error.CompileError;
     }
 
-    // Bare import: declared package dep, or path inside the current package /
-    // project root when there is no llts.mod.
+    // Bare import: package / project first (local shadow), then toolchain.
     if (state.packages.forFile(from) catch null) |pkg| {
-        const path = package_mod.resolveBare(state.allocator, pkg, import_path) catch return error.CompileError;
+        const path = package_mod.resolveBare(state.allocator, pkg, import_path) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.UndeclaredDependency, error.NotFound => {
+                return (try resolveToolchain(state, import_path)) orelse error.CompileError;
+            },
+        };
         return path;
     }
 
     const project = std.fs.cwd().realpathAlloc(state.allocator, ".") catch return error.CompileError;
     defer state.allocator.free(project);
-    const path = package_mod.resolveBareInDir(state.allocator, project, import_path) catch return error.CompileError;
+    const path = package_mod.resolveBareInDir(state.allocator, project, import_path) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.UndeclaredDependency, error.NotFound => {
+            return (try resolveToolchain(state, import_path)) orelse error.CompileError;
+        },
+    };
     return path;
 }
 

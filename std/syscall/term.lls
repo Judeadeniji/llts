@@ -1,7 +1,7 @@
 # Terminal control operations.
 
-@const $c = @import("std/syscall/c");
-@const $core = @import("std/syscall/core");
+@const $c = @import("syscall/c");
+@const $core = @import("syscall/core");
 
 # tcflush queue selectors.
 pub @const $TCIFLUSH: i32 = 0;
