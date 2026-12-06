@@ -19,6 +19,7 @@ const collector_mod = @import("../errors/collector.zig");
 pub const unused = @import("unused.zig");
 const binding_facts = @import("analyze/binding_facts.zig");
 const escape_facts = @import("analyze/escape.zig");
+const recycle_facts = @import("analyze/recycle.zig");
 const range_facts = @import("analyze/range.zig");
 
 pub const CompileOptions = struct {
@@ -100,6 +101,7 @@ pub fn analyze(
     unused.detectAndWarn(&state, doc);
     try binding_facts.analyze(&state, doc);
     try escape_facts.analyze(&state, doc);
+    try recycle_facts.analyze(&state, doc);
     try range_facts.analyze(&state, doc);
 
     return state;

@@ -428,9 +428,10 @@ test "native execution: loop body frame allocations are rewound per iteration" {
     try expectNativeStdout(allocator, src, "2000021000000\n");
 }
 
-test "native execution: loop storage stored in an outer binding is not rewound" {
-    // `keep = b` stores iteration storage in an outer binding, so the body must
-    // not be rewound: the later clone would otherwise overwrite `keep`.
+test "native execution: loop-carried slice is owned rather than frame-stored" {
+    // `keep = b` stores iteration storage in an outer binding. The binding owns
+    // its storage (clone into an owned block), so the body can be rewound
+    // without the next iteration's clone overwriting `keep`.
     const allocator = std.testing.allocator;
     const src =
         \\pub @func main() {
@@ -485,6 +486,83 @@ test "native execution: shadowing declaration does not unlock the rewind fast pa
         \\}
     ;
     try expectNativeStdout(allocator, src, "7\nhello WORLD\n");
+}
+
+test "native execution: loop body immortal boxes are reclaimed per iteration" {
+    // `&x` inside a body-local aggregate escapes the frame rewind, so `x` is
+    // boxed in immortal storage. The aggregate dies with the iteration, so the
+    // loop also takes an immortal watermark; without it the box is appended
+    // once per iteration and a long loop grows without bound.
+    const allocator = std.testing.allocator;
+    const src =
+        \\@struct Holder { p: *i64; }
+        \\pub @func main() {
+        \\    $sum: i64 = 0;
+        \\    @for (0..200000) |i| {
+        \\        $x: i64 = i;
+        \\        $h = Holder{ p: &x };
+        \\        sum = sum + *h.p;
+        \\    }
+        \\    print(sum);
+        \\}
+    ;
+    try expectNativeStdout(allocator, src, "19999900000\n");
+}
+
+test "native execution: loop-carried slice keeps only the live value" {
+    // The binding owns its storage: each assignment frees the previous block
+    // and clones the new one, so the loop holds one slice, not one per
+    // iteration. The body can still be rewound because the clone lives outside
+    // the frame.
+    const allocator = std.testing.allocator;
+    const src =
+        \\pub @func main() {
+        \\    $keep: []u8 = "x";
+        \\    @for (0..200000) |i| {
+        \\        $b: []u8 = "hello";
+        \\        keep = b;
+        \\    }
+        \\    print(@as(string, keep[0..]));
+        \\}
+    ;
+    try expectNativeStdout(allocator, src, "hello\n");
+}
+
+test "native execution: publishing an owned slice disables reclamation" {
+    // `other = keep` makes `keep` observable through another binding, so it
+    // cannot own (and free) its storage. Correctness wins over reclamation:
+    // both names still see the last value.
+    const allocator = std.testing.allocator;
+    const src =
+        \\pub @func main() {
+        \\    $keep: []u8 = "xxxxx";
+        \\    $other: []u8 = "yyyyy";
+        \\    @for (0..3) |i| {
+        \\        $b: []u8 = "hello";
+        \\        keep = b;
+        \\        other = keep;
+        \\    }
+        \\    print(@as(string, keep[0..]), @as(string, other[0..]));
+        \\}
+    ;
+    try expectNativeStdout(allocator, src, "hello hello\n");
+}
+
+test "native execution: slicing an owned slice reads the old value before freeing" {
+    // The source is evaluated before the previous block is released, so a
+    // self-slice (`keep = keep[0..3]`) is safe even though the binding is
+    // reassigned.
+    const allocator = std.testing.allocator;
+    const src =
+        \\pub @func main() {
+        \\    $keep: []u8 = "abcdef";
+        \\    @for (0..3) |i| {
+        \\        keep = keep[0..3];
+        \\    }
+        \\    print(@as(string, keep[0..]));
+        \\}
+    ;
+    try expectNativeStdout(allocator, src, "abc\n");
 }
 
 test "native execution: range bounds accept expressions" {

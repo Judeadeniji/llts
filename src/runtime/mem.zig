@@ -6,6 +6,7 @@
 
 const std = @import("std");
 const Context = @import("context.zig").Context;
+const Owned = @import("context.zig").Owned;
 
 /// Deep copy of a byte span into the frame buffer — `[]byte` value semantics
 /// on assignment.
@@ -77,4 +78,27 @@ pub fn stringToCStr(ctx: *Context, src: []const u8) error{OutOfMemory}![*:0]cons
 /// Convert a NUL-terminated C string pointer to an LLTS string slice.
 pub fn cstrToString(ptr: [*:0]const u8) []const u8 {
     return std.mem.span(ptr);
+}
+
+/// Deep-copy `src` into a binding-owned block. The token owns the storage;
+/// `view` is aligned for `T` and has exactly `src.len` elements. Used for
+/// loop-carried outer slices (`keep = b`), where the old value is freed by
+/// `freeOwned` on the next assignment.
+pub fn cloneOwned(comptime T: type, ctx: *Context, src: []const T) error{OutOfMemory}!Owned {
+    const bytes = std.math.mul(usize, src.len, @sizeOf(T)) catch return error.OutOfMemory;
+    const owned = try ctx.allocOwnedBytes(bytes, @alignOf(T));
+    if (bytes > 0) {
+        const dst: [*]T = @ptrCast(@alignCast(owned.view.ptr));
+        @memcpy(dst[0..src.len], src);
+    }
+    return owned;
+}
+
+/// Free the value currently held by an owned binding slot. Safe to call when
+/// the slot is empty; used by the emitted scope-exit defer.
+pub fn freeOwned(ctx: *Context, slot: *?Owned) void {
+    if (slot.*) |owned| {
+        ctx.freeOwnedBytes(owned);
+        slot.* = null;
+    }
 }

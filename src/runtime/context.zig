@@ -3,8 +3,12 @@
 //! Two bump arenas hand out pointer-stable storage (emitted code keeps raw
 //! slices/pointers across calls, so backing memory never moves):
 //!   * `frame`    — per-call-frame scratch; rewound by `leaveFrame`.
-//!   * `immortal` — program-lifetime values (escaping boxes and closure
-//!     environments); never rewound.
+//!   * `immortal` — escaping boxes and closure environments. Program-lifetime
+//!     in general, but a loop body that proves its allocations cannot outlive
+//!     an iteration rewinds it with `leaveImmortal`.
+//!
+//! A third region (`owned`) backs loop-carried slices (`keep = b`): the binding
+//! owns its block, and the previous block is recycled on the next assignment.
 //!
 //! Each arena allocates nothing at init and starts with a single page on the
 //! first allocation. It grows by appending chunks (geometric, capped at
@@ -255,10 +259,152 @@ const Arena = struct {
     }
 };
 
+/// A value explicitly owned by a binding rather than by the frame or immortal
+/// arenas. `raw` is the allocation to recycle; `view` is the aligned region the
+/// binding sees (`view.len` is the requested length, `raw.len` may be larger).
+pub const Owned = struct {
+    raw: []u8,
+    view: []u8,
+    pooled: bool,
+};
+
+/// Recycle bins for owned values.
+///
+/// Loop-carried bindings (`keep = b`) need their previous value to be freed
+/// when it is overwritten, or every iteration appends another copy to a bump
+/// arena. Rather than hand every small slice to the backing allocator, this
+/// arena carves power-of-two blocks out of 64 KiB chunks and recycles freed
+/// blocks by size class. Memory tracks the *live* owned set (plus the
+/// recycled blocks held in the size-class bins), not the number of
+/// assignments.
+const OwnedArena = struct {
+    const ALIGN = 16;
+    const CHUNK = 64 * 1024;
+    /// 16 bytes .. 8 MiB, one class per power of two.
+    const BUCKETS = 20;
+
+    const Block = struct {
+        ptr: [*]u8,
+        size: usize,
+    };
+
+    const Chunk = struct {
+        raw: []u8,
+        base: []u8,
+    };
+
+    allocator: std.mem.Allocator,
+    chunks: std.ArrayList(Chunk) = .empty,
+    /// Bump offset in the newest chunk (multiple of ALIGN).
+    bump: usize = 0,
+    freelist: [BUCKETS]std.ArrayList(Block) = @splat(.empty),
+    dedicated_bytes: usize = 0,
+    committed_bytes: usize = 0,
+    peak_bytes: usize = 0,
+
+    fn init(allocator: std.mem.Allocator) OwnedArena {
+        return .{ .allocator = allocator };
+    }
+
+    fn deinit(self: *OwnedArena) void {
+        for (self.chunks.items) |chunk| self.allocator.free(chunk.raw);
+        for (&self.freelist) |*list| list.deinit(self.allocator);
+        self.chunks.deinit(self.allocator);
+        self.* = undefined;
+    }
+
+    fn bucketIndex(size: usize) usize {
+        std.debug.assert(size >= ALIGN and std.math.isPowerOfTwo(size));
+        return @ctz(size) - @ctz(@as(usize, ALIGN));
+    }
+
+    fn addCommitted(self: *OwnedArena, bytes: usize) void {
+        self.committed_bytes += bytes;
+        if (self.committed_bytes > self.peak_bytes) self.peak_bytes = self.committed_bytes;
+    }
+
+    /// Carve `size` (a power of two, multiple of ALIGN) out of the newest
+    /// chunk, or start a new chunk.
+    fn bumpAlloc(self: *OwnedArena, size: usize) error{OutOfMemory}![]u8 {
+        if (self.chunks.items.len > 0) {
+            const chunk = &self.chunks.items[self.chunks.items.len - 1];
+            if (self.bump + size <= chunk.base.len) {
+                const start = self.bump;
+                self.bump += size;
+                return chunk.base[start..][0..size];
+            }
+        }
+        const want = @max(CHUNK, size);
+        const raw_len = std.math.add(usize, want, ALIGN - 1) catch return error.OutOfMemory;
+        const raw = try self.allocator.alloc(u8, raw_len);
+        errdefer self.allocator.free(raw);
+        const off = std.mem.alignForward(usize, @intFromPtr(raw.ptr), ALIGN) - @intFromPtr(raw.ptr);
+        const base = raw[off..];
+        try self.chunks.append(self.allocator, .{ .raw = raw, .base = base });
+        self.addCommitted(raw_len);
+        self.bump = size;
+        return base[0..size];
+    }
+
+    fn alloc(self: *OwnedArena, len: usize, alignment: usize) error{OutOfMemory}!Owned {
+        const al = if (alignment == 0) 1 else alignment;
+        if (len == 0) {
+            const ptr: [*]u8 = @ptrFromInt(std.mem.alignBackward(usize, std.math.maxInt(usize), al));
+            return .{ .raw = &.{}, .view = ptr[0..0], .pooled = true };
+        }
+        if (al <= ALIGN) {
+            const size = std.math.ceilPowerOfTwo(usize, @max(len, ALIGN)) catch return error.OutOfMemory;
+            const index = bucketIndex(size);
+            if (index < BUCKETS) {
+                if (self.freelist[index].pop()) |block| {
+                    return .{ .raw = block.ptr[0..block.size], .view = block.ptr[0..len], .pooled = true };
+                }
+                const raw = try self.bumpAlloc(size);
+                return .{ .raw = raw, .view = raw[0..len], .pooled = true };
+            }
+            // Larger than the last size class: hand it its own allocation so
+            // `free` can return it to the backing allocator. Pooling it would
+            // put it beyond `freelist`'s bounds.
+            const raw_len = std.math.add(usize, size, ALIGN - 1) catch return error.OutOfMemory;
+            const raw = try self.allocator.alloc(u8, raw_len);
+            self.dedicated_bytes += raw_len;
+            self.addCommitted(raw_len);
+            const off = std.mem.alignForward(usize, @intFromPtr(raw.ptr), ALIGN) - @intFromPtr(raw.ptr);
+            return .{ .raw = raw, .view = raw[off..][0..len], .pooled = false };
+        }
+        // Over-aligned element types are rare; give them their own allocation
+        // and hand it back to the backing allocator on free.
+        const raw_len = std.math.add(usize, len, al - 1) catch return error.OutOfMemory;
+        const raw = try self.allocator.alloc(u8, raw_len);
+        self.dedicated_bytes += raw_len;
+        self.addCommitted(raw_len);
+        const off = std.mem.alignForward(usize, @intFromPtr(raw.ptr), al) - @intFromPtr(raw.ptr);
+        return .{ .raw = raw, .view = raw[off..][0..len], .pooled = false };
+    }
+
+    fn free(self: *OwnedArena, owned: Owned) void {
+        if (owned.raw.len == 0) return;
+        if (!owned.pooled) {
+            self.allocator.free(owned.raw);
+            self.dedicated_bytes -= owned.raw.len;
+            self.committed_bytes -= owned.raw.len;
+            return;
+        }
+        const size = owned.raw.len;
+        const index = bucketIndex(size);
+        std.debug.assert(index < BUCKETS);
+        self.freelist[index].append(self.allocator, .{ .ptr = owned.raw.ptr, .size = size }) catch {
+            // Could not track the free block: forget it. The chunk stays alive
+            // for the life of the context, so this only wastes one block.
+        };
+    }
+};
+
 pub const Context = struct {
     allocator: std.mem.Allocator,
     frame: Arena,
     immortal: Arena,
+    owned: OwnedArena,
     /// LLTS call frames for trap stack traces.
     trace_stack: trace.ShadowStack = .{},
 
@@ -272,7 +418,7 @@ pub const Context = struct {
         max_chunk_capacity: usize = DEFAULT_MAX_CHUNK_CAPACITY,
     };
 
-    /// Watermark saved by `enterFrame`; only the frame arena rewinds.
+    /// Watermark saved by `enterFrame` / `enterImmortal`.
     pub const FrameMark = Arena.Mark;
 
     pub const FunctionMark = FrameMark;
@@ -282,6 +428,9 @@ pub const Context = struct {
         frame_peak: usize,
         immortal_committed: usize,
         immortal_peak: usize,
+        /// Live owned slots plus retained size-class blocks and chunks.
+        owned_committed: usize,
+        owned_peak: usize,
     };
 
     pub fn init(opts: Options) error{OutOfMemory}!Context {
@@ -290,6 +439,7 @@ pub const Context = struct {
             .allocator = alloc,
             .frame = Arena.init(alloc, opts.frame_capacity, opts.max_chunk_capacity),
             .immortal = Arena.init(alloc, opts.immortal_capacity, opts.max_chunk_capacity),
+            .owned = OwnedArena.init(alloc),
         };
     }
 
@@ -297,6 +447,7 @@ pub const Context = struct {
         self.deactivate();
         self.frame.deinit();
         self.immortal.deinit();
+        self.owned.deinit();
         self.* = undefined;
     }
 
@@ -318,6 +469,8 @@ pub const Context = struct {
             .frame_peak = self.frame.peak_bytes,
             .immortal_committed = self.immortal.committed_bytes,
             .immortal_peak = self.immortal.peak_bytes,
+            .owned_committed = self.owned.committed_bytes,
+            .owned_peak = self.owned.peak_bytes,
         };
     }
 
@@ -357,12 +510,25 @@ pub const Context = struct {
         return self.frame.mark();
     }
 
-    /// Rewind the frame arena on function exit. The immortal arena is
-    /// append-only for the life of the program and is never touched here.
+    /// Rewind the frame arena on function exit. The immortal arena is only
+    /// rewound by a loop body that proves its escaping allocations cannot
+    /// outlive an iteration (see `enterImmortal`).
     /// The common "mark is in the newest chunk" case is a single store.
     pub inline fn leaveFrame(self: *Context, mark: FrameMark) void {
         if (self.frame.rewindFast(mark)) return;
         self.frame.releaseSlow(mark);
+    }
+
+    /// Mark the immortal arena before a loop body whose escaping allocations
+    /// (address-taken boxes, closure environments) cannot be reached after the
+    /// iteration. Paired with `leaveImmortal` at iteration end.
+    pub inline fn enterImmortal(self: *Context) FrameMark {
+        return self.immortal.mark();
+    }
+
+    pub inline fn leaveImmortal(self: *Context, mark: FrameMark) void {
+        if (self.immortal.rewindFast(mark)) return;
+        self.immortal.releaseSlow(mark);
     }
 
     /// Bump-allocate `len` bytes with `alignment` in the frame arena.
@@ -380,6 +546,16 @@ pub const Context = struct {
         const ptr = self.immortal.allocFast(len, alignment) orelse
             try self.immortal.allocSlow(len, alignment);
         return ptr[0..len];
+    }
+
+    /// Allocate a binding-owned block. Freed through `freeOwnedBytes` when the
+    /// binding is overwritten or its scope ends.
+    pub fn allocOwnedBytes(self: *Context, len: usize, alignment: usize) error{OutOfMemory}!Owned {
+        return self.owned.alloc(len, alignment);
+    }
+
+    pub fn freeOwnedBytes(self: *Context, owned: Owned) void {
+        self.owned.free(owned);
     }
 };
 
