@@ -1056,16 +1056,36 @@ fn concatCallNode(self: *Parser, left: *Node, right: *Node, loc: ast.Location) P
     } });
 }
 
-/// Tokenize and parse a single-expression `${…}` hole.
+/// Parse a single-expression `${…}` hole. Simple idents / registers / literals
+/// skip a full re-lex; richer holes still scan, then free the scratch tokens.
 fn parseHoleExpression(self: *Parser, src: []const u8, loc: ast.Location) ParseError!*Node {
+    const trimmed = std.mem.trim(u8, src, " \t\r\n");
+    if (trimmed.len == 0) {
+        return self.failTokRaw(.{ .type = .template, .value = "", .line = loc.line, .column = loc.column },
+            \\empty `${}` interpolation
+            \\
+            \\help: put a single expression inside the braces:
+            \\
+            \\    ```
+            \\    hello ${name}
+            \\    ```;
+            \\
+            \\note: declarations (`$x = …`) are not allowed here; declare outside the template
+        );
+    }
+    if (try parseSimpleHole(self, trimmed, loc)) |node| return node;
+
     const scanner = @import("../scanner/root.zig");
-    const scan_result = scanner.scan(self.arena, src, self.path) catch {
+    // Scratch tokens on the diagnostic allocator so we can free them after parse
+    // instead of parking a token ArrayList in the document arena.
+    var scan_result = scanner.scan(self.diag_allocator, trimmed, self.path) catch {
         return self.failTokRaw(.{ .type = .template, .value = "", .line = loc.line, .column = loc.column },
             \\could not scan `${…}` interpolation
             \\
             \\help: a hole must be a single expression (call, identifier, literal, @if, …)
         );
     };
+    defer scanner.deinitScanResult(&scan_result);
 
     // Offset hole token positions to the real source location.
     for (scan_result.tokens.items) |*t| {
@@ -1149,4 +1169,59 @@ fn parseHoleExpression(self: *Parser, src: []const u8, loc: ast.Location) ParseE
     }
 
     return node;
+}
+
+/// `name` / `42` / `true` without a nested scan. Returns null when the hole
+/// needs the full expression parser (calls, operators, `@…`, `$…`, …).
+fn parseSimpleHole(self: *Parser, src: []const u8, loc: ast.Location) ParseError!?*Node {
+    if (src.len == 0) return null;
+
+    if (std.mem.eql(u8, src, "true") or std.mem.eql(u8, src, "false")) {
+        return self.create(.{ .literal = .{
+            .literal_type = .boolean,
+            .value = try self.dupe(src),
+            .loc = loc,
+        } });
+    }
+    if (std.mem.eql(u8, src, "null")) {
+        return self.create(.{ .literal = .{
+            .literal_type = .null,
+            .value = try self.dupe("null"),
+            .loc = loc,
+        } });
+    }
+
+    var all_ident = std.ascii.isAlphabetic(src[0]) or src[0] == '_';
+    if (all_ident) {
+        for (src[1..]) |c| {
+            if (!std.ascii.isAlphanumeric(c) and c != '_') {
+                all_ident = false;
+                break;
+            }
+        }
+        if (all_ident) {
+            return self.create(.{ .primary = .{
+                .kind = .identifier,
+                .name = try self.dupe(src),
+                .loc = loc,
+            } });
+        }
+    }
+
+    var all_digits = true;
+    for (src) |c| {
+        if (!std.ascii.isDigit(c)) {
+            all_digits = false;
+            break;
+        }
+    }
+    if (all_digits) {
+        return self.create(.{ .literal = .{
+            .literal_type = .number,
+            .value = try self.dupe(src),
+            .loc = loc,
+        } });
+    }
+
+    return null;
 }
