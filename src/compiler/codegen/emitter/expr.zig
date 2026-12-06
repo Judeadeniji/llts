@@ -2006,7 +2006,10 @@ pub fn emitUnary(self: *Emitter, node: *ast_mod.Node, u: *const ast_mod.Unary) !
         if (t.isI64()) {
             return std.fmt.allocPrint(a, "(rt.arith.bnot({s}))", .{try emitExpr(self, u.arg)});
         }
-        const inner = try std.fmt.allocPrint(a, "(rt.arith.bnot({s}))", .{try emitI64Operand(self, u.arg)});
+        const w = t.width orelse return self.failAt(node, "missing integer width", .{});
+        // Complement at the operand width so narrow unsigned results stay in
+        // range for the `@intCast` in `wrapWidth` (e.g. `~@as(u8, 0) == 255`).
+        const inner = try std.fmt.allocPrint(a, "(rt.arith.bnotWidth(.{s}, {s}))", .{ @tagName(w), try emitI64Operand(self, u.arg) });
         return wrapWidth(self, t, inner);
     }
     return self.failAt(node, "native backend does not support unary '{s}'", .{u.operator});

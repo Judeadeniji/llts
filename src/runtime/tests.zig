@@ -135,6 +135,25 @@ test "arith: bitwise" {
     try testing.expectEqual(@as(i64, ~@as(i64, 0)), arith.bnot(0));
 }
 
+test "arith: width-typed bitwise not normalises to width" {
+    // Unsigned widths zero-extend the complemented bits.
+    try testing.expectEqual(@as(i64, 1), arith.bnotWidth(.u1, 0));
+    try testing.expectEqual(@as(i64, 0), arith.bnotWidth(.u1, 1));
+    try testing.expectEqual(@as(i64, 255), arith.bnotWidth(.u8, 0));
+    try testing.expectEqual(@as(i64, 240), arith.bnotWidth(.u8, 0x0f));
+    try testing.expectEqual(@as(i64, 0), arith.bnotWidth(.u8, 255));
+    try testing.expectEqual(@as(i64, 65535), arith.bnotWidth(.u16, 0));
+    try testing.expectEqual(@as(i64, 0xffffffff), arith.bnotWidth(.u32, 0));
+    // u64 keeps the full two's-complement bit pattern.
+    try testing.expectEqual(~@as(i64, 0), arith.bnotWidth(.u64, 0));
+    // Signed widths sign-extend the complemented bits.
+    try testing.expectEqual(@as(i64, -1), arith.bnotWidth(.i8, 0));
+    try testing.expectEqual(@as(i64, -128), arith.bnotWidth(.i8, 0x7f));
+    try testing.expectEqual(@as(i64, 127), arith.bnotWidth(.i8, -128));
+    try testing.expectEqual(@as(i64, 0), arith.bnotWidth(.i16, -1));
+    try testing.expectEqual(~@as(i64, 0), arith.bnotWidth(.i64, 0));
+}
+
 // --- arith: typed ops -------------------------------------------------------
 
 test "arith: typed checked traps at declared width" {

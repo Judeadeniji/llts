@@ -168,6 +168,27 @@ pub inline fn bnot(a: i64) i64 {
     return ~a;
 }
 
+/// Width-typed bitwise NOT: flip the low `width` bits and normalise the result
+/// to that width. Unsigned widths zero-extend, so `~0` is `maxInt(uN)` instead
+/// of an i64 with high bits set (which a `@intCast` would reject). The signed
+/// branches mirror `typedArith`'s wrapping rules; for an in-range signed input
+/// the complement already fits, so they do not change the value.
+pub fn bnotWidth(width: Width, a: i64) i64 {
+    const flipped = ~a;
+    return switch (width.concrete()) {
+        .i8 => @as(i64, @as(i8, @truncate(flipped))),
+        .i16 => @as(i64, @as(i16, @truncate(flipped))),
+        .i32 => @as(i64, @as(i32, @truncate(flipped))),
+        .i64, .isize => flipped,
+        .u1 => flipped & 1,
+        .u8 => @as(i64, @as(u8, @truncate(@as(u64, @bitCast(flipped))))),
+        .u16 => @as(i64, @as(u16, @truncate(@as(u64, @bitCast(flipped))))),
+        .u32 => @as(i64, @as(u32, @truncate(@as(u64, @bitCast(flipped))))),
+        .u64, .usize => flipped,
+        .f32, .f64, .fsize => unreachable,
+    };
+}
+
 // --- Width-typed integer ops -----------------------------------------------
 
 pub const TypedKind = enum { add, sub, mul };
