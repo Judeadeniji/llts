@@ -17,11 +17,11 @@ LLTS—written so you can pick this up cold months from now.
    fan-out/fan-in) at ~20% of the runtime complexity, and it plays cleanly with
    C FFI (`@extern`).
 2. **The hardest problem is LLTS's memory model, not the scheduler.** LLTS has
-   no tracing GC; aggregates live on a fixed-capacity per-context `frame` bump
-   buffer (`src/runtime/context.zig`). Tasks and channels must enforce
-   **sendability** (no frame-local `*T` / `[]T` crossing task boundaries) or
-   **structured scopes** (tasks guaranteed to join before the parent frame
-   exits).
+   no tracing GC; aggregates live in a per-context `frame` bump arena
+   (`src/runtime/context.zig`) that grows in pointer-stable chunks and rewinds
+   at frame exits. Tasks and channels must enforce **sendability** (no
+   frame-local `*T` / `[]T` crossing task boundaries) or **structured scopes**
+   (tasks guaranteed to join before the parent frame exits).
 3. **Keep the language surface backend-agnostic.** If you design around
    `spawn` / `Chan(T)` / `select`, you can back it with an OS thread pool first
    and swap in stackful coroutines + an async netpoller later without changing
@@ -39,14 +39,15 @@ avoids:
   socket parks the goroutine, not the OS thread.
 
 In LLTS today:
-- **`Context.frame` is a single bump buffer** (`DEFAULT_FRAME_CAPACITY = 16 MiB`
-  in `src/runtime/context.zig`), rewound on `leaveFrame`. If a spawned task
-  outlives the function that spawned it, any `*T` or `[]T` pointing into the
-  caller's `frame` becomes a use-after-free.
+- **`Context.frame` is a chunked bump arena** (initial chunk
+  `DEFAULT_FRAME_CAPACITY = 4 KiB`, no total cap, `src/runtime/context.zig`).
+  `leaveFrame` rewinds to its watermark and releases the chunks allocated above
+  it. If a spawned task outlives the function that spawned it, any `*T` or
+  `[]T` pointing into the caller's released chunks becomes a dangling pointer.
 - **`trace.active` is a single global** (`src/runtime/trace.zig`, activated by
   `Context.activate`). Multiple concurrent tasks running on different OS
   threads would race on it.
-- **`immortal` is a single unsynchronized bump buffer** in `Context`.
+- **`immortal` is a single unsynchronized chunked arena** in `Context`.
 
 ---
 
@@ -99,8 +100,9 @@ maps directly onto LLTS's `defer` and frame-region semantics:
 1. **Per-thread `Context`:**
    - Change `trace.active` (`src/runtime/trace.zig`) to `threadlocal` so trap
      diagnostics work per thread without races.
-   - Give each worker thread its own `Context` with a configurable (smaller)
-     `frame_capacity` (e.g., 1–2 MiB instead of 16 MiB per worker).
+   - Give each worker thread its own `Context`. The initial frame chunk is
+     only 4 KiB (no total cap), so idle workers cost almost nothing and a
+     busy one grows on demand.
    - Synchronize `immortal` allocations (atomic bump or per-thread slabs) if
      tasks can allocate immortal data concurrently.
 2. **Thread Pool:**
