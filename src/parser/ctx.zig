@@ -79,6 +79,29 @@ pub const Parser = struct {
         return false;
     }
 
+    /// Consume a delimiter (or dual-typed `|`/`*`/`&`/`**` bin_op) when present.
+    pub fn matchDelim(self: *Parser, value: []const u8) bool {
+        if (self.checkDelim(value)) {
+            _ = self.advance();
+            return true;
+        }
+        return false;
+    }
+
+    /// Consume a language or compiler keyword when present.
+    pub fn matchKeyword(self: *Parser, value: []const u8) bool {
+        if (self.checkKeyword(value)) {
+            _ = self.advance();
+            return true;
+        }
+        return false;
+    }
+
+    /// Require a delimiter; fail with `message` when absent (including at EOF).
+    pub fn expectDelim(self: *Parser, value: []const u8, message: []const u8) ParseError!Token {
+        return self.consume(.delimiter, message, value);
+    }
+
     pub fn consume(
         self: *Parser,
         typ: TokenType,
@@ -87,11 +110,15 @@ pub const Parser = struct {
     ) ParseError!Token {
         if (value) |v| {
             const t = self.peek(0) orelse return self.failMsg(message);
+            // EOF must not succeed a valued consume: isAtEnd() is true on
+            // `.eof`, so advance() would return the previous token instead.
+            if (t.type == .eof) return self.failTok(t, "{s}", .{message});
             const type_ok = self.check(typ) or
                 (typ == .delimiter and t.type == .bin_op and
                     (std.mem.eql(u8, v, "|") or std.mem.eql(u8, v, "*") or std.mem.eql(u8, v, "&")));
-            const ok = (std.mem.eql(u8, t.value, v) and type_ok) or t.type == .eof;
-            if (!ok) return self.failTok(t, "{s}", .{message});
+            if (!(std.mem.eql(u8, t.value, v) and type_ok)) {
+                return self.failTok(t, "{s}", .{message});
+            }
             return self.advance() orelse return error.ParseFailed;
         }
         if (self.check(typ)) {
