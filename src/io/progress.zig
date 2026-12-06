@@ -4,6 +4,12 @@ const color = @import("color.zig");
 
 const tick_ns: u64 = 50 * std.time.ns_per_ms;
 const name_width: usize = 11;
+const max_stages: usize = 8;
+
+const StageRecord = struct {
+    name: []const u8,
+    ns: u64,
+};
 
 /// Optional stage reporter for `llts build` / `llts run` / `llts emit-zig`.
 /// Library and test callers leave `enabled` false (or pass null) so stderr stays quiet.
@@ -25,6 +31,11 @@ pub const Progress = struct {
     ticker: ?std.Thread = null,
     /// Stable name for the ticker thread (not mutated until after join).
     ticker_name: []const u8 = "",
+    /// Completed compile stages (for collapse on `running`).
+    stages: [max_stages]StageRecord = undefined,
+    stage_count: usize = 0,
+    collapsed: bool = false,
+    program_output_seen: bool = false,
 
     pub fn interactive(self: *const Progress) bool {
         _ = self;
@@ -89,13 +100,33 @@ pub const Progress = struct {
         self.ticker = std.Thread.spawn(.{}, tickerLoop, .{self}) catch null;
     }
 
+    fn recordStage(self: *Progress, name: []const u8, ns: u64) void {
+        if (self.stage_count >= max_stages) return;
+        self.stages[self.stage_count] = .{ .name = name, .ns = ns };
+        self.stage_count += 1;
+    }
+
+    /// Replace printed ✓ stage rows with one `✓ compiled` summary (TTY only).
+    fn collapseCompileStages(self: *Progress) void {
+        if (self.collapsed or self.stage_count == 0) return;
+        if (!self.interactive()) return;
+
+        const n = self.stage_count;
+        out.printStderr("\x1b[{d}A", .{n});
+        out.writeStderr("\x1b[0J");
+        printCompiledLine(self.stages[0..self.stage_count]);
+        self.collapsed = true;
+    }
+
     /// Start a stage. On a TTY, shows a live elapsed timer from 0 that ticks in place.
     pub fn begin(self: *Progress, name: []const u8) void {
         if (!self.enabled) return;
         self.ensureHeader();
+        const is_running = std.mem.eql(u8, name, "running");
+        if (is_running) self.collapseCompileStages();
         self.current = name;
         self.live_open = false;
-        self.suppress_stage_line = std.mem.eql(u8, name, "running");
+        self.suppress_stage_line = is_running;
         self.stage_timer = std.time.Timer.start() catch null;
         if (self.interactive()) self.startLive(name);
     }
@@ -115,6 +146,10 @@ pub const Progress = struct {
             self.live_open = false;
         }
         self.suppress_stage_line = true;
+        if (!self.program_output_seen) {
+            out.writeStderr("\n");
+            self.program_output_seen = true;
+        }
     }
 
     /// Finish the current stage and print its final duration with a checkmark.
@@ -132,13 +167,17 @@ pub const Progress = struct {
             out.writeStderr("\r\x1b[2K");
             self.live_open = false;
         }
-        if (!skip) printStageLine(name, ns);
+        if (!skip) {
+            self.recordStage(name, ns);
+            printStageLine(name, ns);
+        }
     }
 
     /// Print the final summary (`✓ built in 12.3ms`). Ends an open stage first.
     pub fn done(self: *Progress) void {
         if (!self.enabled) return;
         if (self.current != null) self.end();
+        if (self.program_output_seen) out.writeStderr("\n");
         const ns = if (self.total_timer) |*t| t.read() else 0;
         var dur_buf: [32]u8 = undefined;
         const dur = formatDuration(&dur_buf, ns) catch return;
@@ -175,6 +214,33 @@ pub fn formatDuration(buf: []u8, ns: u64) error{NoSpaceLeft}![]const u8 {
     return std.fmt.bufPrint(buf, "{d}.{d:0>2}s", .{ hundredths / 100, hundredths % 100 });
 }
 
+fn shortStageName(name: []const u8) []const u8 {
+    if (std.mem.eql(u8, name, "scanning")) return "scan";
+    if (std.mem.eql(u8, name, "parsing")) return "parse";
+    if (std.mem.eql(u8, name, "analyzing")) return "analyze";
+    if (std.mem.eql(u8, name, "emitting")) return "emit";
+    if (std.mem.eql(u8, name, "compiling")) return "compile";
+    return name;
+}
+
+/// Build the parenthetical breakdown: `scan 1ms · parse 2ms`.
+fn formatCompiledBreakdown(buf: []u8, stages: []const StageRecord) error{NoSpaceLeft}![]const u8 {
+    var pos: usize = 0;
+    for (stages, 0..) |stage, i| {
+        if (i != 0) {
+            const sep = " · ";
+            if (pos + sep.len > buf.len) return error.NoSpaceLeft;
+            @memcpy(buf[pos..][0..sep.len], sep);
+            pos += sep.len;
+        }
+        var dur_buf: [32]u8 = undefined;
+        const dur = try formatDuration(&dur_buf, stage.ns);
+        const piece = try std.fmt.bufPrint(buf[pos..], "{s} {s}", .{ shortStageName(stage.name), dur });
+        pos += piece.len;
+    }
+    return buf[0..pos];
+}
+
 fn printStageLine(name: []const u8, ns: u64) void {
     var dur_buf: [32]u8 = undefined;
     const dur = formatDuration(&dur_buf, ns) catch return;
@@ -187,6 +253,33 @@ fn printStageLine(name: []const u8, ns: u64) void {
     out.printStderr("  {s}✓{s} {s}{s} {s}{s}{s}\n", .{ g, r, name, pad[0..pad_len], dim, dur, r });
 }
 
+fn printCompiledLine(stages: []const StageRecord) void {
+    var total: u64 = 0;
+    for (stages) |s| total += s.ns;
+
+    var total_buf: [32]u8 = undefined;
+    const total_dur = formatDuration(&total_buf, total) catch return;
+
+    var breakdown_buf: [256]u8 = undefined;
+    const breakdown = formatCompiledBreakdown(&breakdown_buf, stages) catch return;
+
+    const compiled = "compiled";
+    var pad: [16]u8 = undefined;
+    const pad_len = if (compiled.len < name_width) name_width - compiled.len else 0;
+    @memset(pad[0..pad_len], ' ');
+
+    const g = color.paint(color.green);
+    const dim = color.paint(color.dim);
+    const r = color.r();
+    out.printStderr("  {s}✓{s} {s}{s} {s}{s}{s}  {s}({s}){s}\n", .{
+        g,         r,
+        compiled,  pad[0..pad_len],
+        dim,       total_dur,
+        r,         dim,
+        breakdown, r,
+    });
+}
+
 test "formatDuration scales" {
     var buf: [32]u8 = undefined;
     try std.testing.expectEqualStrings("500ns", try formatDuration(&buf, 500));
@@ -196,6 +289,25 @@ test "formatDuration scales" {
     try std.testing.expectEqualStrings("2.5s", try formatDuration(&buf, 2_500_000_000));
     try std.testing.expectEqualStrings("2.05s", try formatDuration(&buf, 2_050_000_000));
     try std.testing.expectEqualStrings("3s", try formatDuration(&buf, 3_000_000_000));
+}
+
+test "shortStageName maps gerunds" {
+    try std.testing.expectEqualStrings("scan", shortStageName("scanning"));
+    try std.testing.expectEqualStrings("parse", shortStageName("parsing"));
+    try std.testing.expectEqualStrings("analyze", shortStageName("analyzing"));
+    try std.testing.expectEqualStrings("emit", shortStageName("emitting"));
+    try std.testing.expectEqualStrings("compile", shortStageName("compiling"));
+}
+
+test "formatCompiledBreakdown joins stages" {
+    const stages = [_]StageRecord{
+        .{ .name = "scanning", .ns = 800_000 },
+        .{ .name = "parsing", .ns = 2_100_000 },
+        .{ .name = "compiling", .ns = 890_000_000 },
+    };
+    var buf: [128]u8 = undefined;
+    const got = try formatCompiledBreakdown(&buf, &stages);
+    try std.testing.expectEqualStrings("scan 800µs · parse 2.1ms · compile 890ms", got);
 }
 
 test "Progress quiet when disabled" {
@@ -261,4 +373,39 @@ test "Progress running stage only reports ran summary" {
     try std.testing.expect(std.mem.indexOf(u8, sink.items, "ran in") != null);
     // No completed `✓ running` row — only the final summary.
     try std.testing.expect(std.mem.indexOf(u8, sink.items, "running") == null);
+    // Non-interactive: stages stay expanded (no collapse).
+    try std.testing.expect(std.mem.indexOf(u8, sink.items, "compiled") == null);
+    const emit_end = std.mem.indexOf(u8, sink.items, "emitting").?;
+    const after_emit = sink.items[emit_end..];
+    // After the stage line there is a blank line (from noteProgramOutput) before done's blank.
+    try std.testing.expect(std.mem.indexOf(u8, after_emit, "\n\n") != null);
+}
+
+test "Progress frames program output with blank lines" {
+    color.setEnabled(false);
+    var sink: std.ArrayList(u8) = .empty;
+    defer sink.deinit(std.testing.allocator);
+    out.captureStderr(&sink, std.testing.allocator);
+    defer out.captureStderr(null, std.testing.allocator);
+
+    var p: Progress = .{
+        .enabled = true,
+        .summary = "ran",
+        .path = "hi.lls",
+    };
+    p.begin("compiling");
+    p.end();
+    p.begin("running");
+    p.noteProgramOutput();
+    p.end();
+    p.done();
+
+    try std.testing.expect(std.mem.indexOf(u8, sink.items, "ran in") != null);
+    // noteProgramOutput + done each insert a blank line → at least two `\n\n` pairs.
+    var blank_pairs: usize = 0;
+    var i: usize = 0;
+    while (i + 1 < sink.items.len) : (i += 1) {
+        if (sink.items[i] == '\n' and sink.items[i + 1] == '\n') blank_pairs += 1;
+    }
+    try std.testing.expect(blank_pairs >= 2);
 }
