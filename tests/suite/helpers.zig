@@ -131,7 +131,11 @@ fn expectCollectorNeedle(col: *collector.Collector, needle: []const u8) !void {
     return error.ExpectedDiagnosticMissing;
 }
 
-/// Token types must match `expected` in order (EOF may be omitted from `expected`).
+/// Token types must match `expected` in order.
+///
+/// The scanner always appends an EOF token. Callers may either omit it from
+/// `expected` (the common case) or include it explicitly — required to assert
+/// the token stream for empty source, which is just `[.eof]`.
 pub fn expectTokenTypes(
     allocator: std.mem.Allocator,
     source: []const u8,
@@ -141,7 +145,8 @@ pub fn expectTokenTypes(
     defer scanner.deinitScanResult(&res);
     const tokens = res.tokens.items;
     var end = tokens.len;
-    if (end > 0 and tokens[end - 1].type == .eof) end -= 1;
+    const expects_eof = expected.len > 0 and expected[expected.len - 1] == .eof;
+    if (end > 0 and tokens[end - 1].type == .eof and !expects_eof) end -= 1;
     try std.testing.expectEqual(expected.len, end);
     for (expected, 0..) |typ, i| {
         try std.testing.expectEqual(typ, tokens[i].type);
@@ -150,8 +155,21 @@ pub fn expectTokenTypes(
 
 /// Parse must succeed with zero recoverable diagnostics.
 pub fn expectParseOk(allocator: std.mem.Allocator, source: []const u8) !void {
+    // Scanning can report recoverable diagnostics (invalid escape, unexpected
+    // character, …) while still returning tokens. Without an active collector
+    // those go to stderr and the parse can still look clean, so mirror
+    // `expectScanOk` and fail on either scanner or parser diagnostics.
+    var col = collector.Collector.init(allocator, 100);
+    defer col.deinit();
+    collector.setActive(&col);
+    defer collector.setActive(null);
+
     var parsed = try parseSourceDetailed(allocator, source);
     defer parsed.deinit(allocator);
+    if (col.hasErrors()) {
+        std.debug.print("Expected clean parse, got {d} scanner diagnostic(s)\n", .{col.errorCount()});
+        return error.UnexpectedScanDiagnostic;
+    }
     if (parsed.diagnostics.items.len != 0) {
         std.debug.print("Expected clean parse, got {d} diagnostic(s):\n", .{parsed.diagnostics.items.len});
         for (parsed.diagnostics.items) |d| {

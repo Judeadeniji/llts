@@ -211,13 +211,69 @@ fn zigArgsSetCacheDir(zig_args: []const []const u8) bool {
 const StagedUnit = struct {
     dir: []u8,
     path: []u8,
+    /// Exclusive lock on `<dir>/.lock`, held for the build's lifetime. The OS
+    /// releases it if the process dies, which is how a later run tells an
+    /// abandoned unit from one an active build is still using.
+    lock: ?std.fs.File = null,
 
     fn cleanup(self: @This(), allocator: std.mem.Allocator) void {
+        // Close the lock before deleting: Windows refuses to remove an open file.
+        if (self.lock) |file| file.close();
         std.fs.deleteTreeAbsolute(self.dir) catch {};
         allocator.free(self.path);
         allocator.free(self.dir);
     }
 };
+
+/// Age after which a unit without a usable lock file is considered abandoned.
+/// Only leftovers from a crash between `makePath` and locking, or filesystems
+/// without file locks, reach this path; a live build is seconds to minutes old.
+const STALE_UNIT_NS: i128 = 24 * std.time.ns_per_hour;
+
+/// Remove staged units that no build is using.
+///
+/// A live build holds an exclusive lock on `<unit>/.lock`, so a successful
+/// non-blocking lock proves the owner is gone. Units without a lock file fall
+/// back to age, because another process may be between `makePath` and creating
+/// its lock file. Any error (permissions, races with cleanup) skips the entry:
+/// leaving one directory behind is always better than deleting a live one.
+fn sweepAbandonedUnits(abs_cache: []const u8) void {
+    var dir = std.fs.openDirAbsolute(abs_cache, .{ .iterate = true }) catch return;
+    defer dir.close();
+
+    var it = dir.iterate();
+    while (it.next() catch return) |entry| {
+        if (entry.kind != .directory) continue;
+        if (!std.mem.startsWith(u8, entry.name, "unit-")) continue;
+
+        var sub_buf: [std.fs.max_path_bytes]u8 = undefined;
+        const lock_sub = std.fmt.bufPrint(&sub_buf, "{s}/.lock", .{entry.name}) catch continue;
+
+        const abandoned = blk: {
+            const lock = dir.openFile(lock_sub, .{ .mode = .read_write }) catch |err| switch (err) {
+                error.FileNotFound => break :blk unitOlderThan(dir, entry.name),
+                else => break :blk false,
+            };
+            defer lock.close();
+
+            const acquired = lock.tryLock(.exclusive) catch |err| switch (err) {
+                // No lock support on this filesystem: fall back to age.
+                error.FileLocksNotSupported => break :blk unitOlderThan(dir, entry.name),
+                else => break :blk false,
+            };
+            if (!acquired) break :blk false; // an active build holds it
+            lock.unlock();
+            break :blk true;
+        };
+        if (abandoned) dir.deleteTree(entry.name) catch {};
+    }
+}
+
+fn unitOlderThan(dir: std.fs.Dir, name: []const u8) bool {
+    const stat = dir.statFile(name) catch return false;
+    if (stat.mtime == 0) return false;
+    return std.time.nanoTimestamp() - stat.mtime > STALE_UNIT_NS;
+}
 
 /// Write `source` to a unique directory under the native cache.
 ///
@@ -239,6 +295,9 @@ fn stageNativeUnit(allocator: std.mem.Allocator, source: []const u8) !StagedUnit
         return error.NativeBuildFailed;
     };
     defer allocator.free(abs_cache);
+
+    // Reclaim units left behind by interrupted runs before adding another.
+    sweepAbandonedUnits(abs_cache);
 
     const dir = try std.fmt.allocPrint(allocator, "{s}/unit-{x}", .{ abs_cache, std.crypto.random.int(u64) });
     errdefer allocator.free(dir);
@@ -264,7 +323,19 @@ fn stageNativeUnit(allocator: std.mem.Allocator, source: []const u8) !StagedUnit
         return error.NativeBuildFailed;
     };
     file.close();
-    return .{ .dir = dir, .path = path };
+
+    // Publish liveness last: a sweep that sees no lock file uses the age
+    // fallback, so it cannot delete this unit while it is being set up.
+    var lock_file: ?std.fs.File = null;
+    const lock_path = try std.fmt.allocPrint(allocator, "{s}/.lock", .{dir});
+    defer allocator.free(lock_path);
+    if (std.fs.createFileAbsolute(lock_path, .{ .read = true })) |lock| {
+        if (lock.tryLock(.exclusive)) |held| {
+            if (held) lock_file = lock else lock.close();
+        } else |_| lock.close();
+    } else |_| {}
+
+    return .{ .dir = dir, .path = path, .lock = lock_file };
 }
 
 /// Absolute path of the runtime root file. Zig's `-Mrt` needs a path that does

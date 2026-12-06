@@ -397,3 +397,39 @@ test "parser: struct field modifiers and defaults" {
     try std.testing.expect(fields[4].is_public);
     try std.testing.expect(!fields[4].is_readonly);
 }
+
+test "parser: C-style for header consumes its separators on recovery" {
+    const allocator = std.testing.allocator;
+    var parsed = try helpers.parseSourceDetailed(allocator, "@for (true;;) {}\n");
+    defer parsed.deinit(allocator);
+
+    var saw_c_style = false;
+    for (parsed.diagnostics.items) |d| {
+        if (std.mem.indexOf(u8, d.message, "C-style 'for' loops are not supported") != null) {
+            saw_c_style = true;
+        }
+        if (std.mem.indexOf(u8, d.message, "Unexpected token ';'") != null) {
+            std.debug.print("unexpected extra separator diagnostic: {d}:{d}: {s}\n", .{ d.line, d.column, d.message });
+            return error.ExtraSeparatorDiagnostic;
+        }
+    }
+    try std.testing.expect(saw_c_style);
+}
+
+test "parser: sibling statement recovery still reports both errors" {
+    const allocator = std.testing.allocator;
+    var parsed = try helpers.parseSourceDetailed(allocator,
+        \\$a = ;
+        \\$b = ;
+        \\
+    );
+    defer parsed.deinit(allocator);
+
+    var expression_errors: usize = 0;
+    for (parsed.diagnostics.items) |d| {
+        if (std.mem.indexOf(u8, d.message, "Unexpected token in expression") != null) {
+            expression_errors += 1;
+        }
+    }
+    try std.testing.expectEqual(@as(usize, 2), expression_errors);
+}

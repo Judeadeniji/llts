@@ -28,6 +28,30 @@ test "scanner: numbers and bases" {
     try std.testing.expectEqual(helpers.scanner.TokenType.eof, tokens[5].type);
 }
 
+test "scanner: scientific notation stays one literal" {
+    const allocator = std.testing.allocator;
+    // Before exponent scanning this became `1` followed by an `e6` identifier;
+    // declaration semicolons are optional, so the parse still looked clean.
+    var res = try helpers.scanSource(allocator, "$g = 1e6; $h = 2.5e-3; $k = 1E+9;", null);
+    defer helpers.scanner.deinitScanResult(&res);
+
+    const expected = [_][]const u8{ "1e6", "2.5e-3", "1E+9" };
+    var found: usize = 0;
+    for (res.tokens.items) |tok| {
+        switch (tok.type) {
+            .number => {
+                try std.testing.expect(found < expected.len);
+                try std.testing.expectEqualStrings(expected[found], tok.value);
+                found += 1;
+            },
+            .identifier => try std.testing.expect(!std.mem.startsWith(u8, tok.value, "e") and
+                !std.mem.startsWith(u8, tok.value, "E")),
+            else => {},
+        }
+    }
+    try std.testing.expectEqual(expected.len, found);
+}
+
 test "scanner: identifiers and registers" {
     const allocator = std.testing.allocator;
     const src = "foo _bar $reg $0 $my_val";

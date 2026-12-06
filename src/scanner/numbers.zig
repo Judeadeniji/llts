@@ -55,6 +55,27 @@ pub fn scanNumber(self: *ctx.Scanner) ctx.ScanError!void {
             }
         }
     }
+    // Scientific notation: `1e6`, `1E+9`, `2.5e-3`. Only consume the `e` when
+    // an exponent actually follows, so identifiers such as `1efoo` still
+    // tokenize as a number followed by an identifier.
+    if (self.peek(0)) |e| {
+        if (e == 'e' or e == 'E') {
+            const sign_len: usize = if (self.peek(1)) |s|
+                if (s == '+' or s == '-') 1 else 0
+            else
+                0;
+            if (self.peek(1 + sign_len)) |d| {
+                if (ctx.isDigit(d)) {
+                    _ = self.advance();
+                    if (sign_len == 1) _ = self.advance();
+                    while (self.peek(0)) |c| {
+                        if (!ctx.isDigit(c) and c != '_') break;
+                        _ = self.advance();
+                    }
+                }
+            }
+        }
+    }
     try self.pushToken(.number, self.source[start..self.pos], col, line);
 }
 
