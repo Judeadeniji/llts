@@ -3211,6 +3211,50 @@ test "native execution: File open/create and buffered adapters" {
     try expectNativeStdout(allocator, src, "abcdefgh\n1\nxy\nok\n");
 }
 
+test "native execution: read_all read_line fixed_writer discard_flusher" {
+    const allocator = std.testing.allocator;
+    const src =
+        \\@const $mem = @import("std/mem");
+        \\@const $buffer = @import("std/buffer");
+        \\@const $io = @import("std/io");
+        \\
+        \\pub @func main() {
+        \\    $arn = mem.arena.init();
+        \\    defer arn.deinit();
+        \\    $a = arn.allocator();
+        \\
+        \\    $br = io.bytes_reader("one\ntwo\r\nthree");
+        \\    $line: [8]u8 = @zeroed([8]u8);
+        \\    @if (io.read_line(br.reader(), line[0..])) |n| {
+        \\        print(@as(string, line[0..@as(i64, n)]));
+        \\    } @else {
+        \\        print("miss");
+        \\    }
+        \\    @if (io.read_line(br.reader(), line[0..])) |n| {
+        \\        print(@as(string, line[0..@as(i64, n)]));
+        \\    } @else {
+        \\        print("miss");
+        \\    }
+        \\    $all_src = io.bytes_reader("hello-all");
+        \\    $all = io.read_all(all_src.reader(), a)?;
+        \\    defer all.deinit();
+        \\    print(all.str());
+        \\
+        \\    $scratch: [4]u8 = @zeroed([4]u8);
+        \\    $fw = io.fixed_writer(scratch[0..]);
+        \\    io.puts(fw.writer(), "hi")?;
+        \\    print(fw.str());
+        \\    $overflow = io.puts(fw.writer(), "!!!");
+        \\    print(@isError(overflow));
+        \\
+        \\    $fl = io.discard_flusher();
+        \\    fl.flush(fl.ctx)?;
+        \\    print("ok");
+        \\}
+    ;
+    try expectNativeStdout(allocator, src, "one\ntwo\nhello-all\nhi\n1\nok\n");
+}
+
 test "native execution: std/log levels and scope" {
     const allocator = std.testing.allocator;
     const src =

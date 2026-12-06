@@ -25,16 +25,17 @@ alone.
 4. **Composition is by value.** A type exposes `writer()` / `reader()` /
    `flusher()` / `seeker()` / `closer()` factories that share one `ctx`. There
    is no fat ReadWriteCloser mega-shape in v1.
-5. **Helpers live outside the vtable.** `puts`, `copy`, `read_exact` are module
-   functions that loop the primitive slots.
+5. **Helpers live outside the vtable.** `puts`, `copy`, `read_exact`, `read_all`,
+   and `read_line` are module functions that loop the primitive slots.
 
 Module layout (mirror `std/mem`):
 
 * `std/io.lls` — facade (type aliases, thin forwards, `stdin`/`stdout`/`stderr`, `open` / `create`)
-* `std/io/stream.lls` — shapes, `IoError`, `puts` / `copy` / `read_exact`
+* `std/io/stream.lls` — shapes, `IoError`, `puts` / `copy` / `read_exact` / `read_all` / `read_line`
 * `std/io/file.lls` — `File`, path open/create, `Stdin`/`Stdout`/`Stderr`, `print` / `println`
 * `std/io/buffered.lls` — buffered `Writer` / `Reader` adapters over caller-owned scratch (`io.buffered`, not `io.buf`, to avoid clashing with local `$buf`)
-* `std/io/discard.lls` — discarding `Writer` and shared dummy `ctx`
+* `std/io/fixed.lls` — `FixedWriter` over a fixed caller-owned slice
+* `std/io/discard.lls` — discarding `Writer`, noop `Flusher`, shared dummy `ctx`
 * `std/io/bytes.lls` — `BytesReader`
 
 ---
@@ -157,7 +158,8 @@ Contracts:
 | `Stdin` / `Stdout` / `Stderr` | Reader / Writer+Flusher / Writer+Flusher | Separate types so `io.stderr.writer()` works on const globals via fixed-fd thunks; no closer |
 | `Buffer` | Writer (+ BytesReader over `str`) | OOM → `OutOfMemory` |
 | `BufWriter` / `BufReader` | Writer+Flusher / Reader | Caller-owned scratch slice; flush drains to the inner `Writer` |
-| `Discard` | Writer | Always succeeds; ignores bytes |
+| `Discard` | Writer (+ noop Flusher) | Always succeeds; ignores bytes |
+| `FixedWriter` | Writer | Fills a fixed `[]u8`; `NoSpace` when full |
 | `BytesReader` | Reader | Cursor over a `string`; caller owns the struct |
 
 Sockets reuse the same thunk style afterward.

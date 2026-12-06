@@ -183,7 +183,7 @@ Discrepancies where current documentation in `docs/` differs from compiler capab
 ### P2 — Standard Library
 
 - [x] **`std/string`, `std/fmt`, `std/io`** — rebuilt on syscall + alloc; stream shapes + path open + buffered adapters landed.
-- [ ] **`std/io` thin helpers** — `read_all` / `read_line`, fixed-buffer Writer, noop Flusher (facade layers already landed; see `docs/design/streams.md`).
+- [x] **`std/io` thin helpers** — `read_all` / `read_line` on `Reader`, `FixedWriter`, noop `discard_flusher` (shape-first; see `docs/design/streams.md`).
 - [ ] **Hashed `std/map`** — upgrade from O(n) linear `==` scan to a typed open-addressing hash map on the allocator API.
 - [ ] **`std/math`** — `min`, `max`, `abs`, `floor`, `ceil`, etc. as library code.
 - [x] **`std/log`** — leveled text logging onto a `Writer`.

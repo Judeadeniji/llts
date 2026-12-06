@@ -10,6 +10,7 @@
 @const $core = @import("std/syscall/core");
 @const $sio = @import("std/syscall/io");
 @const $alloc = @import("std/mem/alloc");
+@const $buffer = @import("std/buffer");
 @const $std = @import("std/core");
 
 # Errors spoken by every stream interface. File/socket thunks map
@@ -168,4 +169,55 @@ pub @func copy(dst: Writer, src: Reader): usize | IoError {
         total = total + n;
     }
     return total;
+}
+
+# Read `src` until EOF into a growable Buffer owned by `a`. On OOM the buffer
+# is freed and `OutOfMemory` is returned. Caller must `deinit` a successful result.
+pub @func read_all(src: Reader, a: alloc.Allocator): buffer.Buffer | IoError {
+    $out = buffer.Buffer.init(a);
+    $scratch: [4096]u8 = @zeroed([4096]u8);
+    @for (true) {
+        $n = src.read(src.ctx, scratch[0..])?;
+        @if (n == 0) {
+            break;
+        }
+        @if (!out.append_slice(scratch[0..@as(i64, n)])) {
+            out.deinit();
+            return IoError.OutOfMemory;
+        }
+    }
+    return out;
+}
+
+# Read one line into `buf` (bytes before `\n`; `\r` before `\n` is stripped).
+# Returns `null` on EOF with no bytes. Returns `Overflow` when `buf` fills
+# without a newline (bytes already stored in `buf` stay there).
+pub @func read_line(src: Reader, buf: []u8): ?usize | IoError {
+    $cap: usize = std.len(buf);
+    $pos: usize = 0;
+    $tmp: [1]u8 = @zeroed([1]u8);
+    @for (true) {
+        $n = src.read(src.ctx, tmp[0..])?;
+        @if (n == 0) {
+            @if (pos == 0) {
+                return null;
+            }
+            return pos;
+        }
+        $c = tmp[0];
+        @if (c == 10) {
+            @if (pos > 0) {
+                @if (buf[@as(i64, pos - 1)] == 13) {
+                    pos = pos - 1;
+                }
+            }
+            return pos;
+        }
+        @if (pos >= cap) {
+            return IoError.Overflow;
+        }
+        buf[@as(i64, pos)] = c;
+        pos = pos + 1;
+    }
+    return null;
 }

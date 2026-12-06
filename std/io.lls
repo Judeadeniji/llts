@@ -5,25 +5,31 @@
 #   $w = io.stderr.writer();
 #   io.puts(w, "fail\n")?;
 #   io.println("ok")?;
+#   $all = io.read_all(f.reader(), a)?;
 #
 # Layers (same pattern as `std/mem`):
 #
-#   * `io.stream` — `Writer` / `Reader` / `Flusher` / `Seeker` / `Closer`, `IoError`
+#   * `io.stream` — shapes, `IoError`, `puts` / `copy` / `read_exact` / `read_all` / `read_line`
 #   * `io.file` — `File`, path open/create, `Stdin`/`Stdout`/`Stderr`, print helpers
 #   * `io.buffered` — buffered Writer / Reader adapters
-#   * `io.discard` — discarding Writer
+#   * `io.fixed` — Writer over a fixed caller-owned slice
+#   * `io.discard` — discarding Writer + noop Flusher
 #   * `io.bytes` — `BytesReader` over a string cursor
 #
-# See `docs/design/streams.md`. Do not `@alias` an error set into this module
-# and then write `void | Alias` — spell `stream.IoError` at each signature
-# instead. Prefer facade helpers (`open`, `bytes_reader`, …) over statics on
-# aliased types — `@alias` does not forward static methods.
+# Helpers take `Reader`/`Writer` shapes, not `File`. See `docs/design/streams.md`.
+# Do not `@alias` an error set into this module and then write `void | Alias` —
+# spell `stream.IoError` at each signature instead. Prefer facade helpers
+# (`open`, `bytes_reader`, …) over statics on aliased types — `@alias` does not
+# forward static methods.
 
 @const $core = @import("std/syscall/core");
+@const $alloc = @import("std/mem/alloc");
+@const $buffer = @import("std/buffer");
 
 pub @const $stream = @import("std/io/stream");
 pub @const $file = @import("std/io/file");
 pub @const $buffered = @import("std/io/buffered");
+pub @const $fixed = @import("std/io/fixed");
 pub @const $discard = @import("std/io/discard");
 pub @const $bytes = @import("std/io/bytes");
 
@@ -38,14 +44,16 @@ pub @alias Reader = stream.Reader;
 pub @alias Flusher = stream.Flusher;
 pub @alias Seeker = stream.Seeker;
 pub @alias Closer = stream.Closer;
-# `File` / `BufWriter` / `BufReader` have no required statics at the facade —
-# use `open` / `buf_writer` / `buf_reader` (and `bytes_reader`) instead.
+# `File` / `BufWriter` / `BufReader` / `FixedWriter` have no required statics at
+# the facade — use `open` / `buf_writer` / `buf_reader` / `fixed_writer`
+# (and `bytes_reader`) instead.
 pub @alias File = file.File;
 pub @alias Stdin = file.Stdin;
 pub @alias Stdout = file.Stdout;
 pub @alias Stderr = file.Stderr;
 pub @alias BufWriter = buffered.BufWriter;
 pub @alias BufReader = buffered.BufReader;
+pub @alias FixedWriter = fixed.FixedWriter;
 
 pub @const $stdin = file.stdin;
 pub @const $stdout = file.stdout;
@@ -74,6 +82,16 @@ pub @func read_exact(r: stream.Reader, buf: []u8): void | stream.IoError {
 
 pub @func copy(dst: stream.Writer, src: stream.Reader): usize | stream.IoError {
     return stream.copy(dst, src);
+}
+
+# Read `src` until EOF into an allocator-backed Buffer. Caller `deinit`s it.
+pub @func read_all(src: stream.Reader, a: alloc.Allocator): buffer.Buffer | stream.IoError {
+    return stream.read_all(src, a);
+}
+
+# Read one line into `buf`. See `stream.read_line`.
+pub @func read_line(src: stream.Reader, buf: []u8): ?usize | stream.IoError {
+    return stream.read_line(src, buf);
 }
 
 pub @func of(handle: file.Fd): file.File {
@@ -120,6 +138,11 @@ pub @func discard_writer(): stream.Writer {
     return discard.writer();
 }
 
+# Noop Flusher (always succeeds).
+pub @func discard_flusher(): stream.Flusher {
+    return discard.flusher();
+}
+
 # Cursor Reader over `data`. Prefer this over `bytes.BytesReader.init` at the
 # facade so callers are not blocked by `@alias` not forwarding statics.
 pub @func bytes_reader(data: string): bytes.BytesReader {
@@ -134,4 +157,9 @@ pub @func buf_writer(inner: stream.Writer, scratch: []u8): buffered.BufWriter {
 # Buffered Reader over `inner` using caller-owned `scratch`.
 pub @func buf_reader(inner: stream.Reader, scratch: []u8): buffered.BufReader {
     return buffered.BufReader.init(inner, scratch);
+}
+
+# Writer over a fixed caller-owned slice.
+pub @func fixed_writer(buf: []u8): fixed.FixedWriter {
+    return fixed.FixedWriter.init(buf);
 }

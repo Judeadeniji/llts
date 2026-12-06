@@ -1,0 +1,76 @@
+# std/io/fixed — Writer over a fixed caller-owned byte slice.
+#
+#   $scratch: [64]u8 = @zeroed([64]u8);
+#   $fw = fixed.FixedWriter.init(scratch[0..]);
+#   io.puts(fw.writer(), "hi")?;
+#   print(fw.str());
+#
+# Writes that cannot fit return a short count; a full buffer rejects further
+# non-empty writes with `NoSpace` so `puts` fails closed instead of spinning.
+
+@const $stream = @import("std/io/stream");
+@const $std = @import("std/core");
+
+# Sink that fills `buf` from index 0. `buf` must outlive this value.
+pub @struct FixedWriter {
+    pub buf: []u8;
+    pub pos: usize;
+
+    static @func init(buf: []u8): FixedWriter {
+        return FixedWriter{ buf: buf, pos: 0 };
+    }
+
+    # Bytes written so far.
+    pub @func len(self: *FixedWriter): usize {
+        return self.pos;
+    }
+
+    # Written prefix as a byte slice. Empty when nothing was written.
+    pub @func slice(self: *FixedWriter): []u8 {
+        @if (self.pos == 0) {
+            return self.buf[0..0];
+        }
+        return self.buf[0..@as(i64, self.pos)];
+    }
+
+    # Written prefix as a string view.
+    pub @func str(self: *FixedWriter): string {
+        return @as(string, self.slice());
+    }
+
+    # Reset the write cursor without clearing bytes already stored.
+    pub @func clear(self: *FixedWriter) {
+        self.pos = 0;
+    }
+
+    pub @func writer(self: *FixedWriter): stream.Writer {
+        return stream.Writer{ ctx: @ptrFromInt(*u8, @addrOf(self)), write: fixed_write };
+    }
+}
+
+@func fixed_write(ctx: *u8, data: string): usize | stream.IoError {
+    $fw = stream.ctx_ref(FixedWriter, ctx);
+    $cap: usize = std.len(fw.buf);
+    $space: usize = cap - fw.pos;
+    $n: usize = @as(usize, data.len);
+    @if (n == 0) {
+        return 0;
+    }
+    @if (space == 0) {
+        return stream.IoError.NoSpace;
+    }
+    $take = space;
+    @if (n < space) {
+        take = n;
+    }
+    $i: usize = 0;
+    @for (true) {
+        @if (i >= take) {
+            break;
+        }
+        fw.buf[@as(i64, fw.pos + i)] = data[@as(i64, i)];
+        i = i + 1;
+    }
+    fw.pos = fw.pos + take;
+    return take;
+}

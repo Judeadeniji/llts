@@ -1,7 +1,9 @@
-# std/io/discard — Writer that drops every byte, plus a shared dummy `ctx`.
+# std/io/discard — Writer that drops every byte, noop Flusher, shared dummy `ctx`.
 #
 #   $w = discard.writer();
 #   io.puts(w, "ignored")?;
+#   $fl = discard.flusher();
+#   fl.flush(fl.ctx)?;
 #
 # Stdio adaptors that ignore `ctx` also borrow `dummy` so they do not need
 # mutable File globals.
@@ -24,7 +26,17 @@ pub @func ctx(): *u8 {
     return @as(usize, data.len);
 }
 
+@func noop_flush(ctx: *u8): void | stream.IoError {
+    _ = ctx;
+    return;
+}
+
 # Writer that ignores all bytes. Useful for tests and a log "off" sink.
 pub @func writer(): stream.Writer {
     return stream.Writer{ ctx: ctx(), write: discard_write };
+}
+
+# Flusher that always succeeds. Pair with discard/stdio Writers that buffer nothing.
+pub @func flusher(): stream.Flusher {
+    return stream.Flusher{ ctx: ctx(), flush: noop_flush };
 }
