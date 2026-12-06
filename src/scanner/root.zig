@@ -312,6 +312,20 @@ test "scan compiler keywords" {
     try std.testing.expect(result.tokens.items[0].type == .compiler_keyword);
     try std.testing.expectEqualStrings("func", result.tokens.items[0].value);
     try std.testing.expectEqualStrings("enum", result.tokens.items[3].value);
+    try std.testing.expect(result.tokens.items[0].word == .func);
+    try std.testing.expect(result.tokens.items[3].word == .@"enum");
+}
+
+test "scan tags delimiters and ops" {
+    var result = try scan(std.testing.allocator, "( ) { } ; == +=", "t.lls");
+    defer deinitScanResult(&result);
+    try std.testing.expect(result.tokens.items[0].delim == .lparen);
+    try std.testing.expect(result.tokens.items[1].delim == .rparen);
+    try std.testing.expect(result.tokens.items[2].delim == .lbrace);
+    try std.testing.expect(result.tokens.items[3].delim == .rbrace);
+    try std.testing.expect(result.tokens.items[4].delim == .semicolon);
+    try std.testing.expect(result.tokens.items[5].op == .eq_eq);
+    try std.testing.expect(result.tokens.items[6].op == .plus_eq);
 }
 
 test "scan rejects unknown compiler keyword" {

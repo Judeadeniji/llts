@@ -46,12 +46,19 @@ pub const Scanner = struct {
     }
 
     pub fn pushToken(self: *Scanner, typ: TokenType, value: []const u8, col: u32, line: u32) !void {
-        try self.tokens.append(self.allocator, .{
+        var tok: Token = .{
             .type = typ,
             .value = value,
             .line = line,
             .column = col,
-        });
+        };
+        switch (typ) {
+            .delimiter => tok.delim = tokens.delimFromValue(value),
+            .bin_op, .unary_op, .assign_op => tok.op = tokens.opFromValue(value),
+            .keyword, .compiler_keyword, .boolean => tok.word = tokens.wordFromValue(value),
+            else => {},
+        }
+        try self.tokens.append(self.allocator, tok);
     }
 
     pub fn pushTemplateToken(
