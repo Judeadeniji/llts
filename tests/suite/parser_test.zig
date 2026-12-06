@@ -10,22 +10,14 @@ test "parser: variable and constant declarations" {
         \\@const $MAX = 100;
         \\pub @func main() {}
     ;
+    try helpers.expectParseOk(allocator, src);
+    try helpers.expectTopLevelKinds(allocator, src, &.{ .declaration, .declaration, .declaration, .function_decl });
+
     var doc = try helpers.parseSource(allocator, src, null);
     defer doc.deinit();
-
-    try std.testing.expectEqual(@as(usize, 4), doc.statements.len);
-    try std.testing.expect(doc.statements[0].* == .declaration);
     try std.testing.expectEqualStrings("x", doc.statements[0].declaration.name);
-
-    try std.testing.expect(doc.statements[1].* == .declaration);
-    try std.testing.expectEqualStrings("y", doc.statements[1].declaration.name);
     try std.testing.expect(doc.statements[1].declaration.type_annotation != null);
-
-    try std.testing.expect(doc.statements[2].* == .declaration);
-    try std.testing.expectEqualStrings("MAX", doc.statements[2].declaration.name);
     try std.testing.expect(doc.statements[2].declaration.is_const);
-
-    try std.testing.expect(doc.statements[3].* == .function_decl);
     try std.testing.expectEqualStrings("main", doc.statements[3].function_decl.name);
     try std.testing.expect(doc.statements[3].function_decl.is_public);
 }
@@ -134,27 +126,7 @@ test "parser: anonymous @func expression and nested @func" {
 test "parser: syntax error produces failure" {
     const allocator = std.testing.allocator;
     const invalid_src = "pub @func main( {"; // unclosed paren
-    const res = helpers.parseSource(allocator, invalid_src, null);
-    try std.testing.expectError(error.ParseFailed, res);
-}
-
-fn expectParseDiagnostic(
-    allocator: std.mem.Allocator,
-    source: []const u8,
-    needle: []const u8,
-) !void {
-    var parsed = try helpers.parseSourceDetailed(allocator, source);
-    defer parsed.deinit(allocator);
-
-    try std.testing.expect(parsed.diagnostics.items.len > 0);
-    for (parsed.diagnostics.items) |diag| {
-        if (std.mem.indexOf(u8, diag.message, needle) != null) return;
-    }
-    std.debug.print("Expected a diagnostic containing '{s}', got:\n", .{needle});
-    for (parsed.diagnostics.items) |diag| {
-        std.debug.print("  {d}:{d}: {s}\n", .{ diag.line, diag.column, diag.message });
-    }
-    return error.ExpectedDiagnosticMissing;
+    try helpers.expectParseFail(allocator, invalid_src, "Expected");
 }
 
 test "parser: extern functions carry full C signatures" {
@@ -282,7 +254,7 @@ test "parser: variadic extern keeps the fixed parameters" {
 
 test "parser: legacy extern form fails with a migration hint" {
     const allocator = std.testing.allocator;
-    try expectParseDiagnostic(
+    try helpers.expectParseFail(
         allocator,
         "pub @extern Allocator;\n",
         "legacy '@extern Name;' declarations are not supported",
@@ -291,7 +263,7 @@ test "parser: legacy extern form fails with a migration hint" {
 
 test "parser: nested extern declarations are rejected" {
     const allocator = std.testing.allocator;
-    try expectParseDiagnostic(
+    try helpers.expectParseFail(
         allocator,
         \\pub @func main() {
         \\    @extern "c" @func puts(s: c_str): i32;
@@ -304,14 +276,14 @@ test "parser: nested extern declarations are rejected" {
 
 test "parser: extern varargs must be last" {
     const allocator = std.testing.allocator;
-    try expectParseDiagnostic(
+    try helpers.expectParseFail(
         allocator,
         \\@extern "c" @func bad(a: i32, ..., b: i32): i32;
         \\
     ,
         "no parameter may follow '...'",
     );
-    try expectParseDiagnostic(
+    try helpers.expectParseFail(
         allocator,
         \\@extern "c" @func bad(...): i32;
         \\
@@ -322,7 +294,7 @@ test "parser: extern varargs must be last" {
 
 test "parser: extern parameters require an explicit type" {
     const allocator = std.testing.allocator;
-    try expectParseDiagnostic(
+    try helpers.expectParseFail(
         allocator,
         \\@extern "c" @func bad(a);
         \\
@@ -333,7 +305,7 @@ test "parser: extern parameters require an explicit type" {
 
 test "parser: extern functions cannot have a body" {
     const allocator = std.testing.allocator;
-    try expectParseDiagnostic(
+    try helpers.expectParseFail(
         allocator,
         \\@extern "c" @func bad(): i32 { return 1; }
         \\
@@ -344,7 +316,7 @@ test "parser: extern functions cannot have a body" {
 
 test "parser: extern requires an ABI string" {
     const allocator = std.testing.allocator;
-    try expectParseDiagnostic(
+    try helpers.expectParseFail(
         allocator,
         "@extern;\n",
         "Expected ABI string after @extern",

@@ -193,7 +193,14 @@ pub const Parser = struct {
     }
 
     pub fn synchronize(self: *Parser) void {
+        // Skip the offending token. If it was already a statement terminator,
+        // stop — continuing would swallow the next sibling statement (e.g.
+        // `$a = ;` then `$b = ;` must yield two diagnostics, not one).
+        const skipped = self.peek(0);
         _ = self.advance();
+        if (skipped) |t| {
+            if (t.type == .delimiter and t.delim == .semicolon) return;
+        }
         // Nesting of `()` / `[]` from the error forward. Closers at depth 0
         // belong to an outer construct (call, index, block) — leave them.
         var group_depth: i32 = 0;

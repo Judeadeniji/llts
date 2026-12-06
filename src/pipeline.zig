@@ -369,9 +369,10 @@ pub fn compileNativeBinary(
 
     try args.append(allocator, options.zig_bin);
     try args.append(allocator, "build-exe");
-    const native_cache_dir = if (zigArgsSetCacheDir(options.zig_args)) null else try resolveNativeCacheDir(allocator);
-    defer if (native_cache_dir) |dir| allocator.free(dir);
-    if (native_cache_dir) |dir| {
+    // Per-unit Zig cache: a shared --cache-dir races under concurrent `llts run`.
+    const unit_zig_cache = if (zigArgsSetCacheDir(options.zig_args)) null else try std.fmt.allocPrint(allocator, "{s}/zcache", .{staged.dir});
+    defer if (unit_zig_cache) |dir| allocator.free(dir);
+    if (unit_zig_cache) |dir| {
         try args.append(allocator, "--cache-dir");
         try args.append(allocator, dir);
     }
@@ -466,9 +467,10 @@ pub fn runNativeBinary(
 
     try build_args.append(allocator, options.zig_bin);
     try build_args.append(allocator, "build-exe");
-    const native_cache_dir = if (zigArgsSetCacheDir(options.zig_args)) null else try resolveNativeCacheDir(allocator);
-    defer if (native_cache_dir) |dir| allocator.free(dir);
-    if (native_cache_dir) |dir| {
+    // Per-unit Zig cache: a shared --cache-dir races under concurrent `llts run`.
+    const unit_zig_cache = if (zigArgsSetCacheDir(options.zig_args)) null else try std.fmt.allocPrint(allocator, "{s}/zcache", .{staged.dir});
+    defer if (unit_zig_cache) |dir| allocator.free(dir);
+    if (unit_zig_cache) |dir| {
         try build_args.append(allocator, "--cache-dir");
         try build_args.append(allocator, dir);
     }
