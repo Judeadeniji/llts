@@ -1,4 +1,4 @@
-@const $sys = @import("std/syscall");
+@const $sys = @import("syscall");
 
 pub @func main() {
     $path = ".tmpdir/native_test_vectored_io.txt";

@@ -1,5 +1,5 @@
 # getaddrinfo result walking and getnameinfo, both through the slice bridge.
-@const $sys = @import("std/syscall");
+@const $sys = @import("syscall");
 
 pub @func main() {
     print(@sizeOf(sys.socket.Addrinfo) == 48);

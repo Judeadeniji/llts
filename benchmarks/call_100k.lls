@@ -2,7 +2,7 @@
 # Exercises callStatic / doReturn hot path (and per-call const_slots HashMap alloc).
 # Use: llts run --release benchmarks/call_100k.lls
 
-@const $std = @import("std/index");
+@const $std = @import("std");
 
 @func add(a: int, b: int): int {
     return a + b;

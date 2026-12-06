@@ -2,10 +2,10 @@
 #
 #   zig-out/bin/llts run examples/type_error.lls
 
-@const $log = @import("std/log");
-@const $mem = @import("std/mem");
-@const $fmt = @import("std/fmt");
-@const $buffer = @import("std/buffer");
+@const $log = @import("log");
+@const $mem = @import("mem");
+@const $fmt = @import("fmt");
+@const $buffer = @import("buffer");
 
 @struct Point {
     x: int;

@@ -2,7 +2,7 @@
 # Exercises binArith / binBitwise dispatch and the loop step counter.
 # Use: llts run --release benchmarks/arith_1m.lls
 
-@const $std = @import("std/index");
+@const $std = @import("std");
 
 @const $N = 1000000;
 $acc = 1;

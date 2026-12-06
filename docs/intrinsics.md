@@ -61,7 +61,7 @@ Loads an LLTS source file as a module namespace. Paths may be relative (`./`, `.
 
 ```lls
 @const $math = @import("./math.lls");
-@const $io = @import("std/io");
+@const $io = @import("io");
 @const $greeter = @import("greeter");
 ```
 
@@ -451,7 +451,7 @@ Fixed arguments are checked against the declared C type. For variadic calls, tra
 Former heap/arena allocation hook. The compiler **rejects** `@new`. Allocate through the standard library instead:
 
 ```lls
-@const $mem = @import("std/mem");
+@const $mem = @import("mem");
 $ptr = mem.alloc.create(a, Point)?;
 $bytes = mem.alloc.alloc_slice(a, u8, n)?;
 ```

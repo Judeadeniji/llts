@@ -11,8 +11,8 @@
 # current `alloc_slice` limitation on structs that contain `string`. OOM leaves
 # the map unchanged and returns `false` from mutating helpers.
 
-@const $alloc = @import("std/mem/alloc");
-@const $list = @import("std/list");
+@const $alloc = @import("mem/alloc");
+@const $list = @import("list");
 
 # Associative map from `K` to `V`. Prefer `Map(K, V).init(a)` over constructing
 # the fields by hand so both lists share the same allocator.

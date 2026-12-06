@@ -34,7 +34,7 @@
 #
 # A size of zero is never allocated: public `alloc` returns `OutOfMemory`.
 
-@const $std = @import("std/core");
+@const $std = @import("core");
 
 pub @error AllocError {
     OutOfMemory,

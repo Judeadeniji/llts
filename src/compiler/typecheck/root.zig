@@ -3259,7 +3259,13 @@ fn inferIfExprType(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAlloc,
         if (ir.optionalPayload(peeled)) |opt| {
             try env.define(pv.primary.name, opt);
         } else if (ir.isErrorUnion(peeled)) {
-            const unwrapped = try ir.unwrapError(ta, peeled);
+            // `?T | E` is stored as a flat `T | null | E` union; unwrap error
+            // first, then peel the optional so the capture is `T` (else covers
+            // both null and the error arms).
+            var unwrapped = try ir.unwrapError(ta, peeled);
+            if (ir.optionalPayload(ir.peelDefined(unwrapped))) |opt| {
+                unwrapped = opt;
+            }
             try env.define(pv.primary.name, unwrapped);
         } else if (state.strict) {
             const disp = try ownDisplay(state, cond_t);

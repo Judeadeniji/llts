@@ -1,7 +1,7 @@
 # Memory management: page allocation, protection, locking, advice, shared memory, and memfd.
 
-@const $c = @import("std/syscall/c");
-@const $core = @import("std/syscall/core");
+@const $c = @import("syscall/c");
+@const $core = @import("syscall/core");
 
 # Memory address type representing a pointer value returned by `mmap`.
 pub @alias Address = isize;

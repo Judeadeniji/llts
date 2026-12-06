@@ -40,9 +40,10 @@ fn expectNativeEmitContains(allocator: std.mem.Allocator, source: []const u8, ne
 
 /// End-to-end execution of LLTS code through native backend.
 fn runNativeSource(allocator: std.mem.Allocator, source: []const u8) !struct { stdout: []u8, stderr: []u8, code: u8 } {
-    var prng = std.Random.DefaultPrng.init(@intCast(std.time.milliTimestamp()));
+    // Time + source address so parallel zig-test workers do not share a path.
+    var prng = std.Random.DefaultPrng.init(@as(u64, @intCast(std.time.nanoTimestamp())) ^ @intFromPtr(source.ptr));
     const rand_id = prng.random().int(u64);
-    var tmp_path_buf: [128]u8 = undefined;
+    var tmp_path_buf: [160]u8 = undefined;
     const tmp_path = try std.fmt.bufPrint(&tmp_path_buf, "/tmp/llts_native_test_{x}.lls", .{rand_id});
 
     {
@@ -1783,7 +1784,7 @@ test "native execution: bidirectional c_str and string conversion" {
 test "native execution: unblocked syscall wrappers (getcwd, uname, sysinfo, epoll, mkstemp)" {
     const allocator = std.testing.allocator;
     const src =
-        \\@const $sys = @import("std/syscall");
+        \\@const $sys = @import("syscall");
         \\
         \\pub @func main() {
         \\    $cwd = sys.dir.getcwd()?;
@@ -2083,21 +2084,21 @@ test "native execution: root import alias beats nested same-name import" {
     const allocator = std.testing.allocator;
     // Root `$io` must keep `std/io` even when `std/syscall` also binds `$io`.
     try expectNativeStdout(allocator,
-        \\@const $io = @import("std/io");
-        \\@const $sys = @import("std/syscall");
+        \\@const $io = @import("io");
+        \\@const $sys = @import("syscall");
         \\pub @func main() {
         \\    print(@typeOf(io));
         \\    io.println("hi")?;
         \\}
-    , "module:std/io.lls\nhi\n");
+    , "module:io.lls\nhi\n");
 }
 
 test "native execution: local binding shadows nested module alias member path" {
     const allocator = std.testing.allocator;
     // `std/buffer` registers bare `$list`; a local `$list` must still own `.entries`.
     try expectNativeStdout(allocator,
-        \\@const $buffer = @import("std/buffer");
-        \\@const $sys = @import("std/syscall");
+        \\@const $buffer = @import("buffer");
+        \\@const $sys = @import("syscall");
         \\pub @func main() {
         \\    $list = sys.c.DirentList { entries: null };
         \\    @if (list.entries == null) {
@@ -2112,7 +2113,7 @@ test "native execution: capture named c shadows module alias" {
     // `$c` is the syscall C module. A capture with that name must still be the
     // unwrapped value, not the module.
     try expectNativeStdout(allocator,
-        \\@const $c = @import("std/syscall/c");
+        \\@const $c = @import("syscall/c");
         \\@struct Box { n: i64; }
         \\pub @func main() {
         \\    $b: ?Box = Box { n: 4 };
@@ -2167,7 +2168,7 @@ test "native compile-fail: method visibility and static call shape" {
 test "native execution: @ptrFromInt round-trip and mmap backing slice" {
     const allocator = std.testing.allocator;
     const src =
-        \\@const $sys = @import("std/syscall");
+        \\@const $sys = @import("syscall");
         \\pub @func main() {
         \\    $x: i64 = 41;
         \\    $addr: i64 = @addrOf(&x);
@@ -2192,8 +2193,8 @@ test "native execution: @ptrFromInt round-trip and mmap backing slice" {
 
 test "native execution: scandir_filtered with no matches returns an empty listing" {
     const src =
-        \\@const $sys = @import("std/syscall");
-        \\@const $c = @import("std/syscall/c");
+        \\@const $sys = @import("syscall");
+        \\@const $c = @import("syscall/c");
         \\
         \\@func never(entry: *c.Dirent): i32 {
         \\    _ = entry;
@@ -2264,7 +2265,7 @@ test "native execution: @memcpy and @memset over arrays and slices" {
 test "native execution: std/mem page primitive maps, discards, and unmaps" {
     const allocator = std.testing.allocator;
     const src =
-        \\@const $mem = @import("std/mem");
+        \\@const $mem = @import("mem");
         \\
         \\pub @func main() {
         \\    $mapping = mem.pages.map(1)?;
@@ -2288,7 +2289,7 @@ test "native execution: std/mem page primitive maps, discards, and unmaps" {
 test "native execution: std/mem allocator interface, arena, and reallocate" {
     const allocator = std.testing.allocator;
     const src =
-        \\@const $mem = @import("std/mem");
+        \\@const $mem = @import("mem");
         \\
         \\pub @func main() {
         \\    print("pages", mem.pages.page_size() > 0, mem.pages.pages_for(1), mem.pages.pages_for(mem.pages.page_size() + 1));
@@ -2393,7 +2394,7 @@ test "native execution: std/mem allocator interface, arena, and reallocate" {
 test "native execution: std/mem in-place growth via mremap and arena chunk growth" {
     const allocator = std.testing.allocator;
     const src =
-        \\@const $mem = @import("std/mem");
+        \\@const $mem = @import("mem");
         \\
         \\pub @func main() {
         \\    $page_alloc = mem.pages.init();
@@ -2446,8 +2447,8 @@ test "native execution: std/mem in-place growth via mremap and arena chunk growt
 test "native execution: std/list typed growable list" {
     const allocator = std.testing.allocator;
     const src =
-        \\@const $mem = @import("std/mem");
-        \\@const $list = @import("std/list");
+        \\@const $mem = @import("mem");
+        \\@const $list = @import("list");
         \\
         \\pub @func main() {
         \\    $page_alloc = mem.pages.init();
@@ -2526,8 +2527,8 @@ test "native execution: std/list typed growable list" {
 test "native execution: std/map typed key/value map" {
     const allocator = std.testing.allocator;
     const src =
-        \\@const $mem = @import("std/mem");
-        \\@const $map = @import("std/map");
+        \\@const $mem = @import("mem");
+        \\@const $map = @import("map");
         \\
         \\pub @func main() {
         \\    $page_alloc = mem.pages.init();
@@ -2604,7 +2605,7 @@ test "native execution: optional .? unwrap after call and index" {
 test "native execution: alloc.create and @new rejected" {
     const allocator = std.testing.allocator;
     const src =
-        \\@const $mem = @import("std/mem");
+        \\@const $mem = @import("mem");
         \\
         \\@struct Point {
         \\    x: i64;
@@ -2630,7 +2631,7 @@ test "native execution: alloc.create and @new rejected" {
 
     try expectCompileFail(
         allocator,
-        \\@const $mem = @import("std/mem");
+        \\@const $mem = @import("mem");
         \\@struct Point { x: i64; }
         \\pub @func main() {
         \\    $page_alloc = mem.pages.init();
@@ -2646,11 +2647,11 @@ test "native execution: alloc.create and @new rejected" {
 test "native execution: std/string fmt io" {
     const allocator = std.testing.allocator;
     const src =
-        \\@const $mem = @import("std/mem");
-        \\@const $buffer = @import("std/buffer");
-        \\@const $string = @import("std/string");
-        \\@const $fmt = @import("std/fmt");
-        \\@const $io = @import("std/io");
+        \\@const $mem = @import("mem");
+        \\@const $buffer = @import("buffer");
+        \\@const $string = @import("string");
+        \\@const $fmt = @import("fmt");
+        \\@const $io = @import("io");
         \\
         \\pub @func main() {
         \\    print(string.len("hi"), string.empty(""), string.eql("a", "a"));
@@ -2692,8 +2693,8 @@ test "native execution: std/string fmt io" {
 test "native execution: std/buffer List(u8) string helpers" {
     const allocator = std.testing.allocator;
     const src =
-        \\@const $mem = @import("std/mem");
-        \\@const $buffer = @import("std/buffer");
+        \\@const $mem = @import("mem");
+        \\@const $buffer = @import("buffer");
         \\
         \\pub @func main() {
         \\    $page_alloc = mem.pages.init();
@@ -2734,7 +2735,7 @@ test "native execution: std/buffer List(u8) string helpers" {
 test "native execution: std/mem over-aligned map and freelist heap" {
     const allocator = std.testing.allocator;
     const src =
-        \\@const $mem = @import("std/mem");
+        \\@const $mem = @import("mem");
         \\
         \\pub @func main() {
         \\    $page = mem.pages.page_size();
@@ -2808,7 +2809,7 @@ test "native execution: std/mem over-aligned map and freelist heap" {
 test "native execution: std/mem short allocator init" {
     const allocator = std.testing.allocator;
     const src =
-        \\@const $mem = @import("std/mem");
+        \\@const $mem = @import("mem");
         \\
         \\pub @func main() {
         \\    $os = mem.pages.allocator();
@@ -2872,9 +2873,9 @@ test "native execution: std/mem short allocator init" {
 test "native execution: std size arithmetic fails closed" {
     const allocator = std.testing.allocator;
     const src =
-        \\@const $mem = @import("std/mem");
-        \\@const $buffer = @import("std/buffer");
-        \\@const $fmt = @import("std/fmt");
+        \\@const $mem = @import("mem");
+        \\@const $buffer = @import("buffer");
+        \\@const $fmt = @import("fmt");
         \\
         \\pub @func main() {
         \\    $max: usize = 0 -% 1;
@@ -2901,7 +2902,7 @@ test "native execution: std size arithmetic fails closed" {
 test "native execution: std/mem bump allocator and arena checkpoints" {
     const allocator = std.testing.allocator;
     const src =
-        \\@const $mem = @import("std/mem");
+        \\@const $mem = @import("mem");
         \\
         \\pub @func main() {
         \\    $raw: [256]u8 = @zeroed([256]u8);
@@ -3153,10 +3154,10 @@ test "native execution: std/mem bump allocator and arena checkpoints" {
 test "native execution: Writer vtable error unions and puts" {
     const allocator = std.testing.allocator;
     const src =
-        \\@const $mem = @import("std/mem");
-        \\@const $buffer = @import("std/buffer");
-        \\@const $io = @import("std/io");
-        \\@const $fmt = @import("std/fmt");
+        \\@const $mem = @import("mem");
+        \\@const $buffer = @import("buffer");
+        \\@const $io = @import("io");
+        \\@const $fmt = @import("fmt");
         \\
         \\pub @func main() {
         \\    $arn = mem.arena.init();
@@ -3226,9 +3227,9 @@ test "native execution: @isError else-arm success narrowing" {
 test "native execution: stdio Stderr.writer and Stdout.puts" {
     const allocator = std.testing.allocator;
     const src =
-        \\@const $io = @import("std/io");
-        \\@const $buffer = @import("std/buffer");
-        \\@const $mem = @import("std/mem");
+        \\@const $io = @import("io");
+        \\@const $buffer = @import("buffer");
+        \\@const $mem = @import("mem");
         \\
         \\pub @func main() {
         \\    $arn = mem.arena.init();
@@ -3250,10 +3251,10 @@ test "native execution: stdio Stderr.writer and Stdout.puts" {
 test "native execution: File open/create and buffered adapters" {
     const allocator = std.testing.allocator;
     const src =
-        \\@const $mem = @import("std/mem");
-        \\@const $buffer = @import("std/buffer");
-        \\@const $io = @import("std/io");
-        \\@const $sys = @import("std/syscall");
+        \\@const $mem = @import("mem");
+        \\@const $buffer = @import("buffer");
+        \\@const $io = @import("io");
+        \\@const $sys = @import("syscall");
         \\
         \\pub @func main() {
         \\    $path = ".tmpdir/native_test_io_file_buf.txt";
@@ -3291,9 +3292,9 @@ test "native execution: File open/create and buffered adapters" {
 test "native execution: read_all read_line fixed_writer discard_flusher" {
     const allocator = std.testing.allocator;
     const src =
-        \\@const $mem = @import("std/mem");
-        \\@const $buffer = @import("std/buffer");
-        \\@const $io = @import("std/io");
+        \\@const $mem = @import("mem");
+        \\@const $buffer = @import("buffer");
+        \\@const $io = @import("io");
         \\
         \\pub @func main() {
         \\    $arn = mem.arena.init();
@@ -3335,10 +3336,10 @@ test "native execution: read_all read_line fixed_writer discard_flusher" {
 test "native execution: std/log levels and scope" {
     const allocator = std.testing.allocator;
     const src =
-        \\@const $mem = @import("std/mem");
-        \\@const $buffer = @import("std/buffer");
-        \\@const $log = @import("std/log");
-        \\@const $io = @import("std/io");
+        \\@const $mem = @import("mem");
+        \\@const $buffer = @import("buffer");
+        \\@const $log = @import("log");
+        \\@const $io = @import("io");
         \\
         \\pub @func main() {
         \\    $arn = mem.arena.init();
@@ -3387,10 +3388,10 @@ test "native execution: std/log levels and scope" {
 test "native execution: std/slog fields and scope" {
     const allocator = std.testing.allocator;
     const src =
-        \\@const $mem = @import("std/mem");
-        \\@const $buffer = @import("std/buffer");
-        \\@const $slog = @import("std/slog");
-        \\@const $io = @import("std/io");
+        \\@const $mem = @import("mem");
+        \\@const $buffer = @import("buffer");
+        \\@const $slog = @import("slog");
+        \\@const $io = @import("io");
         \\
         \\pub @func main() {
         \\    $arn = mem.arena.init();

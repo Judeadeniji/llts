@@ -4,8 +4,8 @@
 #   $r = br.reader();
 #   $n = r.read(r.ctx, buf)?;
 
-@const $stream = @import("std/io/stream");
-@const $std = @import("std/core");
+@const $stream = @import("io/stream");
+@const $std = @import("core");
 
 # Cursor over a borrowed string. Caller owns the struct; it must outlive the
 # `Reader` from `reader()`.

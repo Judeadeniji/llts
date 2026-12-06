@@ -1,4 +1,4 @@
-@const $sys = @import("std/syscall");
+@const $sys = @import("syscall");
 
 pub @func main() {
     $epoch = sys.time.timegm(sys.time.Tm {

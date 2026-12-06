@@ -21,9 +21,9 @@
 # returned slice starts on the requested boundary and is still page-exact for
 # `unmap`.
 
-@const $memory = @import("std/syscall/memory");
-@const $core = @import("std/syscall/core");
-@const $alloc = @import("std/mem/alloc");
+@const $memory = @import("syscall/memory");
+@const $core = @import("syscall/core");
+@const $alloc = @import("mem/alloc");
 
 # Protection bits used for every allocation this module hands out.
 @const $PROT = memory.PROT_READ | memory.PROT_WRITE;

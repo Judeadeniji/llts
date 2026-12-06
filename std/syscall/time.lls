@@ -5,8 +5,8 @@
 #   clock_nanosleep, nanosleep
 #   time, clock_getcpuclockid
 
-@const $c = @import("std/syscall/c");
-@const $core = @import("std/syscall/core");
+@const $c = @import("syscall/c");
+@const $core = @import("syscall/core");
 
 # Re-export Timespec aggregate for timestamp representation.
 pub @alias Timespec = c.Timespec;

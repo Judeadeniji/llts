@@ -1,6 +1,6 @@
 # Verification of std/syscall/stat metadata operations and type queries.
 
-@const $sys = @import("std/syscall");
+@const $sys = @import("syscall");
 @const $stat = sys.stat;
 @const $core = sys.core;
 @const $io = sys.io;

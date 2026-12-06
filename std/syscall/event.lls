@@ -1,7 +1,7 @@
 # Event notification descriptors.
 
-@const $c = @import("std/syscall/c");
-@const $core = @import("std/syscall/core");
+@const $c = @import("syscall/c");
+@const $core = @import("syscall/core");
 
 # Eventfd flags.
 pub @const $EFD_SEMAPHORE: i32 = 1;

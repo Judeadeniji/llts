@@ -1,7 +1,7 @@
 # Out-parameters written through `&place`: aligned allocation, passwd/group
 # records, spawn, and POSIX timers. Every line prints 1 on success.
-@const $sys = @import("std/syscall");
-@const $core = @import("std/syscall/core");
+@const $sys = @import("syscall");
+@const $core = @import("syscall/core");
 
 pub @func main() {
     # posix_memalign writes the new block through `*?*CBuffer`.

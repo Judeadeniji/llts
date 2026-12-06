@@ -1,7 +1,7 @@
 # LLTS functions handed to C as callbacks: a scandir filter and comparator,
 # and a signal handler delivered through libc.
-@const $sys = @import("std/syscall");
-@const $c = @import("std/syscall/c");
+@const $sys = @import("syscall");
+@const $c = @import("syscall/c");
 
 # Keep only regular files whose name ends in ".txt".
 @func keep_text(entry: *c.Dirent): i32 {

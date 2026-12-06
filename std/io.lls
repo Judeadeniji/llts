@@ -22,16 +22,16 @@
 # (`open`, `bytes_reader`, …) over statics on aliased types — `@alias` does not
 # forward static methods.
 
-@const $core = @import("std/syscall/core");
-@const $alloc = @import("std/mem/alloc");
-@const $buffer = @import("std/buffer");
+@const $core = @import("syscall/core");
+@const $alloc = @import("mem/alloc");
+@const $buffer = @import("buffer");
 
-pub @const $stream = @import("std/io/stream");
-pub @const $file = @import("std/io/file");
-pub @const $buffered = @import("std/io/buffered");
-pub @const $fixed = @import("std/io/fixed");
-pub @const $discard = @import("std/io/discard");
-pub @const $bytes = @import("std/io/bytes");
+pub @const $stream = @import("io/stream");
+pub @const $file = @import("io/file");
+pub @const $buffered = @import("io/buffered");
+pub @const $fixed = @import("io/fixed");
+pub @const $discard = @import("io/discard");
+pub @const $bytes = @import("io/bytes");
 
 pub @alias Fd = file.Fd;
 pub @alias Access = file.Access;

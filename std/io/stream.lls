@@ -7,11 +7,11 @@
 #   io.puts(w, "hello\n")?;
 #   io.stdout.puts("ok\n")?;
 
-@const $core = @import("std/syscall/core");
-@const $sio = @import("std/syscall/io");
-@const $alloc = @import("std/mem/alloc");
-@const $buffer = @import("std/buffer");
-@const $std = @import("std/core");
+@const $core = @import("syscall/core");
+@const $sio = @import("syscall/io");
+@const $alloc = @import("mem/alloc");
+@const $buffer = @import("buffer");
+@const $std = @import("core");
 
 # Errors spoken by every stream interface. File/socket thunks map
 # `core.SyscallError` through `from_sys`. `EndOfStream` is only for helpers

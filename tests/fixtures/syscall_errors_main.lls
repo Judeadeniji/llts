@@ -1,4 +1,4 @@
-@const $sys = @import("std/syscall");
+@const $sys = @import("syscall");
 
 pub @func main() {
     $missing = sys.io.open_read(".tmpdir/llts_syscall_missing.txt");

@@ -5,8 +5,8 @@
 #
 #   zig-out/bin/llts run examples/grep.lls
 
-@const $string = @import("std/string");
-@const $log = @import("std/log");
+@const $string = @import("string");
+@const $log = @import("log");
 
 pub @func main() {
     @const $pattern = "llts";

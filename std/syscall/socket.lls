@@ -6,9 +6,9 @@
 # All network addresses use typed `SockaddrIn` aggregates matching the C ABI
 # memory layout of `struct sockaddr_in` (16 bytes, align 4/2).
 
-@const $c = @import("std/syscall/c");
-@const $core = @import("std/syscall/core");
-@const $std = @import("std/core");
+@const $c = @import("syscall/c");
+@const $core = @import("syscall/core");
+@const $std = @import("core");
 
 # Re-exported socket address and message aggregates
 pub @alias SockaddrIn = c.SockaddrIn;

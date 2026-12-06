@@ -1,5 +1,5 @@
 # Leaf of the nested-import demo.
-@const $log = @import("std/log");
+@const $log = @import("log");
 
 pub @func boom() {
     log.info("imported leaf ok");

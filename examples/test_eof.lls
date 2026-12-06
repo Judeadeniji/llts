@@ -2,7 +2,7 @@
 #
 #   zig-out/bin/llts run examples/test_eof.lls
 
-@const $log = @import("std/log");
+@const $log = @import("log");
 
 pub @func main() {
     $line: ?string = null;

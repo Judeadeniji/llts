@@ -8,8 +8,8 @@
 # Writes that cannot fit return a short count; a full buffer rejects further
 # non-empty writes with `NoSpace` so `puts` fails closed instead of spinning.
 
-@const $stream = @import("std/io/stream");
-@const $std = @import("std/core");
+@const $stream = @import("io/stream");
+@const $std = @import("core");
 
 # Sink that fills `buf` from index 0. `buf` must outlive this value.
 pub @struct FixedWriter {

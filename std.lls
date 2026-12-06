@@ -1,0 +1,20 @@
+# std — public surface of the LLTS standard library.
+#
+# Prefer bare imports for a single module (`@import("mem")`, `@import("io")`).
+# Use this barrel when you want several modules through one binding:
+#
+#   @const $std = @import("std");
+#   $a = std.mem.arena.init();
+#   std.io.println("hi")?;
+
+pub @const $core = @import("core");
+pub @const $mem = @import("mem");
+pub @const $list = @import("list");
+pub @const $map = @import("map");
+pub @const $buffer = @import("buffer");
+pub @const $string = @import("string");
+pub @const $fmt = @import("fmt");
+pub @const $io = @import("io");
+pub @const $log = @import("log");
+pub @const $slog = @import("slog");
+pub @const $syscall = @import("syscall");

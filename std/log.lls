@@ -1,6 +1,6 @@
 # std/log — leveled text logging onto a stream `Writer`.
 #
-#   @const $log = @import("std/log");
+#   @const $log = @import("log");
 #   log.set_min(log.Level.Debug);
 #   log.info("boot");
 #   $net = log.scoped("net");
@@ -16,8 +16,8 @@
 # `log.info("hi")` without `?`. Structured key/value logging lives in
 # `std/slog` on the same Writer surface.
 
-@const $io = @import("std/io");
-@const $stream = @import("std/io/stream");
+@const $io = @import("io");
+@const $stream = @import("io/stream");
 
 # Severity for a log record. Higher rank is more severe.
 pub @enum Level {

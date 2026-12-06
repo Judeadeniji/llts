@@ -58,7 +58,7 @@ it. A few rows below are still planned and do not have a file yet.
 | `std/syscall/xattr.lls` | Extended attributes |
 
 Module re-export works today: the facade binds area modules with
-`pub @const $io = @import("std/syscall/io")` (and likewise for the other
+`pub @const $io = @import("syscall/io")` (and likewise for the other
 areas), so importers can write `sys.io.open_read(...)`. Area modules remain
 importable directly by path.
 

@@ -1,7 +1,7 @@
 # 1M integer loop benchmark (LLTS).
 # Times only the loop body; use: llts run --release benchmarks/loop_1m.lls
 
-@const $std = @import("std/index");
+@const $std = @import("std");
 
 @const $N = 1000000;
 

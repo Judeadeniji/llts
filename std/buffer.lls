@@ -10,9 +10,9 @@
 # the live bytes — further mutation changes what that view observes. `from`
 # swallows OOM and returns an empty buffer on failure (check `len`).
 
-@const $list = @import("std/list");
-@const $alloc = @import("std/mem/alloc");
-@const $stream = @import("std/io/stream");
+@const $list = @import("list");
+@const $alloc = @import("mem/alloc");
+@const $stream = @import("io/stream");
 
 # Byte buffer. Prefer `Buffer.init(a)` / `buffer.from(a, s)` over building
 # `inner` by hand.

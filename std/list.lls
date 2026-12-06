@@ -11,8 +11,8 @@
 # `slice` is `null` only before the first allocation; afterward an empty list
 # still yields a zero-length slice over the owned buffer.
 
-@const $alloc = @import("std/mem/alloc");
-@const $std = @import("std/core");
+@const $alloc = @import("mem/alloc");
+@const $std = @import("core");
 
 # Capacity used on the first growth when the caller asks for fewer slots.
 @const $INITIAL_CAP: usize = 8;

@@ -10,9 +10,9 @@
 # Prefer an arena when lifetimes are bulk-scoped — it is cheaper and does not
 # fragment. Use the heap when frees are independent.
 
-@const $alloc = @import("std/mem/alloc");
-@const $pages = @import("std/mem/pages");
-@const $std = @import("std/core");
+@const $alloc = @import("mem/alloc");
+@const $pages = @import("mem/pages");
+@const $std = @import("core");
 
 # Number of segregated size classes. Class `i` holds blocks of `16 << i` bytes
 # (16, 32, 64, 128, 256, 512, 1024, 2048).

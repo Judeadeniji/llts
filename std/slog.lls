@@ -1,6 +1,6 @@
 # std/slog — structured key/value logging onto a stream `Writer`.
 #
-#   @const $slog = @import("std/slog");
+#   @const $slog = @import("slog");
 #   $lg = slog.Logger.init(buf.writer(), slog.Level.Info, "http");
 #   lg.info("request").str("method", "GET").int("status", 200).emit();
 #
@@ -14,10 +14,10 @@
 # At most `MAX_ATTRS` fields are kept; extras are dropped. Reuses `std/log`
 # levels so text and structured loggers share severity names.
 
-@const $io = @import("std/io");
-@const $stream = @import("std/io/stream");
-@const $fmt = @import("std/fmt");
-@const $log = @import("std/log");
+@const $io = @import("io");
+@const $stream = @import("io/stream");
+@const $fmt = @import("fmt");
+@const $log = @import("log");
 
 # Same severity enum as `std/log` (Trace … Err).
 pub @alias Level = log.Level;
