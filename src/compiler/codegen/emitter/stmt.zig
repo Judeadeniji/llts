@@ -101,6 +101,26 @@ pub fn emitAssignment(self: *Emitter, node: *ast_mod.Node, asn: *const ast_mod.A
             const target = try self.lookupBinding(asn.left, p.name);
             const vt = try self.valTypeFor(node, target.ir_type, target.display);
             try self.requireValueType(node, vt);
+            if (target.owned_slot) |slot| {
+                // Free the previous value and clone into owned storage. The
+                // source is evaluated first, so `keep = keep[0..n]` reads the
+                // old block before it is released.
+                if (compound != null) {
+                    return self.failAt(node, "native backend cannot apply a compound assignment to an owned slice", .{});
+                }
+                const rhs = try expr_mod.emitValueCoerced(self, asn.right, vt);
+                self.counter += 1;
+                const tmp = try std.fmt.allocPrint(self.arena.allocator(), "lls_own_new_{d}", .{self.counter});
+                try self.writeIndent();
+                try self.writer.print("const {s} = try rt.mem.cloneOwned(u8, ctx, {s});\n", .{ tmp, rhs });
+                try self.writeIndent();
+                try self.writer.print("rt.mem.freeOwned(ctx, &{s});\n", .{slot});
+                try self.writeIndent();
+                try self.writer.print("{s} = {s};\n", .{ slot, tmp });
+                try self.writeIndent();
+                try self.writer.print("{s} = {s}.view;\n", .{ target.zig_name, tmp });
+                return;
+            }
             const rhs = if (compound) |c|
                 try expr_mod.emitCompoundValue(self, node, asn.left, asn.right, c, vt)
             else
@@ -1072,6 +1092,39 @@ pub fn emitLocalDeclaration(self: *Emitter, node: *ast_mod.Node, d: *const ast_m
         }
     };
 
+    if (self.state.owned_decls.contains(node)) {
+        // Loop-carried slice (`keep = b`): the binding owns its storage.
+        // Assignments (see `emitAssignment`) free the previous block and clone
+        // into a fresh one, so a long-running loop holds only the live value.
+        self.counter += 1;
+        const id = self.counter;
+        const slot = try std.fmt.allocPrint(a, "lls_own_{s}", .{info.zig_name});
+        const tmp = try std.fmt.allocPrint(a, "lls_own_init_{d}", .{id});
+        const label = try std.fmt.allocPrint(a, "lls_own_blk_{d}", .{id});
+        try self.writeIndent();
+        try self.writer.print("var {s}: ?rt.Owned = null;\n", .{slot});
+        try self.writeIndent();
+        try self.writer.print("defer rt.mem.freeOwned(ctx, &{s});\n", .{slot});
+        try self.writeIndent();
+        try self.writer.print("var {s}: {s} = {s}: {{\n", .{ info.zig_name, vt.zig, label });
+        try self.writeIndent();
+        try self.writer.print("    const {s} = try rt.mem.cloneOwned(u8, ctx, {s});\n", .{ tmp, init_code });
+        try self.writeIndent();
+        try self.writer.print("    {s} = {s};\n", .{ slot, tmp });
+        try self.writeIndent();
+        try self.writer.print("    break :{s} {s}.view;\n", .{ label, tmp });
+        try self.writeIndent();
+        try self.writer.writeAll("};\n");
+        info.owned_slot = slot;
+        info.is_zig_var = true;
+        try self.scopes.items[self.scopes.items.len - 1].put(d.name, info);
+        if (!info.read) {
+            try self.writeIndent();
+            try self.writer.print("_ = &{s};\n", .{info.zig_name});
+        }
+        return;
+    }
+
     if (self.state.addr_taken_decls.contains(d.value)) {
         // The compiler recorded `&name` somewhere in this body, so the storage
         // must outlive the frame: the pointer may be stored into a field or
@@ -1545,6 +1598,18 @@ fn assignmentTargetIsBodyLocal(s: *LeakScan, left: *ast_mod.Node) bool {
     return !boundOutsideBody(s, p.name);
 }
 
+/// A plain-name write to a loop-carried binding whose storage is owned outside
+/// the frame. The emitter clones the right-hand side into that storage, so a
+/// frame-derived source does not leak iteration storage.
+fn assignmentTargetIsOwned(s: *LeakScan, left: *ast_mod.Node) bool {
+    if (left.* != .primary) return false;
+    const p = left.primary;
+    if (p.kind != .identifier and p.kind != .register) return false;
+    if (s.declared.contains(p.name) and !boundOutsideBody(s, p.name)) return false;
+    const b = s.emitter.lookupBindingOptional(p.name) orelse return false;
+    return b.owned_slot != null;
+}
+
 fn collectBodyDecls(s: *LeakScan, node: *ast_mod.Node) void {
     const a = s.emitter.arena.allocator();
     switch (node.*) {
@@ -1577,7 +1642,7 @@ fn collectBodyDecls(s: *LeakScan, node: *ast_mod.Node) void {
 fn leaksFrame(s: *LeakScan, node: *ast_mod.Node) bool {
     switch (node.*) {
         .assignment => |asn| {
-            if (!assignmentTargetIsBodyLocal(s, asn.left)) {
+            if (!assignmentTargetIsBodyLocal(s, asn.left) and !assignmentTargetIsOwned(s, asn.left)) {
                 const t = s.emitter.recordedType(asn.right) orelse return true;
                 if (!irIsFrameFree(t)) return true;
             }
@@ -1751,6 +1816,11 @@ fn loopBodyRewindable(self: *Emitter, body: *const ast_mod.Block) bool {
 /// is provably safe (see the notes above). Bodies that cannot touch the frame
 /// are left alone: there is nothing to reclaim and the watermark is pure
 /// per-iteration overhead.
+///
+/// The same proof covers immortal allocations made in the body. If the body
+/// cannot hand iteration storage to anything that outlives the iteration, an
+/// address-taken `&x` box or closure environment created inside it is dead at
+/// the end of the iteration, so the immortal arena gets a watermark too.
 fn emitLoopBodyStatements(self: *Emitter, body: *const ast_mod.Block) !void {
     if (loopBodyMayAllocateFrame(self, body) and loopBodyRewindable(self, body)) {
         self.counter += 1;
@@ -1758,6 +1828,10 @@ fn emitLoopBodyStatements(self: *Emitter, body: *const ast_mod.Block) !void {
         try self.writer.print("const lls_lm_{d} = ctx.enterFrame();\n", .{self.counter});
         try self.writeIndent();
         try self.writer.print("defer ctx.leaveFrame(lls_lm_{d});\n", .{self.counter});
+        try self.writeIndent();
+        try self.writer.print("const lls_im_{d} = ctx.enterImmortal();\n", .{self.counter});
+        try self.writeIndent();
+        try self.writer.print("defer ctx.leaveImmortal(lls_im_{d});\n", .{self.counter});
     }
     try emitStatements(self, body.statements);
 }

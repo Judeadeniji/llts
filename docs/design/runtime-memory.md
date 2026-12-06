@@ -12,9 +12,11 @@ moves.
 
 ## 1. TL;DR
 
-1. **Two arenas.** `frame` is per-call scratch rewound by `leaveFrame`;
-   `immortal` holds program-lifetime values (escaping `&x` boxes and escaping
-   closure environments) and is never rewound.
+1. **Two arenas, one owned region.** `frame` is per-call scratch rewound by
+   `leaveFrame`; `immortal` holds escaping `&x` boxes and escaping closure
+   environments, normally for program lifetime but rewound per iteration when
+   the loop proof allows it (§5); a third, size-classed region (`owned`) backs
+   loop-carried slices owned by their binding (§6).
 2. **Chunks, not one buffer.** Each arena is a list of independently allocated
    chunks. Growing appends a chunk; earlier chunks never move, so pointers stay
    valid.
@@ -23,13 +25,16 @@ moves.
    `DEFAULT_MAX_CHUNK_CAPACITY` (64 KiB). A request larger than that gets a
    dedicated chunk of its own size. Only the backing allocator / OS can stop it.
 4. **Watermarks are positional.** A mark is `(chunk index, offset)`.
-   `leaveFrame` rewinds the marked chunk to `offset` and releases every chunk
-   above it. The common case is a single store.
+   `leaveFrame` / `leaveImmortal` rewind the marked chunk to `offset` and
+   release every chunk above it. The common case is a single store.
 5. **One spare chunk.** A released chunk at or below the chunk ceiling is kept
    for the next iteration instead of returning to the system allocator. An
    empty-watermark release keeps one small base chunk, so a loop that is the
    first allocator in its function does not `malloc`/`free` per iteration; a
    one-off chunk larger than the ceiling is released instead.
+6. **Owned blocks, not the frame.** A loop-carried slice is cloned into a
+   binding-owned block and the previous block is freed on the next assignment,
+   so a body that would otherwise have to skip the frame rewind can keep it.
 
 ---
 
@@ -106,7 +111,8 @@ LIFO is what makes this safe: an outer mark can never be above an inner one, so
 an inner rewind can never release a chunk an outer frame still references.
 
 `Context.stats()` exposes `frame_committed`, `frame_peak`,
-`immortal_committed`, and `immortal_peak` for harnesses.
+`immortal_committed`, `immortal_peak`, `owned_committed`, and `owned_peak` for
+harnesses.
 
 ---
 
@@ -142,31 +148,107 @@ borrows its arguments and does not retain them past the call. That rule is
 documented but not enforced across function bodies, so a retaining callee can
 still outlive a rewind.
 
+### Immortal allocations in the same body
+
+The same proof covers the immortal arena. If no iteration storage can outlive
+its iteration, an `&x` box or closure environment created in the body is dead
+at the end of it, so a proven loop body also emits:
+
+```
+const lls_im_N = ctx.enterImmortal();
+defer ctx.leaveImmortal(lls_im_N);
+```
+
+A body that declares a closure is never rewindable (the environment could be
+captured), so closure environments are not reclaimed this way yet. A pointer
+to iteration-local storage is not frame-free, so assigning one to an outer
+binding disables the proof and no immortal watermark is emitted.
+
 ---
 
-## 6. Known limits
+## 6. Loop-carried slices are owned
 
-- **Immortal never shrinks.** Escaping boxes and escaping closure environments
-  are appended forever. A loop creating one per iteration grows without bound.
-  This is the next real reclamation problem; chunking removes the cliff but not
-  the leak.
-- **Non-rewindable loops still grow.** When iteration storage is stored in an
-  outer binding (`keep = b`), the guard refuses to rewind and every iteration's
-  allocation is retained until the function returns, even though only the last
-  value is live. Fixing that needs liveness/ownership, not a wider guard.
+A binding declared outside a loop and reassigned inside it (`keep = b`) used to
+disable the loop rewind entirely: `keep` would point into the rewound region,
+so the next iteration's clone would overwrite it, and every iteration's
+allocation stayed live until the function returned.
+
+`src/compiler/analyze/recycle.zig` instead records the binding as **owned**
+(`CompilerState.owned_decls`). The emitter then gives it a binding-owned block:
+
+```
+var lls_own_keep: ?rt.Owned = null;   // scope-exit defer frees it
+defer rt.mem.freeOwned(ctx, &lls_own_keep);
+...
+keep = b;
+// lowered as:
+const lls_own_new_N = try rt.mem.cloneOwned(u8, ctx, b);
+rt.mem.freeOwned(ctx, &lls_own_keep);
+lls_own_keep = lls_own_new_N;
+keep = lls_own_new_N.view;
+```
+
+The right-hand side is evaluated before the old block is released, so
+`keep = keep[0..n]` is safe. The loop body can keep its per-iteration frame and
+immortal watermarks: the clone lives outside the frame.
+
+A binding is owned only when all of the following hold:
+
+- its declared type is a byte slice (`[]u8`/`[]const u8`, including `string`);
+- it is declared outside every loop in its function and reassigned with `=`
+  inside one;
+- its address is never taken and it is never captured by a closure;
+- no read of it is published: stored into another binding, field, or aggregate
+  literal, returned, used as a `break`/`continue` value, or passed to a call
+  that may retain it. Reads consumed in place (`keep[i]`, `len(keep)`,
+  `print(keep[0..])`, arguments to known non-retaining functions) do not
+  publish.
+- it is not the target of a compound assignment (the old value is read while
+  it is written, which the owned-slot sequence cannot lower).
+
+The analysis is conservative: a binding it skips keeps the old behaviour
+(no rewind, allocations retained). Publishing must never make a binding owned,
+because freeing its previous value would invalidate the alias.
+
+### Owned arena
+
+Freed blocks are recycled rather than returned one-by-one to the backing
+allocator. `OwnedArena` carves power-of-two blocks (16 B .. 8 MiB, one size
+class per power of two) out of 64 KiB chunks and keeps freed blocks in a
+per-class freelist. A block larger than the largest class gets its own
+allocation and is returned to the allocator on free. Memory therefore tracks
+the live owned set plus whatever blocks the bins retain, not the number of
+assignments; a loop that creates one owned slice per iteration stays flat.
+
+---
+
+## 7. Known limits
+
+- **Immortal still grows outside proven loops.** Escaping boxes and closure
+  environments are program lifetime unless a loop body can prove they die with
+  the iteration. A loop that declares a closure, or publishes a pointer to
+  iteration storage, is not reclaimed.
+- **Publishing an owned slice disables reclamation.** `other = keep` (or a
+  return, field store, retaining call) keeps today's behaviour: the binding is
+  not owned, the body is not rewound, and every iteration's allocation is
+  retained until the function returns. Correctness wins over reclamation; a
+  liveness/ownership story could recover the case.
 - **Callee retention is unenforced** (see above).
+- **Owned bins retain freed blocks.** A loop that alternates owned slice sizes
+  can keep one or more blocks per size class alive until the context is torn
+  down; the memory is reusable but not returned to the allocator.
 - **Large transient chunks churn.** A loop that allocates more than the chunk
   ceiling per iteration and rewinds will allocate/free a dedicated chunk each
   iteration, because the spare policy only retains chunks at or below the
   ceiling. Raise `max_chunk_capacity` or add a bounded retention budget if that
   pattern matters.
 - **Other hard caps remain elsewhere:** `trace.MAX_FRAMES` (256) caps the
-  shadow call stack, and the VM has its own `--max-memory`. The arena change
-  only removes the native frame/immortal caps.
+  shadow call stack. The arena change only removes the native frame/immortal
+  caps.
 
 ---
 
-## 7. Measured baseline (ReleaseFast, x86-64 Linux)
+## 8. Measured baseline (ReleaseFast, x86-64 Linux)
 
 | program | peak RSS | result |
 |---|---|---|
@@ -181,12 +263,15 @@ starts at zero and allocates its first 4 KiB chunk on first use.
 
 ---
 
-## 8. Follow-ups
+## 9. Follow-ups
 
 1. Add an in-repo memory benchmark that records peak committed, peak RSS, and
    ns/iteration for: a rewound loop, deep recursion, a loop creating escaping
-   closures, and a non-rewindable `keep = last` loop.
-2. Decide the immortal policy (live-set only vs. scope/generation reclamation).
-3. Consider an explicit ownership/escape mechanism for the `keep = last` shape.
+   closures, and a non-rewindable (published) loop-carried slice.
+2. Reclaim escaping closure environments: the loop proof rejects any body that
+   declares a closure, even when the closure is invoked immediately and cannot
+   escape.
+3. Recover the published case with a liveness/ownership mechanism instead of
+   disabling reclamation.
 4. If callee retention becomes real, record "retains parameters" in
    `binding_facts` and make the loop guard read it.

@@ -428,6 +428,12 @@ pub const CompilerState = struct {
     /// caller only has to keep the pointee alive (box its local) when the callee
     /// appears here; the set is closed transitively by `binding_facts`.
     escaping_params: std.AutoHashMap(*const ast.Param, void),
+    /// Local slice bindings declared outside a loop and reassigned inside one,
+    /// where the old value can be reclaimed (`keep = b`). The emitter deep-
+    /// copies assignments into a binding-owned slot and frees the previous one.
+    /// Computed by `recycle_facts`; excludes addressed, captured, and published
+    /// bindings (see the pass for the exact rule).
+    owned_decls: std.AutoHashMap(*const ast.Node, void),
     /// Instance parameters that every call site fills with the same closure
     /// literal, mapped to that closure's id. Recorded by the analysis pass so
     /// the emitter can call the trampoline directly instead of the fat pointer.
@@ -523,6 +529,7 @@ pub fn create(allocator: std.mem.Allocator) !CompilerState {
         .addressed_params = std.AutoHashMap(*const ast.Param, void).init(allocator),
         .addr_taken_params = std.AutoHashMap(*const ast.Param, void).init(allocator),
         .escaping_params = std.AutoHashMap(*const ast.Param, void).init(allocator),
+        .owned_decls = std.AutoHashMap(*const ast.Node, void).init(allocator),
         .closure_params = std.AutoHashMap(*const ast.Param, u32).init(allocator),
         .closure_value_ids = std.AutoHashMap(*ast.Node, ClosureValueRef).init(allocator),
         .closure_member_ids = std.AutoHashMap(*ast.Node, ClosureValueRef).init(allocator),
@@ -760,6 +767,7 @@ pub fn deinit(self: *CompilerState) void {
     self.addressed_params.deinit();
     self.addr_taken_params.deinit();
     self.escaping_params.deinit();
+    self.owned_decls.deinit();
     self.closure_params.deinit();
     self.closure_value_ids.deinit();
     self.closure_member_ids.deinit();

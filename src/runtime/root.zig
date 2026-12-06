@@ -31,6 +31,7 @@ const trace_mod = @import("trace.zig");
 pub const Context = context_mod.Context;
 pub const FrameMark = context_mod.Context.FrameMark;
 pub const FunctionMark = context_mod.Context.FunctionMark;
+pub const Owned = context_mod.Owned;
 pub const context = context_mod;
 pub const io = io_mod;
 pub const mem = mem_mod;
