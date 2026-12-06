@@ -536,15 +536,20 @@ pub fn runNativeBinary(
         const stdout_thread = std.Thread.spawn(.{}, forwardProgramStream, .{ options.progress, child.stdout.?, true }) catch null;
         const stderr_thread = std.Thread.spawn(.{}, forwardProgramStream, .{ options.progress, child.stderr.?, false }) catch null;
 
+        // Drain both pipes to EOF *before* reaping. `Child.wait` closes the
+        // pipe handles, so joining after it could hand the reader threads a
+        // closed fd: a read then fails with EBADF and drops whatever the
+        // program had buffered (e.g. only `INFO` surviving from a log line).
+        // The child closes its write ends on exit, which is what ends these
+        // reads, so draining first also guarantees no output is lost.
+        if (stdout_thread) |t| t.join();
+        if (stderr_thread) |t| t.join();
+
         const term = child.wait() catch |err| {
-            if (stdout_thread) |t| t.join();
-            if (stderr_thread) |t| t.join();
             std.debug.print("error: waiting for program failed: {s}\n", .{@errorName(err)});
             diag.markEmitted();
             return error.NativeBuildFailed;
         };
-        if (stdout_thread) |t| t.join();
-        if (stderr_thread) |t| t.join();
 
         break :blk switch (term) {
             .Exited => |c| c,
