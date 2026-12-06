@@ -20,6 +20,10 @@ pub fn scan(allocator: std.mem.Allocator, source: []const u8, path: []const u8) 
         .path = path,
         .allocator = allocator,
     };
+    // Most sources average several bytes per token; reserve enough to avoid
+    // repeated ArrayList growth on large files without over-allocating tiny ones.
+    const estimate = @max(16, source.len / 4);
+    try sc.tokens.ensureTotalCapacity(allocator, estimate);
     try scanAll(&sc);
     return .{ .tokens = sc.tokens, .allocator = allocator };
 }
