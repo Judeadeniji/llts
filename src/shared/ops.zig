@@ -21,23 +21,32 @@ pub const AssignOps = struct {
     };
 };
 
+const bin_map = std.StaticStringMap(void).initComptime(.{
+    .{ "+", {} },  .{ "-", {} },  .{ "*", {} },  .{ "/", {} },  .{ "%", {} },  .{ "^", {} },
+    .{ "==", {} }, .{ "!=", {} }, .{ ">", {} },  .{ ">=", {} }, .{ "<", {} },  .{ "<=", {} },
+    .{ "&&", {} }, .{ "||", {} }, .{ "**", {} }, .{ "|>", {} }, .{ "..", {} }, .{ "=>", {} },
+    .{ "??", {} }, .{ "&", {} },  .{ "|", {} },  .{ "~", {} },  .{ "<<", {} }, .{ ">>", {} },
+    .{ "+%", {} }, .{ "-%", {} }, .{ "*%", {} },
+});
+
+const unary_map = std.StaticStringMap(void).initComptime(.{
+    .{ "!", {} }, .{ "-", {} }, .{ "~", {} },
+});
+
+const assign_map = std.StaticStringMap(void).initComptime(.{
+    .{ "=", {} },   .{ "+=", {} },  .{ "-=", {} }, .{ "*=", {} }, .{ "**=", {} },
+    .{ "/=", {} },  .{ "%=", {} },  .{ "^=", {} }, .{ "&&=", {} }, .{ "||=", {} },
+    .{ "&=", {} },  .{ "|=", {} },  .{ "~=", {} }, .{ "<<=", {} }, .{ ">>=", {} },
+});
+
 pub fn isBinOp(s: []const u8) bool {
-    for (BinOps.values) |v| {
-        if (std.mem.eql(u8, v, s)) return true;
-    }
-    return false;
+    return bin_map.has(s);
 }
 
 pub fn isUnaryOp(s: []const u8) bool {
-    for (UnaryOps.values) |v| {
-        if (std.mem.eql(u8, v, s)) return true;
-    }
-    return false;
+    return unary_map.has(s);
 }
 
 pub fn isAssignOp(s: []const u8) bool {
-    for (AssignOps.values) |v| {
-        if (std.mem.eql(u8, v, s)) return true;
-    }
-    return false;
+    return assign_map.has(s);
 }
