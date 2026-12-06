@@ -115,3 +115,44 @@ test "parse enum declaration" {
     try std.testing.expectEqualStrings("Red", doc.statements[0].enum_decl.variants[0].name);
     try std.testing.expect(doc.statements[0].enum_decl.variants[0].value == null);
 }
+
+test "synchronize resumes at next compiler keyword" {
+    const scanner = @import("../scanner/root.zig");
+    // Broken first statement, then a valid @func. With a diagnostics sink,
+    // recovery must land on "func" (scanner drops the '@') and still parse it.
+    const src =
+        \\$bad;
+        \\@func ok() { return 1; }
+        \\
+    ;
+    var scan_result = try scanner.scan(std.testing.allocator, src, "t.lls");
+    defer scanner.deinitScanResult(&scan_result);
+    var diags: std.ArrayList(ast.Diagnostic) = .empty;
+    defer diags.deinit(std.testing.allocator);
+    var doc = try parse(std.testing.allocator, scan_result.tokens.items, "t.lls", src, &diags);
+    defer doc.deinit();
+    try std.testing.expect(diags.items.len >= 1);
+    try std.testing.expect(doc.statements.len == 1);
+    try std.testing.expect(doc.statements[0].* == .function_decl);
+    try std.testing.expectEqualStrings("ok", doc.statements[0].function_decl.name);
+}
+
+test "synchronize leaves closing paren for outer parse" {
+    // After a bad token inside `(…)`, sync must not consume the `)` so a
+    // surrounding statement/block can still see it.
+    var p: Parser = .{
+        .tokens = &.{
+            .{ .type = .identifier, .value = "x", .line = 1, .column = 1 },
+            .{ .type = .delimiter, .value = ")", .line = 1, .column = 2, .delim = .rparen },
+            .{ .type = .delimiter, .value = ";", .line = 1, .column = 3, .delim = .semicolon },
+            .{ .type = .eof, .value = "", .line = 1, .column = 4 },
+        },
+        .path = "t.lls",
+        .source = "x);",
+        .arena = std.testing.allocator,
+        .diag_allocator = std.testing.allocator,
+    };
+    // Pretend we failed on `x` and are synchronizing from there.
+    p.synchronize();
+    try std.testing.expect(p.checkDelim(")"));
+}

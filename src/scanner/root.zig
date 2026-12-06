@@ -20,17 +20,21 @@ pub fn scan(allocator: std.mem.Allocator, source: []const u8, path: []const u8) 
         .path = path,
         .allocator = allocator,
     };
+    // Most sources average several bytes per token; reserve enough to avoid
+    // repeated ArrayList growth on large files without over-allocating tiny ones.
+    const estimate = @max(16, source.len / 4);
+    try sc.tokens.ensureTotalCapacity(allocator, estimate);
     try scanAll(&sc);
     return .{ .tokens = sc.tokens, .allocator = allocator };
 }
 
 pub fn deinitScanResult(result: *ScanResult) void {
     for (result.tokens.items) |t| {
-        if (t.type == .string or t.type == .template) {
-            result.allocator.free(t.value);
-        }
+        if (t.owned_value) result.allocator.free(t.value);
         if (t.template_parts) |parts| {
-            for (parts) |p| result.allocator.free(p.value);
+            for (parts) |p| {
+                if (p.owned_value) result.allocator.free(p.value);
+            }
             result.allocator.free(parts);
         }
     }
@@ -226,6 +230,9 @@ fn scanCompilerKeyword(self: *ctx.Scanner) ScanError!void {
     }
     if (self.pos == start) return failScan(self, error.ExpectedCompilerKeyword, "Expected compiler keyword after '@'");
     const kw = self.source[start..self.pos];
+    if (!keywords.isCompilerSymbol(kw)) {
+        return failScan(self, error.InvalidCompilerKeyword, "Unknown compiler keyword");
+    }
     try self.pushToken(.compiler_keyword, kw, col, line);
 }
 
@@ -305,6 +312,29 @@ test "scan compiler keywords" {
     try std.testing.expect(result.tokens.items[0].type == .compiler_keyword);
     try std.testing.expectEqualStrings("func", result.tokens.items[0].value);
     try std.testing.expectEqualStrings("enum", result.tokens.items[3].value);
+    try std.testing.expect(result.tokens.items[0].word == .func);
+    try std.testing.expect(result.tokens.items[3].word == .@"enum");
+}
+
+test "scan tags delimiters and ops" {
+    var result = try scan(std.testing.allocator, "( ) { } ; == +=", "t.lls");
+    defer deinitScanResult(&result);
+    try std.testing.expect(result.tokens.items[0].delim == .lparen);
+    try std.testing.expect(result.tokens.items[1].delim == .rparen);
+    try std.testing.expect(result.tokens.items[2].delim == .lbrace);
+    try std.testing.expect(result.tokens.items[3].delim == .rbrace);
+    try std.testing.expect(result.tokens.items[4].delim == .semicolon);
+    try std.testing.expect(result.tokens.items[5].op == .eq_eq);
+    try std.testing.expect(result.tokens.items[6].op == .plus_eq);
+}
+
+test "scan rejects unknown compiler keyword" {
+    // Recovery skips the bad `@name` and continues; `@func` must still tokenize.
+    var result = try scan(std.testing.allocator, "@notARealThing @func", "t.lls");
+    defer deinitScanResult(&result);
+    try std.testing.expect(result.tokens.items.len >= 2);
+    try std.testing.expect(result.tokens.items[0].type == .compiler_keyword);
+    try std.testing.expectEqualStrings("func", result.tokens.items[0].value);
 }
 
 test "scan simple template" {

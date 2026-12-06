@@ -5,6 +5,9 @@ const report = @import("../errors/report.zig");
 
 pub const Token = tokens_mod.Token;
 pub const TokenType = tokens_mod.TokenType;
+pub const Delim = tokens_mod.Delim;
+pub const Op = tokens_mod.Op;
+pub const Word = tokens_mod.Word;
 pub const Node = ast.Node;
 pub const Location = ast.Location;
 pub const Document = ast.Document;
@@ -50,20 +53,45 @@ pub const Parser = struct {
         return next.type == typ;
     }
 
+    pub fn checkDelimTag(self: *const Parser, want: Delim) bool {
+        if (want == .none) return false;
+        const next = self.peek(0) orelse return false;
+        if (next.type == .delimiter) return next.delim == want;
+        return false;
+    }
+
     pub fn checkDelim(self: *const Parser, value: []const u8) bool {
         const next = self.peek(0) orelse return false;
-        if (!std.mem.eql(u8, next.value, value)) return false;
-        if (next.type == .delimiter) return true;
+        if (next.type == .delimiter) {
+            const want = tokens_mod.delimFromValue(value);
+            if (want != .none) return next.delim == want;
+            return std.mem.eql(u8, next.value, value);
+        }
         // `|` type-union / capture; `*` pointer type; `&` shape intersection — scanned as bin_op.
         if (next.type == .bin_op) {
-            return std.mem.eql(u8, value, "|") or std.mem.eql(u8, value, "*") or std.mem.eql(u8, value, "**") or std.mem.eql(u8, value, "&");
+            return switch (next.op) {
+                .pipe => std.mem.eql(u8, value, "|"),
+                .star => std.mem.eql(u8, value, "*"),
+                .star_star => std.mem.eql(u8, value, "**"),
+                .amp => std.mem.eql(u8, value, "&"),
+                else => false,
+            };
         }
         return false;
     }
 
     pub fn checkKeyword(self: *const Parser, value: []const u8) bool {
         const next = self.peek(0) orelse return false;
-        return (next.type == .keyword or next.type == .compiler_keyword) and std.mem.eql(u8, next.value, value);
+        if (next.type != .keyword and next.type != .compiler_keyword) return false;
+        const want = tokens_mod.wordFromValue(value);
+        if (want != .none) return next.word == want;
+        return std.mem.eql(u8, next.value, value);
+    }
+
+    pub fn checkWord(self: *const Parser, want: Word) bool {
+        if (want == .none) return false;
+        const next = self.peek(0) orelse return false;
+        return (next.type == .keyword or next.type == .compiler_keyword) and next.word == want;
     }
 
     pub fn advance(self: *Parser) ?Token {
@@ -79,6 +107,29 @@ pub const Parser = struct {
         return false;
     }
 
+    /// Consume a delimiter (or dual-typed `|`/`*`/`&`/`**` bin_op) when present.
+    pub fn matchDelim(self: *Parser, value: []const u8) bool {
+        if (self.checkDelim(value)) {
+            _ = self.advance();
+            return true;
+        }
+        return false;
+    }
+
+    /// Consume a language or compiler keyword when present.
+    pub fn matchKeyword(self: *Parser, value: []const u8) bool {
+        if (self.checkKeyword(value)) {
+            _ = self.advance();
+            return true;
+        }
+        return false;
+    }
+
+    /// Require a delimiter; fail with `message` when absent (including at EOF).
+    pub fn expectDelim(self: *Parser, value: []const u8, message: []const u8) ParseError!Token {
+        return self.consume(.delimiter, message, value);
+    }
+
     pub fn consume(
         self: *Parser,
         typ: TokenType,
@@ -87,11 +138,17 @@ pub const Parser = struct {
     ) ParseError!Token {
         if (value) |v| {
             const t = self.peek(0) orelse return self.failMsg(message);
-            const type_ok = self.check(typ) or
-                (typ == .delimiter and t.type == .bin_op and
-                    (std.mem.eql(u8, v, "|") or std.mem.eql(u8, v, "*") or std.mem.eql(u8, v, "&")));
-            const ok = (std.mem.eql(u8, t.value, v) and type_ok) or t.type == .eof;
-            if (!ok) return self.failTok(t, "{s}", .{message});
+            // EOF must not succeed a valued consume: isAtEnd() is true on
+            // `.eof`, so advance() would return the previous token instead.
+            if (t.type == .eof) return self.failTok(t, "{s}", .{message});
+            if (typ == .delimiter) {
+                if (!self.checkDelim(v)) return self.failTok(t, "{s}", .{message});
+                return self.advance() orelse return error.ParseFailed;
+            }
+            const type_ok = self.check(typ);
+            if (!(std.mem.eql(u8, t.value, v) and type_ok)) {
+                return self.failTok(t, "{s}", .{message});
+            }
             return self.advance() orelse return error.ParseFailed;
         }
         if (self.check(typ)) {
@@ -137,23 +194,50 @@ pub const Parser = struct {
 
     pub fn synchronize(self: *Parser) void {
         _ = self.advance();
+        // Nesting of `()` / `[]` from the error forward. Closers at depth 0
+        // belong to an outer construct (call, index, block) — leave them.
+        var group_depth: i32 = 0;
         while (!self.isAtEnd()) {
-            const prev = self.previous().?;
-            if (prev.type == .delimiter and std.mem.eql(u8, prev.value, ";")) return;
             const next = self.peek(0).?;
-            if (next.type == .delimiter and std.mem.eql(u8, next.value, "}")) return;
-            if (next.type == .compiler_keyword) {
-                if (std.mem.eql(u8, next.value, "@func") or
-                    std.mem.eql(u8, next.value, "@const") or
-                    std.mem.eql(u8, next.value, "@struct") or
-                    std.mem.eql(u8, next.value, "@enum") or
-                    std.mem.eql(u8, next.value, "@for") or
-                    std.mem.eql(u8, next.value, "@if") or
-                    std.mem.eql(u8, next.value, "@while") or
-                    std.mem.eql(u8, next.value, "@return")) return;
+            if (next.type == .delimiter) {
+                switch (next.delim) {
+                    .lparen, .lbracket => {},
+                    .rparen, .rbracket => {
+                        if (group_depth == 0) return;
+                    },
+                    .rbrace => {
+                        // Always leave `}` for parseBlock / outer consumers.
+                        if (group_depth == 0) return;
+                    },
+                    .semicolon => {
+                        _ = self.advance();
+                        return;
+                    },
+                    .comma => {
+                        // At depth 0 a comma separates sibling list/call args;
+                        // stop before it so a future list-level recover can resume.
+                        if (group_depth == 0) return;
+                    },
+                    else => {},
+                }
             }
-            if (next.type == .keyword and std.mem.eql(u8, next.value, "return")) return;
+            // Scanner stores compiler keywords without the leading '@'.
+            if (group_depth == 0 and next.type == .compiler_keyword) {
+                switch (next.word) {
+                    .func, .@"const", .@"struct", .@"enum", .@"error", .type, .alias, .@"extern", .@"for", .@"if", .@"switch", .comptime_ => return,
+                    else => {},
+                }
+            }
+            if (group_depth == 0 and next.type == .keyword and next.word == .@"return") return;
+
             _ = self.advance();
+            if (next.type == .delimiter) {
+                switch (next.delim) {
+                    .lparen, .lbracket => group_depth += 1,
+                    .rparen, .rbracket => group_depth -= 1,
+                    else => {},
+                }
+            }
         }
     }
 

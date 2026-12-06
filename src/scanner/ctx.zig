@@ -46,12 +46,24 @@ pub const Scanner = struct {
     }
 
     pub fn pushToken(self: *Scanner, typ: TokenType, value: []const u8, col: u32, line: u32) !void {
-        try self.tokens.append(self.allocator, .{
+        return self.pushTokenOwned(typ, value, col, line, false);
+    }
+
+    pub fn pushTokenOwned(self: *Scanner, typ: TokenType, value: []const u8, col: u32, line: u32, owned_value: bool) !void {
+        var tok: Token = .{
             .type = typ,
             .value = value,
             .line = line,
             .column = col,
-        });
+            .owned_value = owned_value,
+        };
+        switch (typ) {
+            .delimiter => tok.delim = tokens.delimFromValue(value),
+            .bin_op, .unary_op, .assign_op => tok.op = tokens.opFromValue(value),
+            .keyword, .compiler_keyword, .boolean => tok.word = tokens.wordFromValue(value),
+            else => {},
+        }
+        try self.tokens.append(self.allocator, tok);
     }
 
     pub fn pushTemplateToken(
@@ -60,6 +72,7 @@ pub const Scanner = struct {
         parts: []tokens.TemplatePart,
         col: u32,
         line: u32,
+        owned_value: bool,
     ) !void {
         try self.tokens.append(self.allocator, .{
             .type = .template,
@@ -67,6 +80,7 @@ pub const Scanner = struct {
             .line = line,
             .column = col,
             .template_parts = parts,
+            .owned_value = owned_value,
         });
     }
 
