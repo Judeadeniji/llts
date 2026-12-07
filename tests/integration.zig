@@ -14,6 +14,9 @@ fn runLlts(allocator: std.mem.Allocator, source: []const u8) !RunResult {
     defer args.deinit(allocator);
     try args.append(allocator, "zig-out/bin/llts");
     try args.append(allocator, "run");
+    // Keep stderr for diagnostics only; stage progress would otherwise make
+    // "no warnings" assertions fail on successful runs.
+    try args.append(allocator, "--quiet");
     try args.append(allocator, tmp_path);
 
     var child = std.process.Child.init(args.items, allocator);
