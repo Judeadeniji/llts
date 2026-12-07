@@ -1,0 +1,7 @@
+# expect: Slice [1..6] out of bounds for string of length 3
+@const $s = "abc";
+
+pub @func main() {
+    $v = s[1..6];
+    print(len(v));
+}

@@ -2929,6 +2929,20 @@ fn stringLiteralLen(node: *ast.Node) ?usize {
     };
 }
 
+/// Byte length known at compile time for a string literal or a binding whose
+/// value is a `@const` string. Globals are widened to `string` during seeding,
+/// so their length comes from the recorded const value instead of the type.
+fn knownStringLen(state: *state_mod.CompilerState, node: *ast.Node) ?usize {
+    if (stringLiteralLen(node)) |len| return len;
+    return switch (node.*) {
+        .primary => |p| if (p.kind == .identifier or p.kind == .register) blk: {
+            const cv = state.const_values.get(p.name) orelse break :blk null;
+            break :blk if (cv == .string) cv.string.len else null;
+        } else null,
+        else => null,
+    };
+}
+
 fn inferIndexExpr(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAlloc, idx: ast.Index) TypecheckError!ir.Type {
     const obj_rec = try inferExprRec(state, env, ta, idx.object);
     if (!obj_rec.ok) return ir.TUnknown;
@@ -2947,11 +2961,17 @@ fn inferIndexExpr(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAlloc, 
         if (obj == .array) {
             if (obj.array.length) |len| {
                 try checkConstSliceBounds(state, len, idx.index, idx.end, "array");
-            } else if (stringLiteralLen(idx.object)) |len| {
+            } else if (knownStringLen(state, idx.object)) |len| {
                 try checkConstSliceBounds(state, len, idx.index, idx.end, "string");
             }
             const is_const_view = obj.array.is_const or env.anyConstPlaceRoot(idx.object) != null;
             return try ta.arrayType(obj.array.elem.*, null, is_const_view);
+        }
+        if (obj == .str_lit) {
+            // `@const $s = "abc"` keeps the singleton type, so the byte length
+            // is known even though the runtime value is an ordinary string view.
+            try checkConstSliceBounds(state, obj.str_lit.len, idx.index, idx.end, "string");
+            return try ta.arrayType(ir.TU8, null, true);
         }
         if (!ir.involvesUnknown(obj) and obj != .unknown) {
             const d = try ownDisplay(state, obj_raw);
@@ -2967,10 +2987,14 @@ fn inferIndexExpr(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAlloc, 
     if (obj == .array) {
         if (obj.array.length) |len| {
             try checkConstIndexBounds(state, len, start_node, "array");
-        } else if (stringLiteralLen(idx.object)) |len| {
+        } else if (knownStringLen(state, idx.object)) |len| {
             try checkConstIndexBounds(state, len, start_node, "string");
         }
         return obj.array.elem.*;
+    }
+    if (obj == .str_lit) {
+        try checkConstIndexBounds(state, obj.str_lit.len, start_node, "string");
+        return ir.TU8;
     }
     if (obj == .tuple) {
         if (try constIntIndex(idx.index.?)) |ci| {

@@ -1271,6 +1271,19 @@ test "native execution: string len counts UTF-8 bytes" {
     try expectNativeStdout(allocator, src, "2 3\n");
 }
 
+test "native execution: const string bindings index and slice" {
+    const allocator = std.testing.allocator;
+    const src =
+        \\@const $g = "abc";
+        \\pub @func main() {
+        \\    @const $l = "xyz";
+        \\    print(g[1], l[2]);
+        \\    print(g[1..], l[..2]);
+        \\}
+    ;
+    try expectNativeStdout(allocator, src, "98 122\nbc xy\n");
+}
+
 test "emitter: extern declarations and direct C calls" {
     const allocator = std.testing.allocator;
     const src =

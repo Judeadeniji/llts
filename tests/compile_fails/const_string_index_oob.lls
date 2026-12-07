@@ -1,0 +1,6 @@
+# expect: Index 5 out of bounds for string of length 3
+@const $s = "abc";
+
+pub @func main() {
+    print(s[5]);
+}
