@@ -160,12 +160,46 @@ pub fn parseIfExpression(self: *Parser) ParseError!*Node {
     } });
 }
 
+/// Skip the remainder of a `@for (...)` header after a C-style loop error.
+///
+/// Stops after the header's closing `)` (or before a `}` that would close the
+/// enclosing block) so the parser reports one C-style diagnostic instead of
+/// one per leftover separator.
+fn skipForHeader(self: *Parser) void {
+    var depth: i32 = 0;
+    while (!self.isAtEnd()) {
+        const t = self.peek(0).?;
+        if (t.type == .delimiter) {
+            switch (t.delim) {
+                .lparen, .lbracket, .lbrace => depth += 1,
+                .rparen => {
+                    if (depth == 0) {
+                        _ = self.advance();
+                        return;
+                    }
+                    depth -= 1;
+                },
+                .rbracket, .rbrace => {
+                    if (depth == 0) return;
+                    depth -= 1;
+                },
+                else => {},
+            }
+        }
+        _ = self.advance();
+    }
+}
+
 pub fn parseForExpression(self: *Parser) ParseError!*Node {
     const for_token = self.previous() orelse return error.ParseFailed;
     _ = try self.consume(.delimiter, "Expected '('", "(");
     const expr1 = try expr.parseExpression(self);
 
     if (self.checkDelim(";")) {
+        // Consume the rest of the C-style header before reporting so recovery
+        // does not turn every remaining `;` into an extra "Unexpected token"
+        // diagnostic. Sibling statement recovery stays untouched.
+        skipForHeader(self);
         return self.failTok(for_token, "C-style 'for' loops are not supported; use '@for (0..N) |i|' for ranges or '@for (condition)' for conditions", .{});
     }
 

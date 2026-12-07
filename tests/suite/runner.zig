@@ -6,6 +6,7 @@ const std = @import("std");
 
 pub const scanner_tests = @import("scanner_test.zig");
 pub const parser_tests = @import("parser_test.zig");
+pub const syntax_tests = @import("syntax_test.zig");
 pub const typecheck_tests = @import("typecheck_test.zig");
 pub const compiler_tests = @import("compiler_test.zig");
 pub const pipeline_tests = @import("pipeline_test.zig");

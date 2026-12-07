@@ -292,7 +292,10 @@ pub fn evalLiteral(lit: *const ast.Literal) !ConstValue {
         .boolean => return .{ .bool = std.mem.eql(u8, lit.value, "true") },
         .string => return .{ .string = lit.value },
         .number => {
-            if (std.mem.indexOfScalar(u8, lit.value, '.')) |_| {
+            const is_float = std.mem.indexOfScalar(u8, lit.value, '.') != null or
+                std.mem.indexOfScalar(u8, lit.value, 'e') != null or
+                std.mem.indexOfScalar(u8, lit.value, 'E') != null;
+            if (is_float) {
                 const f = try parseFloatWithUnderscores(lit.value);
                 return .{ .f64 = f };
             } else {
