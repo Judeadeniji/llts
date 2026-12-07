@@ -74,13 +74,16 @@ pub const Progress = struct {
         out.printStderr("  {s}…{s} {s}{s} {s}{s}{s}", .{ dim, r, self.ticker_name, pad[0..pad_len], dim, dur, r });
     }
 
-    fn tickerLoop(self: *Progress) void {
+    fn tickerLoop(self: *Progress, timer_opt: ?std.time.Timer) void {
+        // The ticker reads its own copy: `Timer.read` mutates `previous`, so
+        // sharing the stage timer would race with `end()`'s final read.
+        var timer = timer_opt;
         while (true) {
             // Interruptible sleep: wakes immediately on `stopTicker`, otherwise
             // refreshes the live line once per tick.
             std.Thread.Futex.timedWait(&self.ticker_stop, 0, tick_ns) catch {};
             if (self.ticker_stop.load(.acquire) != 0) return;
-            const ns = if (self.stage_timer) |*t| t.read() else 0;
+            const ns = if (timer) |*t| t.read() else 0;
             self.renderLive(ns);
         }
     }
@@ -100,7 +103,7 @@ pub const Progress = struct {
         self.ticker_stop.store(0, .release);
         self.live_open = true;
         self.renderLive(0);
-        self.ticker = std.Thread.spawn(.{}, tickerLoop, .{self}) catch null;
+        self.ticker = std.Thread.spawn(.{}, tickerLoop, .{ self, self.stage_timer }) catch null;
     }
 
     fn recordStage(self: *Progress, name: []const u8, ns: u64) void {
