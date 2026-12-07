@@ -84,6 +84,7 @@ Frame/immortal bump storage + honest numeric widths.
 - [x] **Hex / binary / octal literals**
 - [x] **`^` / `**` exponent**
 - [x] **Unary `+`** — identity operator.
+- [x] **Unary `~` on unsigned integers** — fixed in `485eabe`: `~` lowered through i64 `bnot` and then `@intCast` into `uN`, so `~@as(u8, 0)` trapped instead of yielding `255`. The emitter now calls `rt.arith.bnotWidth` to flip and normalise at the operand width (`u64` still bit-casts); `i64`/`isize` keep the plain fast path. Tests: `src/runtime/tests.zig` (`bnotWidth` across `u1`/`u8`/`u16`/`u32`/`u64`/`i8`/`i16`/`i64`) and `tests/native.zig` (`u8`/`u16`/`u32`/`u64`, signed regressions, `~~x`, `~x & mask`, emitter lowering assertion).
 - [x] **`@const` holes** — const values are immutable end-to-end:
   - [x] `ORIGIN.x = 99` — rejected (`Cannot mutate field of constant`)
   - [x] **Mutating method call on const** — `ORIGIN.shift(5)` now errors `"Method might mutate constant 'ORIGIN'"` at both typecheck (`inferCall` after `resolveMethodCallee`) and native lowering. Allowed: `self: T` (the callee receives a copy), no `self` param (skippable — no receiver). Pointer-like `self` (unannotated or `*T`) on a const receiver is rejected. Tests: `tests/07_const.test.ts` (4 cases).
@@ -258,12 +259,12 @@ Forcing function: keep writing the self-hosted compiler. Whatever that parser ca
 
 #### Bytes and slices
 
-- [ ] **One `[]T` model (ptr + len)** — slices and strings are pointer + length views; remaining: use one representation end-to-end.
+- [x] **One `[]T` model (ptr + len)** — `string` *is* `[]const u8`: `ir.TString` is an array type with `{ elem = u8, length = null, is_const = true }`, and the native backend lowers both to Zig's 16-byte fat pointer. `@const` strings keep only a `str_lit` singleton for compile-time length folding; there is no separate string header or NUL terminator. Documented in `docs/sequences.md` §4.
 - [x] **Slice syntax `arr[i..j]`** — exclusive-end views on `[]byte` / `[N]byte` / string (`.bytes` / `.slice`); bounds-checked; not assignable.
 - [x] **Open-ended slices `arr[i..]` / `arr[..j]`** — Zig-style; same for strings (`s[i..]`, `s[..j]`, `s[..]`); missing start → 0, missing end → len.
-- [ ] **Compile-time bounds for constants** — when length and index/slice bounds are both known literals (string / `[N]T`), reject OOB at compile time. Runtime checks stay; no general const-eval.
-- [ ] **Runtime-enforced `[N]T`** — fixed buffers with capacity traps; `[N]T` is compile-time only today.
-- [ ] **UTF-8 vs byte length** — clarify `len` / `[N]byte` as bytes (not code points) once strings are `[]byte`.
+- [x] **Compile-time bounds for constants** — `checkConstIndexBounds` / `checkConstSliceBounds` reject literal indices and ranges outside a fixed `[N]T` or string length during typecheck, including `@const` strings via `knownStringLen` / `str_lit` (`knownStringLen` reads the recorded const value; `str_lit` keeps its byte length). Dynamic bounds keep the emitted runtime trap. Fixtures: `tests/compile_fails/{array_index_const_oob,slice_const_oob,string_index_const_oob,string_slice_const_oob,const_string_index_oob,const_string_slice_oob}.lls`.
+- [x] **Runtime-enforced `[N]T`** — sized arrays are real fixed Zig buffers; element reads (`emitIndex`), writes (`emitIndexAssignment` / `emitPlaceLvalue`), and slice-view creation all emit `if (i < 0 or i >= len) return rt.io.fail(...)`. Tests: `tests/native.zig` "dynamic array index still traps at runtime" (read) and "dynamic array store still traps at runtime" (write).
+- [x] **UTF-8 vs byte length** — `len`, indexing, and slicing are byte-based; `string` has no code-point layer. `docs/sequences.md` §4 documents the policy and `tests/native.zig` ("string len counts UTF-8 bytes") pins `len("é") == 2`.
 - [x] **String comparison boundary** — `==` / `!=` compare byte content in the core language; ordered comparisons (`<`, `<=`, `>`, `>=`) are rejected. Ordering policy belongs in the standard library.
 
 #### Numeric widths
