@@ -1260,6 +1260,23 @@ test "native execution: dynamic array index still traps at runtime" {
     try std.testing.expect(std.mem.indexOf(u8, res.stderr, "Array index out of bounds") != null);
 }
 
+test "native execution: dynamic array store still traps at runtime" {
+    const allocator = std.testing.allocator;
+    const src =
+        \\pub @func main() {
+        \\    $a: [3]i64 = [1, 2, 3];
+        \\    $i: i64 = 5;
+        \\    a[i] = 9;
+        \\    print(a[0]);
+        \\}
+    ;
+    const res = try runNativeSource(allocator, src);
+    defer allocator.free(res.stdout);
+    defer allocator.free(res.stderr);
+    try std.testing.expect(res.code != 0);
+    try std.testing.expect(std.mem.indexOf(u8, res.stderr, "Array index out of bounds") != null);
+}
+
 test "native execution: string len counts UTF-8 bytes" {
     const allocator = std.testing.allocator;
     const src =
