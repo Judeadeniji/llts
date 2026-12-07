@@ -27,7 +27,9 @@ pub const Progress = struct {
     /// Skip the `✓ stage` line (used for `running` — only `✓ ran in` should remain).
     suppress_stage_line: bool = false,
     header_printed: bool = false,
-    ticker_stop: std.atomic.Value(bool) = .init(true),
+    /// 0 = running, 1 = stop. `Futex` waits on the raw value so `stopTicker`
+    /// can wake a sleeping ticker instead of waiting out the full tick.
+    ticker_stop: std.atomic.Value(u32) = .init(1),
     ticker: ?std.Thread = null,
     /// Stable name for the ticker thread (not mutated until after join).
     ticker_name: []const u8 = "",
@@ -72,32 +74,36 @@ pub const Progress = struct {
         out.printStderr("  {s}…{s} {s}{s} {s}{s}{s}", .{ dim, r, self.ticker_name, pad[0..pad_len], dim, dur, r });
     }
 
-    fn tickerLoop(self: *Progress) void {
+    fn tickerLoop(self: *Progress, timer_opt: ?std.time.Timer) void {
+        // The ticker reads its own copy: `Timer.read` mutates `previous`, so
+        // sharing the stage timer would race with `end()`'s final read.
+        var timer = timer_opt;
         while (true) {
-            std.Thread.sleep(tick_ns);
-            if (self.ticker_stop.load(.acquire)) return;
-            const ns = if (self.stage_timer) |*t| t.read() else 0;
+            // Interruptible sleep: wakes immediately on `stopTicker`, otherwise
+            // refreshes the live line once per tick.
+            std.Thread.Futex.timedWait(&self.ticker_stop, 0, tick_ns) catch {};
+            if (self.ticker_stop.load(.acquire) != 0) return;
+            const ns = if (timer) |*t| t.read() else 0;
             self.renderLive(ns);
         }
     }
 
     fn stopTicker(self: *Progress) void {
+        self.ticker_stop.store(1, .release);
+        std.Thread.Futex.wake(&self.ticker_stop, 1);
         if (self.ticker) |t| {
-            self.ticker_stop.store(true, .release);
             t.join();
             self.ticker = null;
-        } else {
-            self.ticker_stop.store(true, .release);
         }
     }
 
     fn startLive(self: *Progress, name: []const u8) void {
         self.stopTicker();
         self.ticker_name = name;
-        self.ticker_stop.store(false, .release);
+        self.ticker_stop.store(0, .release);
         self.live_open = true;
         self.renderLive(0);
-        self.ticker = std.Thread.spawn(.{}, tickerLoop, .{self}) catch null;
+        self.ticker = std.Thread.spawn(.{}, tickerLoop, .{ self, self.stage_timer }) catch null;
     }
 
     fn recordStage(self: *Progress, name: []const u8, ns: u64) void {
@@ -157,10 +163,13 @@ pub const Progress = struct {
     pub fn end(self: *Progress) void {
         if (!self.enabled) return;
         const name = self.current orelse return;
-        self.stopTicker();
+        // Measure before joining the ticker: the join is reporting overhead,
+        // not part of the stage, and used to floor every stage at one tick
+        // (50ms) on a TTY.
         const ns = if (self.stage_timer) |*t| t.read() else 0;
         self.stage_timer = null;
         self.current = null;
+        self.stopTicker();
         const skip = self.suppress_stage_line or std.mem.eql(u8, name, "running");
         self.suppress_stage_line = false;
         if (self.live_open) {
