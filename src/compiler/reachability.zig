@@ -55,9 +55,6 @@ pub fn compute(state: *CompilerState, doc: *ast.Document) !Result {
     if (state.functions.contains("main")) {
         try enqueueFunction(&result, &work, "main");
     }
-    // Generic instances exist only because typecheck saw a call to them.
-    var iit = state.instance_fns.keyIterator();
-    while (iit.next()) |name| try enqueueFunction(&result, &work, name.*);
 
     for (doc.statements) |s| {
         if (s.* == .function_decl or s.* == .struct_decl or s.* == .enum_decl or s.* == .error_decl) continue;
@@ -259,6 +256,11 @@ fn collectRefs(
             try collectRefs(state, func_name, a.right, result, work);
         },
         .call => |c| {
+            // Follow the compiler's resolved target (`List(u8)::init`, a
+            // generic instance, ...) instead of re-resolving the callee here.
+            if (state.call_targets.get(node)) |target| {
+                try enqueueFunction(result, work, target.key);
+            }
             try noteCall(state, func_name, c.callee, result, work);
             try collectRefs(state, func_name, c.callee, result, work);
             for (c.args) |arg| try collectRefs(state, func_name, arg, result, work);
