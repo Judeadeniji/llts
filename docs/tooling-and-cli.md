@@ -133,9 +133,10 @@ llts emit-zig src/main.lls -o generated.zig
 |---|---|---|---|---|
 | `--eval` | `-e` | — | `""` | Evaluate inline source code string directly. |
 | `--strict` | `-s` | — | `true` | Enforce sound typing (mandatory parameter types, strict null/union safety). Pass `--strict false` to disable. |
-| `--optimize` | `-O` | — | `Debug` | Native optimization mode: `Debug`, `ReleaseFast`, `ReleaseSafe`, `ReleaseSmall`. |
-| `--release` | `-r` | — | `false` | Disables debug symbols; sets optimization mode to `ReleaseFast`. |
+| `--optimize` | `-O` | — | `Debug` | Native optimization mode: `Debug`, `ReleaseFast`, `ReleaseSafe`, `ReleaseSmall`. Debug keeps the traced lowering and is the default. |
+| `--release` | `-r` | — | `false` | Shorthand for `-O ReleaseFast`; also disables debug tracing. |
 | `--target` | — | — | Host target | Target triple for cross-compilation (e.g. `x86_64-linux`, `aarch64-macos`, `x86_64-windows`). |
+| `--native-cpu` | — | — | `false` | Tune codegen for the build host (`-mcpu=native`). Cannot be combined with `--target`. |
 | `--emit` | — | — | `bin` | Native target emission kind. Options: `bin`, `asm`, `llvm-ir`, `llvm-bc`, `h`, `docs`, `implib`. |
 | `--emit-bin` | — | — | `false` | Emit a native machine-code binary (the default). |
 | `--emit-asm` | — | — | `false` | Emit target assembly (`.s`). |

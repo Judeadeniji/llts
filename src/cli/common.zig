@@ -56,6 +56,8 @@ pub fn getZigBin(allocator: std.mem.Allocator, ctx: zli.CommandContext) ![]u8 {
     return try allocator.dupe(u8, "zig");
 }
 
+/// `null` leaves Zig's own default, which is `Debug`. Development builds keep
+/// the traced debug lowering; opt into an optimized mode for shipping.
 pub fn getOptimize(ctx: zli.CommandContext) ?[]const u8 {
     const opt_val = ctx.flag("optimize", []const u8);
     if (opt_val.len > 0) return opt_val;
@@ -63,10 +65,29 @@ pub fn getOptimize(ctx: zli.CommandContext) ?[]const u8 {
     return null;
 }
 
+/// Whether to emit the debug lowering (line tracing, site markers). This is
+/// the default; it is disabled by `--release` and by any non-`Debug` `-O` mode.
+pub fn getDebug(ctx: zli.CommandContext) bool {
+    if (ctx.flag("release", bool)) return false;
+    const opt_val = ctx.flag("optimize", []const u8);
+    if (opt_val.len > 0) return std.mem.eql(u8, opt_val, "Debug");
+    return true;
+}
+
 pub fn getTarget(ctx: zli.CommandContext) ?[]const u8 {
     const flag_val = ctx.flag("target", []const u8);
     if (flag_val.len > 0) return flag_val;
     return null;
+}
+
+/// `--native-cpu` asks Zig to tune for the build host. It cannot be combined
+/// with a cross-compilation target, where "native" would be the wrong CPU.
+pub fn getNativeCpu(ctx: zli.CommandContext) bool {
+    const enabled = ctx.flag("native-cpu", bool);
+    if (enabled and getTarget(ctx) != null) {
+        failExit("--native-cpu cannot be combined with --target", .{});
+    }
+    return enabled;
 }
 
 /// Path to the runtime root. Prefer `--runtime-path`, else locate it from
