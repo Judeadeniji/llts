@@ -970,9 +970,9 @@ pub fn emitIfValue(self: *Emitter, node: *ast_mod.Node, i: *const ast_mod.If) ![
     });
     defer _ = self.break_targets.pop();
 
-    var buf: std.ArrayList(u8) = .empty;
+    var buf: std.Io.Writer.Allocating = .init(a);
     const old_writer = self.writer;
-    self.writer = buf.writer(a).any();
+    self.writer = &buf.writer;
     defer self.writer = old_writer;
 
     self.indent += 1;
@@ -981,7 +981,7 @@ pub fn emitIfValue(self: *Emitter, node: *ast_mod.Node, i: *const ast_mod.If) ![
     try self.writeIndent();
     try self.writer.writeAll("}");
 
-    return std.fmt.allocPrint(a, "{s}: {{\n{s}", .{ zig_label, buf.items });
+    return std.fmt.allocPrint(a, "{s}: {{\n{s}", .{ zig_label, buf.writer.buffer[0..buf.writer.end] });
 }
 
 pub fn emitDefer(self: *Emitter, node: *ast_mod.Node, d: *const ast_mod.Defer) !void {
@@ -1436,9 +1436,9 @@ pub fn emitBlockValue(self: *Emitter, node: *ast_mod.Node, b: *const ast_mod.Blo
     });
     defer _ = self.break_targets.pop();
 
-    var buf: std.ArrayList(u8) = .empty;
+    var buf: std.Io.Writer.Allocating = .init(a);
     const old_writer = self.writer;
-    self.writer = buf.writer(a).any();
+    self.writer = &buf.writer;
     defer self.writer = old_writer;
 
     self.indent += 1;
@@ -1449,7 +1449,7 @@ pub fn emitBlockValue(self: *Emitter, node: *ast_mod.Node, b: *const ast_mod.Blo
     try self.writeIndent();
     try self.writer.writeAll("}");
 
-    return std.fmt.allocPrint(a, "{s}: {{\n{s}", .{ zig_label, buf.items });
+    return std.fmt.allocPrint(a, "{s}: {{\n{s}", .{ zig_label, buf.writer.buffer[0..buf.writer.end] });
 }
 
 pub fn emitSwitchValue(self: *Emitter, node: *ast_mod.Node, sw: *const ast_mod.Switch) ![]const u8 {
@@ -1470,9 +1470,9 @@ pub fn emitSwitchValue(self: *Emitter, node: *ast_mod.Node, sw: *const ast_mod.S
     });
     defer _ = self.break_targets.pop();
 
-    var buf: std.ArrayList(u8) = .empty;
+    var buf: std.Io.Writer.Allocating = .init(a);
     const old_writer = self.writer;
-    self.writer = buf.writer(a).any();
+    self.writer = &buf.writer;
     defer self.writer = old_writer;
 
     const wraps = switchContinueUsed(self, sw);
@@ -1508,7 +1508,7 @@ pub fn emitSwitchValue(self: *Emitter, node: *ast_mod.Node, sw: *const ast_mod.S
     try self.writeIndent();
     try self.writer.writeAll("}");
 
-    return std.fmt.allocPrint(a, "{s}: {{\n{s}", .{ zig_label, buf.items });
+    return std.fmt.allocPrint(a, "{s}: {{\n{s}", .{ zig_label, buf.writer.buffer[0..buf.writer.end] });
 }
 
 pub fn findBreakTarget(self: *Emitter, label: ?[]const u8) ?*const BreakTarget {

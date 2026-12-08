@@ -467,14 +467,14 @@ fn emitExternCall(
     self.counter += 1;
     const id = self.counter;
     var buf: std.ArrayList(u8) = .empty;
-    try buf.writer(a).print("lls_cb_blk_{d}: {{\n", .{id});
+    try buf.print(a, "lls_cb_blk_{d}: {{\n", .{id});
     for (self.c_callback_pending.items[pending_start..]) |p| {
-        try buf.writer(a).print("    {s} = {s};\n", .{ p.slot, p.value });
+        try buf.print(a, "    {s} = {s};\n", .{ p.slot, p.value });
         // A closure with no environment is only a code pointer, so it stays
         // valid after the call returns — which is what an asynchronous C
         // callback (`signal`) needs. One that captured a stack frame dies with
         // it, so the slot is cleared before the frame goes away.
-        try buf.writer(a).print("    defer if ({s}) |cb| {{ if (cb.env != null) {s} = null; }};\n", .{ p.slot, p.slot });
+        try buf.print(a, "    defer if ({s}) |cb| {{ if (cb.env != null) {s} = null; }};\n", .{ p.slot, p.slot });
     }
     self.c_callback_pending.shrinkRetainingCapacity(pending_start);
     const is_void = blk: {
@@ -482,9 +482,9 @@ fn emitExternCall(
         break :blk vt.kind == .void;
     };
     if (is_void) {
-        try buf.writer(a).print("    {s};\n    break :lls_cb_blk_{d} {{}};\n}}", .{ call, id });
+        try buf.print(a, "    {s};\n    break :lls_cb_blk_{d} {{}};\n}}", .{ call, id });
     } else {
-        try buf.writer(a).print("    break :lls_cb_blk_{d} {s};\n}}", .{ id, call });
+        try buf.print(a, "    break :lls_cb_blk_{d} {s};\n}}", .{ id, call });
     }
     return buf.items;
 }
@@ -1055,8 +1055,8 @@ pub fn emitCall(self: *Emitter, node: *ast_mod.Node, c: *const ast_mod.Call) any
 fn emitExtendedAsm(self: *Emitter, node: *ast_mod.Node, c: *const ast_mod.Call) ![]const u8 {
     const spec = c.inline_asm orelse return self.failAt(node, "internal: missing @asm specification", .{});
     const result_type = try self.valueType(node);
-    var buf: std.ArrayList(u8) = .empty;
-    const writer = buf.writer(self.arena.allocator());
+    var buf: std.Io.Writer.Allocating = .init(self.arena.allocator());
+    const writer = &buf.writer;
 
     try writer.writeAll(if (spec.is_volatile) "asm volatile (" else "asm (");
     try writer.writeAll(try self.zigString(spec.template));
@@ -1092,7 +1092,7 @@ fn emitExtendedAsm(self: *Emitter, node: *ast_mod.Node, c: *const ast_mod.Call) 
     }
     if (spec.clobbers.len > 0) try writer.writeByte(' ');
     try writer.writeAll("})");
-    return buf.toOwnedSlice(self.arena.allocator());
+    return self.arena.allocator().dupe(u8, buf.writer.buffer[0..buf.writer.end]);
 }
 
 /// `mod.fn(args)` / `mod.sub.fn(args)` — emits a direct call to a module export.
@@ -1452,10 +1452,10 @@ pub fn emitTryExpr(self: *Emitter, node: *ast_mod.Node, t: *const ast_mod.TryExp
     const value = try std.fmt.allocPrint(a, "lls_try_val_{d}", .{id});
     const err_name = try std.fmt.allocPrint(a, "lls_try_err_{d}", .{id});
 
-    var buf: std.ArrayList(u8) = .empty;
+    var buf: std.Io.Writer.Allocating = .init(a);
     const old_writer = self.writer;
     const old_indent = self.indent;
-    self.writer = buf.writer(a).any();
+    self.writer = &buf.writer;
     self.indent += 1;
     defer {
         self.writer = old_writer;
@@ -1463,7 +1463,7 @@ pub fn emitTryExpr(self: *Emitter, node: *ast_mod.Node, t: *const ast_mod.TryExp
     }
 
     const label = try std.fmt.allocPrint(a, "lls_try_blk_{d}", .{id});
-    try buf.appendSlice(a, try std.fmt.allocPrint(a, "{s}: {{\n", .{label}));
+    try self.writer.writeAll(try std.fmt.allocPrint(a, "{s}: {{\n", .{label}));
     try self.writeIndent();
     if (vt.kind == .error_value) {
         try self.writer.print("const {s}: rt.err.Error = {s};\n", .{ tmp, try emitExpr(self, t.expression) });
@@ -1491,7 +1491,7 @@ pub fn emitTryExpr(self: *Emitter, node: *ast_mod.Node, t: *const ast_mod.TryExp
         return self.failAt(node, "'?' requires an error or error-union value", .{});
     }
     try self.writer.writeAll("}");
-    return buf.items;
+    return buf.writer.buffer[0..buf.writer.end];
 }
 
 pub fn emitErrorExpr(self: *Emitter, node: *ast_mod.Node, e: *const ast_mod.ErrorExpr) ![]const u8 {
@@ -1932,9 +1932,9 @@ pub fn emitAddressOf(self: *Emitter, node: *ast_mod.Node, arg: *ast_mod.Node) ![
             return std.fmt.allocPrint(a, "@constCast(&{s})", .{target.zig_name});
         },
         .member, .index => {
-            var buf: std.ArrayList(u8) = .empty;
+            var buf: std.Io.Writer.Allocating = .init(a);
             const old_writer = self.writer;
-            self.writer = buf.writer(a).any();
+            self.writer = &buf.writer;
             const place = stmt_mod.emitPlaceLvalue(self, arg) catch |err| {
                 self.writer = old_writer;
                 return err;
@@ -1942,7 +1942,7 @@ pub fn emitAddressOf(self: *Emitter, node: *ast_mod.Node, arg: *ast_mod.Node) ![
             self.writer = old_writer;
             self.counter += 1;
             const id = self.counter;
-            return std.fmt.allocPrint(a, "lls_addr_blk_{d}: {{\n{s}    break :lls_addr_blk_{d} @constCast(&({s}));\n}}", .{ id, buf.items, id, place });
+            return std.fmt.allocPrint(a, "lls_addr_blk_{d}: {{\n{s}    break :lls_addr_blk_{d} @constCast(&({s}));\n}}", .{ id, buf.writer.buffer[0..buf.writer.end], id, place });
         },
         else => return self.failAt(node, "native backend only supports '&' on place expressions", .{}),
     }
@@ -3027,8 +3027,8 @@ fn emitNameOfEnum(self: *Emitter, node: *ast_mod.Node, ename: []const u8, arg: *
     const id = self.counter;
     const arg_code = try emitExpr(self, arg);
 
-    var out: std.ArrayList(u8) = .empty;
-    const w = out.writer(a);
+    var out: std.Io.Writer.Allocating = .init(a);
+    const w = &out.writer;
     if (ed.isString()) {
         const values = ed.string_values.?;
         try w.print("blk: {{ const lls_nameof_{d} = {s}; ", .{ id, arg_code });
@@ -3039,7 +3039,7 @@ fn emitNameOfEnum(self: *Emitter, node: *ast_mod.Node, ename: []const u8, arg: *
             });
         }
         try w.writeAll("break :blk \"\"; }");
-        return out.toOwnedSlice(a);
+        return a.dupe(u8, out.writer.buffer[0..out.writer.end]);
     }
 
     try w.print("blk: {{ const lls_nameof_{d}: i64 = {s}; break :blk switch (lls_nameof_{d}) {{ ", .{
@@ -3052,7 +3052,7 @@ fn emitNameOfEnum(self: *Emitter, node: *ast_mod.Node, ename: []const u8, arg: *
         try w.print("{d} => {s}, ", .{ item.val, try self.zigString(item.name) });
     }
     try w.writeAll("else => \"\", }; }");
-    return out.toOwnedSlice(a);
+    return a.dupe(u8, out.writer.buffer[0..out.writer.end]);
 }
 
 fn exprHasEffects(node: *ast_mod.Node) bool {
@@ -3116,9 +3116,7 @@ fn emitZeroed(self: *Emitter, node: *ast_mod.Node, vt: ValType) anyerror![]const
             };
             if (len == 0) return std.fmt.allocPrint(a, "{s}{{}}", .{vt.zig});
             const zero = try emitZeroed(self, node, elem.*);
-            return std.fmt.allocPrint(a, "[1]{s}{{ {s} }} ** {d}", .{
-                elem.zig, zero, len,
-            });
+            return std.fmt.allocPrint(a, "@as({s}, @splat({s}))", .{ vt.zig, zero });
         },
         .struct_ => {
             const info = try self.ensureStructType(node, vt.display);

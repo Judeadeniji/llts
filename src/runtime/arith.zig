@@ -244,7 +244,7 @@ inline fn typedArith(kind: TypedKind, width: Width, a: i64, b: i64, checked: boo
 }
 
 inline fn provenArith(kind: TypedKind, width: Width, a: i64, b: i64) i64 {
-    if (builtin.mode == .Debug) {
+    if (builtin.mode == .debug) {
         const result = switch (kind) {
             .add => @addWithOverflow(a, b),
             .sub => @subWithOverflow(a, b),

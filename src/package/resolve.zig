@@ -1,6 +1,7 @@
 //! Resolve bare `@import` names through the current package graph.
 const std = @import("std");
 const manifest_mod = @import("manifest.zig");
+const sys = @import("../io/sys.zig");
 
 pub const ResolveError = error{
     OutOfMemory,
@@ -88,13 +89,13 @@ fn withLls(allocator: std.mem.Allocator, path: []const u8) ![]u8 {
 
 fn accessPath(path: []const u8) bool {
     if (std.fs.path.isAbsolute(path)) {
-        std.fs.accessAbsolute(path, .{}) catch return false;
+        sys.accessAbsolute(path) catch return false;
         return true;
     }
-    std.fs.cwd().access(path, .{}) catch return false;
+    sys.access(path) catch return false;
     return true;
 }
 
 fn canonicalize(allocator: std.mem.Allocator, path: []const u8) ![]u8 {
-    return std.fs.cwd().realpathAlloc(allocator, path);
+    return sys.realPathAlloc(allocator, path);
 }

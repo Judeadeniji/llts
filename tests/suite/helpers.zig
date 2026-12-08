@@ -1,4 +1,5 @@
 const std = @import("std");
+const support = @import("support");
 const llts = @import("llts");
 
 pub const scanner = llts.scanner;
@@ -285,15 +286,15 @@ pub fn expectCompileFail(allocator: std.mem.Allocator, source: []const u8) !void
 
 /// Emit Zig code from LLTS source and return the emitted string.
 pub fn emitZigString(allocator: std.mem.Allocator, source: []const u8, strict: bool) ![]u8 {
-    var out: std.ArrayList(u8) = .empty;
-    errdefer out.deinit(allocator);
+    var out: std.Io.Writer.Allocating = .init(allocator);
+    errdefer out.deinit();
 
-    try pipeline.emitZigCode(allocator, "test.lls", source, out.writer(allocator), .{
+    try pipeline.emitZigCode(allocator, "test.lls", source, &out.writer, .{
         .strict = strict,
         .runtime_path = "src/runtime/root.zig",
     });
 
-    return out.toOwnedSlice(allocator);
+    return out.toOwnedSlice();
 }
 
 /// Assert that the emitted Zig code contains the given needle.
@@ -319,39 +320,16 @@ pub fn expectEmitOmits(allocator: std.mem.Allocator, source: []const u8, needle:
 }
 
 /// End-to-end execution of LLTS code through the native backend.
-pub fn runNativeSource(allocator: std.mem.Allocator, source: []const u8) !struct { stdout: []u8, stderr: []u8, code: u8 } {
-    var prng = std.Random.DefaultPrng.init(@intCast(std.time.milliTimestamp()));
+pub fn runNativeSource(allocator: std.mem.Allocator, source: []const u8) !support.RunResult {
+    var prng = std.Random.DefaultPrng.init(@intCast(support.sys.milliTimestamp()));
     const rand_id = prng.random().int(u64);
     var tmp_path_buf: [128]u8 = undefined;
     const tmp_path = try std.fmt.bufPrint(&tmp_path_buf, "/tmp/llts_suite_test_{x}.lls", .{rand_id});
 
-    {
-        const f = try std.fs.createFileAbsolute(tmp_path, .{});
-        defer f.close();
-        try f.writeAll(source);
-    }
-    defer std.fs.deleteFileAbsolute(tmp_path) catch {};
+    try support.writeFileAbsolute(tmp_path, source);
+    defer support.deleteFileAbsolute(tmp_path);
 
-    var child = std.process.Child.init(&.{
-        "zig-out/bin/llts",
-        "run",
-        tmp_path,
-    }, allocator);
-    child.stdout_behavior = .Pipe;
-    child.stderr_behavior = .Pipe;
-    try child.spawn();
-
-    const stdout = try child.stdout.?.readToEndAlloc(allocator, 1024 * 1024);
-    errdefer allocator.free(stdout);
-    const stderr = try child.stderr.?.readToEndAlloc(allocator, 1024 * 1024);
-    errdefer allocator.free(stderr);
-
-    const term = try child.wait();
-    const code: u8 = switch (term) {
-        .Exited => |c| @intCast(c),
-        else => 1,
-    };
-    return .{ .stdout = stdout, .stderr = stderr, .code = code };
+    return support.run(allocator, &.{ "zig-out/bin/llts", "run", tmp_path });
 }
 
 /// Assert that executing the native binary produces the expected stdout.

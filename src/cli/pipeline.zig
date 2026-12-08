@@ -56,10 +56,10 @@ pub fn emitZig(
         .summary = "emitted",
         .path = path,
     };
-    var out: std.ArrayList(u8) = .empty;
-    defer out.deinit(allocator);
+    var out: std.Io.Writer.Allocating = .init(allocator);
+    defer out.deinit();
 
-    llts.pipeline.emitZigCode(allocator, path, source, out.writer(allocator), .{
+    llts.pipeline.emitZigCode(allocator, path, source, &out.writer, .{
         .debug = !release,
         .strict = strict,
         .comptime_max_loop_iterations = comptime_max_loop_iterations,
@@ -73,12 +73,13 @@ pub fn emitZig(
     };
     if (progress_enabled) progress.done();
 
+    const generated = out.writer.buffer[0..out.writer.end];
     if (output_path) |out_path| {
-        std.fs.cwd().writeFile(.{ .sub_path = out_path, .data = out.items }) catch |err| {
+        std.Io.Dir.cwd().writeFile(io.sys.io(), .{ .sub_path = out_path, .data = generated }) catch |err| {
             common.failExit("Cannot write \"{s}\": {s}", .{ out_path, common.reason(err) });
         };
     } else {
-        io.writeStdout(out.items);
+        io.writeStdout(generated);
     }
 }
 

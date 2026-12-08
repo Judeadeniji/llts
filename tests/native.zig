@@ -3,15 +3,16 @@
 //! Replaces external TS child-process tests with pure Zig tests.
 const std = @import("std");
 const llts = @import("llts");
+const support = @import("support");
 const runtime = llts.runtime;
 
 /// In-memory compile failure check (zero subprocesses, instantaneous).
 fn expectCompileFail(allocator: std.mem.Allocator, source: []const u8, expected_needle: ?[]const u8) !void {
     _ = expected_needle;
-    var out: std.ArrayList(u8) = .empty;
-    defer out.deinit(allocator);
+    var out: std.Io.Writer.Allocating = .init(allocator);
+    defer out.deinit();
 
-    llts.pipeline.emitZigCode(allocator, "test.lls", source, out.writer(allocator), .{
+    llts.pipeline.emitZigCode(allocator, "test.lls", source, &out.writer, .{
         .strict = true,
         .runtime_path = "src/runtime/root.zig",
     }) catch {
@@ -24,72 +25,38 @@ fn expectCompileFail(allocator: std.mem.Allocator, source: []const u8, expected_
 
 /// In-memory native emission test (zero subprocesses, verifies lowering).
 fn expectNativeEmitContains(allocator: std.mem.Allocator, source: []const u8, needle: []const u8) !void {
-    var out: std.ArrayList(u8) = .empty;
-    defer out.deinit(allocator);
+    var out: std.Io.Writer.Allocating = .init(allocator);
+    defer out.deinit();
 
-    try llts.pipeline.emitZigCode(allocator, "test.lls", source, out.writer(allocator), .{
+    try llts.pipeline.emitZigCode(allocator, "test.lls", source, &out.writer, .{
         .strict = true,
         .runtime_path = "src/runtime/root.zig",
     });
 
-    if (std.mem.indexOf(u8, out.items, needle) == null) {
-        std.debug.print("Expected emitted Zig to contain: '{s}'\nGot:\n{s}\n", .{ needle, out.items });
+    if (std.mem.indexOf(u8, out.written(), needle) == null) {
+        std.debug.print("Expected emitted Zig to contain: '{s}'\nGot:\n{s}\n", .{ needle, out.written() });
         return error.EmittedCodeMismatch;
     }
 }
 
 /// End-to-end execution of LLTS code through native backend.
-fn runNativeSource(allocator: std.mem.Allocator, source: []const u8) !struct { stdout: []u8, stderr: []u8, code: u8 } {
+fn runNativeSource(allocator: std.mem.Allocator, source: []const u8) !support.RunResult {
     // Time + source address so parallel zig-test workers do not share a path.
-    var prng = std.Random.DefaultPrng.init(@as(u64, @intCast(std.time.nanoTimestamp())) ^ @intFromPtr(source.ptr));
+    var prng = std.Random.DefaultPrng.init(@as(u64, @intCast(support.sys.nanoTimestamp())) ^ @intFromPtr(source.ptr));
     const rand_id = prng.random().int(u64);
     var tmp_path_buf: [160]u8 = undefined;
     const tmp_path = try std.fmt.bufPrint(&tmp_path_buf, "/tmp/llts_native_test_{x}.lls", .{rand_id});
 
-    {
-        const f = try std.fs.createFileAbsolute(tmp_path, .{});
-        defer f.close();
-        try f.writeAll(source);
-    }
-    defer std.fs.deleteFileAbsolute(tmp_path) catch {};
+    try support.writeFileAbsolute(tmp_path, source);
+    defer support.deleteFileAbsolute(tmp_path);
 
-    var child = std.process.Child.init(&.{
-        "zig-out/bin/llts",
-        "run",
-        tmp_path,
-    }, allocator);
-    child.stdout_behavior = .Pipe;
-    child.stderr_behavior = .Pipe;
-    try child.spawn();
-    const stdout = try child.stdout.?.readToEndAlloc(allocator, 1024 * 1024);
-    errdefer allocator.free(stdout);
-    const stderr = try child.stderr.?.readToEndAlloc(allocator, 1024 * 1024);
-    errdefer allocator.free(stderr);
-    const term = try child.wait();
-    const code: u8 = switch (term) {
-        .Exited => |c| @intCast(c),
-        else => 1,
-    };
-    return .{ .stdout = stdout, .stderr = stderr, .code = code };
+    return support.run(allocator, &.{ "zig-out/bin/llts", "run", tmp_path });
 }
 
-const NativeFileResult = struct { stdout: []u8, stderr: []u8, code: u8 };
+const NativeFileResult = support.RunResult;
 
 fn runNativeFile(allocator: std.mem.Allocator, path: []const u8) !NativeFileResult {
-    var child = std.process.Child.init(&.{ "zig-out/bin/llts", "run", path }, allocator);
-    child.stdout_behavior = .Pipe;
-    child.stderr_behavior = .Pipe;
-    try child.spawn();
-    const stdout = try child.stdout.?.readToEndAlloc(allocator, 1024 * 1024);
-    errdefer allocator.free(stdout);
-    const stderr = try child.stderr.?.readToEndAlloc(allocator, 1024 * 1024);
-    errdefer allocator.free(stderr);
-    const term = try child.wait();
-    const code: u8 = switch (term) {
-        .Exited => |c| @intCast(c),
-        else => 1,
-    };
-    return .{ .stdout = stdout, .stderr = stderr, .code = code };
+    return support.run(allocator, &.{ "zig-out/bin/llts", "run", path });
 }
 
 fn expectNativeFileFailure(allocator: std.mem.Allocator, path: []const u8, needle: []const u8) !void {
@@ -130,31 +97,31 @@ fn expectNativeStdout(allocator: std.mem.Allocator, source: []const u8, expected
 
 test "emitted zig imports the runtime as a named module" {
     const allocator = std.testing.allocator;
-    var out: std.ArrayList(u8) = .empty;
-    defer out.deinit(allocator);
+    var out: std.Io.Writer.Allocating = .init(allocator);
+    defer out.deinit();
 
-    try llts.pipeline.emitZigCode(allocator, "test.lls", "pub @func main() { print(1); }\n", out.writer(allocator), .{
+    try llts.pipeline.emitZigCode(allocator, "test.lls", "pub @func main() { print(1); }\n", &out.writer, .{
         .strict = true,
         .runtime_path = "src/runtime/root.zig",
     });
 
-    if (std.mem.indexOf(u8, out.items, "const rt = @import(\"rt\");") == null) {
-        std.debug.print("expected a named runtime import, got:\n{s}\n", .{out.items});
+    if (std.mem.indexOf(u8, out.written(), "const rt = @import(\"rt\");") == null) {
+        std.debug.print("expected a named runtime import, got:\n{s}\n", .{out.written()});
         return error.EmittedCodeMismatch;
     }
-    if (std.mem.indexOf(u8, out.items, "@import(\"/") != null or
-        std.mem.indexOf(u8, out.items, "@import(\"src/") != null)
+    if (std.mem.indexOf(u8, out.written(), "@import(\"/") != null or
+        std.mem.indexOf(u8, out.written(), "@import(\"src/") != null)
     {
-        std.debug.print("runtime import is still a file path:\n{s}\n", .{out.items});
+        std.debug.print("runtime import is still a file path:\n{s}\n", .{out.written()});
         return error.EmittedCodeMismatch;
     }
 }
 
 fn cwdHasNewNativeUnit(allocator: std.mem.Allocator, before: []const []const u8) !?[]u8 {
-    var dir = try std.fs.cwd().openDir(".", .{ .iterate = true });
-    defer dir.close();
+    var dir = try support.openDir(".");
+    defer dir.close(support.io());
     var it = dir.iterate();
-    while (try it.next()) |entry| {
+    while (try it.next(support.io())) |entry| {
         if (!std.mem.startsWith(u8, entry.name, ".llts_native_")) continue;
         var known = false;
         for (before) |name| {
@@ -173,10 +140,10 @@ test "run does not leave a generated zig file in the working directory" {
         before.deinit(allocator);
     }
     {
-        var dir = try std.fs.cwd().openDir(".", .{ .iterate = true });
-        defer dir.close();
+        var dir = try support.openDir(".");
+        defer dir.close(support.io());
         var it = dir.iterate();
-        while (try it.next()) |entry| {
+        while (try it.next(support.io())) |entry| {
             if (std.mem.startsWith(u8, entry.name, ".llts_native_")) {
                 try before.append(allocator, try allocator.dupe(u8, entry.name));
             }
@@ -194,36 +161,24 @@ test "run does not leave a generated zig file in the working directory" {
 
 test "run compiles when the runtime is outside the working directory" {
     const allocator = std.testing.allocator;
-    const exe = try std.fs.cwd().realpathAlloc(allocator, "zig-out/bin/llts");
+    const exe = try support.realPathAlloc(allocator, "zig-out/bin/llts");
     defer allocator.free(exe);
-    const runtime_file = try std.fs.cwd().realpathAlloc(allocator, "src/runtime/root.zig");
+    const runtime_file = try support.realPathAlloc(allocator, "src/runtime/root.zig");
     defer allocator.free(runtime_file);
 
-    var prng = std.Random.DefaultPrng.init(@intCast(std.time.milliTimestamp()));
+    var prng = std.Random.DefaultPrng.init(@intCast(support.sys.milliTimestamp()));
     const rand_id = prng.random().int(u64);
     var tmp_path_buf: [128]u8 = undefined;
     const tmp_path = try std.fmt.bufPrint(&tmp_path_buf, "/tmp/llts_native_reloc_{x}.lls", .{rand_id});
-    {
-        const f = try std.fs.createFileAbsolute(tmp_path, .{});
-        defer f.close();
-        try f.writeAll("pub @func main() { print(4); }\n");
-    }
-    defer std.fs.deleteFileAbsolute(tmp_path) catch {};
+    try support.writeFileAbsolute(tmp_path, "pub @func main() { print(4); }\n");
+    defer support.deleteFileAbsolute(tmp_path);
 
-    var child = std.process.Child.init(&.{ exe, "run", "--runtime-path", runtime_file, tmp_path }, allocator);
-    child.cwd = "/tmp";
-    child.stdout_behavior = .Pipe;
-    child.stderr_behavior = .Pipe;
-    try child.spawn();
-    const stdout = try child.stdout.?.readToEndAlloc(allocator, 1024 * 1024);
+    const result = try support.runCwd(allocator, "/tmp", &.{ exe, "run", "--runtime-path", runtime_file, tmp_path });
+    const stdout = result.stdout;
     defer allocator.free(stdout);
-    const stderr = try child.stderr.?.readToEndAlloc(allocator, 1024 * 1024);
+    const stderr = result.stderr;
     defer allocator.free(stderr);
-    const term = try child.wait();
-    const code: u8 = switch (term) {
-        .Exited => |c| @intCast(c),
-        else => 1,
-    };
+    const code = result.code;
     if (code != 0) {
         std.debug.print("relocated native run failed with code {d}:\n{s}\n", .{ code, stderr });
         return error.NativeRunFailed;
@@ -250,19 +205,17 @@ fn expectedDiagnostic(source: []const u8) ?[]const u8 {
 test "compile_fails: fixtures are rejected with their declared diagnostic" {
     const allocator = std.testing.allocator;
     const dir_path = "tests/compile_fails";
-    var dir = try std.fs.cwd().openDir(dir_path, .{ .iterate = true });
-    defer dir.close();
+    var dir = try support.openDir(dir_path);
+    defer dir.close(support.io());
 
     var it = dir.iterate();
     var count: usize = 0;
-    while (try it.next()) |entry| {
+    while (try it.next(support.io())) |entry| {
         if (!std.mem.endsWith(u8, entry.name, ".lls")) continue;
         if (std.mem.eql(u8, entry.name, "non_exhaustive_switch.lls")) continue; // checked by the compiler suite
         count += 1;
 
-        const file = try dir.openFile(entry.name, .{});
-        defer file.close();
-        const source = try file.readToEndAlloc(allocator, 1024 * 1024);
+        const source = try support.dirReadFileAlloc(dir, allocator, entry.name, 1024 * 1024);
         defer allocator.free(source);
 
         const expected = expectedDiagnostic(source) orelse {
@@ -270,15 +223,15 @@ test "compile_fails: fixtures are rejected with their declared diagnostic" {
             return error.MissingExpectation;
         };
 
-        var out: std.ArrayList(u8) = .empty;
-        defer out.deinit(allocator);
+        var out: std.Io.Writer.Allocating = .init(allocator);
+        defer out.deinit();
 
         var diagnostics: std.ArrayList(u8) = .empty;
         defer diagnostics.deinit(allocator);
         llts.io.out.captureStderr(&diagnostics, allocator);
         defer llts.io.out.captureStderr(null, allocator);
 
-        if (llts.pipeline.emitZigCode(allocator, entry.name, source, out.writer(allocator), .{
+        if (llts.pipeline.emitZigCode(allocator, entry.name, source, &out.writer, .{
             .strict = true,
             .runtime_path = "src/runtime/root.zig",
         })) |_| {
@@ -1373,23 +1326,12 @@ test "native execution: extern byte buffer and optional c_str" {
 
 test "native execution: imported pub extern links its bare symbol" {
     const allocator = std.testing.allocator;
-    var child = std.process.Child.init(&.{
-        "zig-out/bin/llts",
-        "run",
-        "tests/fixtures/extern_main.lls",
-    }, allocator);
-    child.stdout_behavior = .Pipe;
-    child.stderr_behavior = .Pipe;
-    try child.spawn();
-    const stdout = try child.stdout.?.readToEndAlloc(allocator, 1024 * 1024);
+    const result = try support.run(allocator, &.{ "zig-out/bin/llts", "run", "tests/fixtures/extern_main.lls" });
+    const stdout = result.stdout;
     defer allocator.free(stdout);
-    const stderr = try child.stderr.?.readToEndAlloc(allocator, 1024 * 1024);
+    const stderr = result.stderr;
     defer allocator.free(stderr);
-    const term = try child.wait();
-    const code: u8 = switch (term) {
-        .Exited => |c| @intCast(c),
-        else => 1,
-    };
+    const code = result.code;
     if (code != 0) {
         std.debug.print("Native run failed with code {d}:\n{s}\n", .{ code, stderr });
         return error.NativeRunFailed;
@@ -1640,7 +1582,9 @@ test "native execution: syscall getgroups, getgrouplist, setgroups, initgroups" 
 }
 
 test "native execution: syscall signal sets, mask, queue, wait, altstack" {
-    try expectNativeFileStdout(std.testing.allocator, "tests/fixtures/syscall_signal_mask_main.lls", "1\n0\n1\n1\n10\n10\ntimeout\n1\nmask-restored\n");
+    // Zig 0.17's startup installs a signal stack for the main thread
+    // (`std.options.signal_stack_size`), so `sigaltstack` reports it enabled.
+    try expectNativeFileStdout(std.testing.allocator, "tests/fixtures/syscall_signal_mask_main.lls", "1\n0\n1\n1\n10\n10\ntimeout\n0\nmask-restored\n");
 }
 
 test "native execution: syscall opendir, readdir, rewinddir, seekdir, telldir, dirfd, getdirentries" {

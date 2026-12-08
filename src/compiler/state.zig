@@ -6,6 +6,7 @@ const layout = @import("layout.zig");
 const ir = @import("typecheck/ir.zig");
 const reachability = @import("reachability.zig");
 const package_mod = @import("../package/root.zig");
+const sys = @import("../io/sys.zig");
 
 /// C-compatible type accepted in a native `@extern` signature.
 pub const CType = union(enum) {
@@ -520,12 +521,11 @@ pub const CompilerState = struct {
 
 pub fn create(allocator: std.mem.Allocator) !CompilerState {
     var max_iters: usize = const_eval.DEFAULT_COMPTIME_MAX_LOOP_ITERATIONS;
-    if (std.process.getEnvVarOwned(allocator, "LLTS_COMPTIME_MAX_LOOP_ITERATIONS")) |env_val| {
-        defer allocator.free(env_val);
+    if (sys.getenv("LLTS_COMPTIME_MAX_LOOP_ITERATIONS")) |env_val| {
         if (std.fmt.parseInt(usize, env_val, 10)) |v| {
             max_iters = v;
         } else |_| {}
-    } else |_| {}
+    }
 
     var state: CompilerState = .{
         .allocator = allocator,

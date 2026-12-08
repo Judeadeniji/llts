@@ -32,6 +32,7 @@ const root_mod = @import("../root.zig");
 const unit_mod = @import("unit.zig");
 const stmt_mod = @import("stmt.zig");
 const expr_mod = @import("expr.zig");
+const sys = @import("../../../io/sys.zig");
 
 const CompilerState = state_mod.CompilerState;
 
@@ -253,7 +254,7 @@ pub const TraceSite = struct {
 
 pub const Emitter = struct {
     allocator: std.mem.Allocator,
-    writer: std.io.AnyWriter,
+    writer: *std.Io.Writer,
     options: root_mod.EmitOptions,
     arena: std.heap.ArenaAllocator,
     doc: *ast_mod.Document,
@@ -873,7 +874,7 @@ pub const Emitter = struct {
             self.state.reachability = try reachability.compute(self.state, self.doc);
         }
         self.reach = &self.state.reachability.?;
-        self.runtime_path = std.fs.cwd().realpathAlloc(self.arena.allocator(), self.options.runtime_path) catch blk: {
+        self.runtime_path = sys.realPathAlloc(self.arena.allocator(), self.options.runtime_path) catch blk: {
             const found = resources.resolveRuntimePath(self.arena.allocator()) catch {
                 return self.failNoLoc("runtime path '{s}' not found (pass --runtime-path or set LLTS_HOME)", .{self.options.runtime_path});
             };
@@ -1059,7 +1060,7 @@ pub const Emitter = struct {
         allocator: std.mem.Allocator,
         doc: *ast_mod.Document,
         state: *CompilerState,
-        writer: std.io.AnyWriter,
+        writer: *std.Io.Writer,
         options: root_mod.EmitOptions,
     ) !Emitter {
         var arena = std.heap.ArenaAllocator.init(allocator);
@@ -1130,7 +1131,7 @@ pub const Emitter = struct {
                 try out.append(a, ch);
             } else {
                 try out.append(a, '_');
-                try out.writer(a).print("{X:0>2}", .{ch});
+                try out.print(a, "{X:0>2}", .{ch});
             }
         }
         return out.toOwnedSlice(a);
@@ -1491,7 +1492,7 @@ pub const Emitter = struct {
                     if (ch >= 0x20 and ch <= 0x7e) {
                         try out.append(a, ch);
                     } else {
-                        try out.writer(a).print("\\x{X:0>2}", .{ch});
+                        try out.print(a, "\\x{X:0>2}", .{ch});
                     }
                 },
             }

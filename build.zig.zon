@@ -2,11 +2,11 @@
     .name = .llts,
     .version = "0.0.0",
     .fingerprint = 0x93263997463bb6d3,
-    .minimum_zig_version = "0.15.2",
+    .minimum_zig_version = "0.17.1",
     .dependencies = .{
         .zli = .{
-            .url = "git+https://github.com/xcaeser/zli.git?ref=v4.2.0#7c97a9c04f7e745f5f9b047068353c0b045c3395",
-            .hash = "zli-4.2.0-LeUjpkbkAACgsvIg905xMTcMHBlraRzlyRPYg-Gcgr6Z",
+            .url = "https://github.com/xcaeser/zli/archive/refs/tags/v7.1.0.tar.gz",
+            .hash = "zli-7.1.0-LeUjpgQZAQCMktUS2JV2U01noOOweTI6ruanCWSr3Ub6",
         },
     },
     .paths = .{

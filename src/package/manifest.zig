@@ -10,6 +10,7 @@
 //! Path deps are relative to the directory that contains `llts.mod`.
 //! Versioned registry deps (`require foo 1.2.3`) are reserved for later.
 const std = @import("std");
+const sys = @import("../io/sys.zig");
 
 pub const ManifestName = "llts.mod";
 
@@ -56,7 +57,7 @@ pub const ParseError = error{
 /// Walk `start_dir` and its parents for `llts.mod`. Returns the absolute
 /// directory that contains it, or null.
 pub fn findPackageDir(allocator: std.mem.Allocator, start_dir: []const u8) !?[]u8 {
-    var current = try std.fs.cwd().realpathAlloc(allocator, start_dir);
+    var current: []u8 = try sys.realPathAlloc(allocator, start_dir);
     while (true) {
         const probe = try std.fs.path.join(allocator, &.{ current, ManifestName });
         defer allocator.free(probe);
@@ -78,12 +79,12 @@ pub fn findPackageDir(allocator: std.mem.Allocator, start_dir: []const u8) !?[]u
 }
 
 pub fn loadFromDir(allocator: std.mem.Allocator, dir: []const u8) ParseError!Manifest {
-    const abs_dir = std.fs.cwd().realpathAlloc(allocator, dir) catch return error.InvalidManifest;
+    const abs_dir = sys.realPathAlloc(allocator, dir) catch return error.InvalidManifest;
     errdefer allocator.free(abs_dir);
 
     const path = try std.fs.path.join(allocator, &.{ abs_dir, ManifestName });
     defer allocator.free(path);
-    const source = std.fs.cwd().readFileAlloc(allocator, path, 1024 * 1024) catch return error.InvalidManifest;
+    const source = sys.readFileAlloc(allocator, path, 1024 * 1024) catch return error.InvalidManifest;
     defer allocator.free(source);
 
     return try parse(allocator, abs_dir, source);
@@ -168,17 +169,18 @@ fn stripComment(line: []const u8) []const u8 {
 
 fn accessPath(path: []const u8) bool {
     if (std.fs.path.isAbsolute(path)) {
-        std.fs.accessAbsolute(path, .{}) catch return false;
+        sys.accessAbsolute(path) catch return false;
         return true;
     }
-    std.fs.cwd().access(path, .{}) catch return false;
+    sys.access(path) catch return false;
     return true;
 }
 
 test "parse module and path require" {
     const allocator = std.testing.allocator;
     var dir_buf: [std.fs.max_path_bytes]u8 = undefined;
-    const abs = try std.fs.cwd().realpath(".", &dir_buf);
+    const abs_len = try std.Io.Dir.cwd().realPath(sys.io(), &dir_buf);
+    const abs = dir_buf[0..abs_len];
     // `parse` takes ownership of abs_owned (Manifest.dir / errdefer).
     const abs_owned = try allocator.dupe(u8, abs);
 
@@ -201,7 +203,8 @@ test "parse module and path require" {
 test "parse rejects versioned require for now" {
     const allocator = std.testing.allocator;
     var dir_buf: [std.fs.max_path_bytes]u8 = undefined;
-    const abs = try std.fs.cwd().realpath(".", &dir_buf);
+    const abs_len = try std.Io.Dir.cwd().realPath(sys.io(), &dir_buf);
+    const abs = dir_buf[0..abs_len];
     const abs_owned = try allocator.dupe(u8, abs);
 
     try std.testing.expectError(error.InvalidManifest, parse(allocator, abs_owned,
