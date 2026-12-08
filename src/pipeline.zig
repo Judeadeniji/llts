@@ -331,8 +331,20 @@ fn stageNativeUnit(allocator: std.mem.Allocator, source: []const u8) !StagedUnit
     defer allocator.free(lock_path);
     if (std.fs.createFileAbsolute(lock_path, .{ .read = true })) |lock| {
         if (lock.tryLock(.exclusive)) |held| {
-            if (held) lock_file = lock else lock.close();
-        } else |_| lock.close();
+            if (held) {
+                lock_file = lock;
+            } else {
+                lock.close();
+                // No lock of our own: drop the marker so a sweep falls back to
+                // the age check instead of deleting this live unit.
+                std.fs.deleteFileAbsolute(lock_path) catch {};
+            }
+        } else |_| {
+            lock.close();
+            // A transient lock error must not leave an unheld `.lock` behind:
+            // a sweep that can lock it would treat the unit as abandoned.
+            std.fs.deleteFileAbsolute(lock_path) catch {};
+        }
     } else |_| {}
 
     return .{ .dir = dir, .path = path, .lock = lock_file };

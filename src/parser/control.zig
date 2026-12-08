@@ -166,22 +166,31 @@ pub fn parseIfExpression(self: *Parser) ParseError!*Node {
 /// enclosing block) so the parser reports one C-style diagnostic instead of
 /// one per leftover separator.
 fn skipForHeader(self: *Parser) void {
-    var depth: i32 = 0;
+    // Track `(`/`[` and in-header `{` separately: a stray `}` inside a
+    // parenthesised expression must not be mistaken for a brace opened in the
+    // header, or recovery would swallow the enclosing block's closing brace.
+    var group_depth: i32 = 0;
+    var brace_depth: i32 = 0;
     while (!self.isAtEnd()) {
         const t = self.peek(0).?;
         if (t.type == .delimiter) {
             switch (t.delim) {
-                .lparen, .lbracket, .lbrace => depth += 1,
+                .lparen, .lbracket => group_depth += 1,
                 .rparen => {
-                    if (depth == 0) {
+                    if (group_depth == 0) {
                         _ = self.advance();
                         return;
                     }
-                    depth -= 1;
+                    group_depth -= 1;
                 },
-                .rbracket, .rbrace => {
-                    if (depth == 0) return;
-                    depth -= 1;
+                .rbracket => {
+                    if (group_depth == 0) return;
+                    group_depth -= 1;
+                },
+                .lbrace => brace_depth += 1,
+                .rbrace => {
+                    if (brace_depth == 0) return;
+                    brace_depth -= 1;
                 },
                 else => {},
             }
