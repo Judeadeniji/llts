@@ -1364,7 +1364,7 @@ pub fn resolveType(state: *state_mod.CompilerState, node: *ast.Node) ?[]const u8
             const payload = unwrapOptionalDisplay(inner);
             // A pointer's pointee supplies member types, so `x.?.field` reads
             // the struct behind the pointer.
-            const trimmed = std.mem.trimLeft(u8, payload, "* \t");
+            const trimmed = std.mem.trimStart(u8, payload, "* \t");
             break :blk if (trimmed.len > 0) trimmed else payload;
         },
         .member => |m| blk: {

@@ -90,7 +90,7 @@ fn encodeAsmTemplate(self: *Parser, token: ctx.Token, args: *std.ArrayList(*Node
         });
         const arg_index = args.items.len;
         try args.append(self.arena, node);
-        try encoded.writer(self.arena).print("__LLTS_ASM_HOLE_{d}__", .{arg_index});
+        try encoded.print(self.arena, "__LLTS_ASM_HOLE_{d}__", .{arg_index});
     }
     return encoded.toOwnedSlice(self.arena) catch return error.OutOfMemory;
 }

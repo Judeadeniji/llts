@@ -1,3 +1,7 @@
+const std = @import("std");
+
+pub const sys = @import("sys.zig");
+
 pub const out = @import("out.zig");
 pub const log = @import("log.zig");
 pub const color = @import("color.zig");

@@ -6,6 +6,7 @@
 //! file is reported (in sorted order) with the tsc-style summary.
 
 const std = @import("std");
+const support = @import("support");
 
 const CliResult = struct {
     stdout: []u8,
@@ -20,21 +21,17 @@ const CliResult = struct {
 
 /// Write `source` to a temp file and run `llts <argv...> <file>`.
 fn runCli(allocator: std.mem.Allocator, source: []const u8, argv: []const []const u8) !CliResult {
-    var prng = std.Random.DefaultPrng.init(@intCast(std.time.nanoTimestamp()));
+    var prng = std.Random.DefaultPrng.init(@intCast(support.sys.nanoTimestamp()));
     // Temp files belong in the project-local .tmpdir, never /tmp (see .agents/AGENTS.md).
-    try std.fs.cwd().makePath(".tmpdir");
-    const tmp_dir = try std.fs.cwd().realpathAlloc(allocator, ".tmpdir");
+    try support.makePath(".tmpdir");
+    const tmp_dir = try support.realPathAlloc(allocator, ".tmpdir");
     defer allocator.free(tmp_dir);
     const name = try std.fmt.allocPrint(allocator, "llts_multi_{x}.lls", .{prng.random().int(u64)});
     defer allocator.free(name);
     const path = try std.fs.path.join(allocator, &.{ tmp_dir, name });
     defer allocator.free(path);
-    {
-        const f = try std.fs.createFileAbsolute(path, .{});
-        defer f.close();
-        try f.writeAll(source);
-    }
-    defer std.fs.deleteFileAbsolute(path) catch {};
+    try support.writeFileAbsolute(path, source);
+    defer support.deleteFileAbsolute(path);
 
     var args: std.ArrayList([]const u8) = .empty;
     defer args.deinit(allocator);
@@ -42,22 +39,8 @@ fn runCli(allocator: std.mem.Allocator, source: []const u8, argv: []const []cons
     try args.appendSlice(allocator, argv);
     try args.append(allocator, path);
 
-    var child = std.process.Child.init(args.items, allocator);
-    child.stdout_behavior = .Pipe;
-    child.stderr_behavior = .Pipe;
-    try child.spawn();
-
-    const stdout = try child.stdout.?.readToEndAlloc(allocator, 1024 * 1024);
-    errdefer allocator.free(stdout);
-    const stderr = try child.stderr.?.readToEndAlloc(allocator, 1024 * 1024);
-    errdefer allocator.free(stderr);
-
-    const term = try child.wait();
-    const code: u8 = switch (term) {
-        .Exited => |c| @intCast(c),
-        else => 1,
-    };
-    return .{ .stdout = stdout, .stderr = stderr, .code = code };
+    const res = try support.run(allocator, args.items);
+    return .{ .stdout = res.stdout, .stderr = res.stderr, .code = res.code };
 }
 
 fn expectContains(haystack: []const u8, needle: []const u8) !void {
@@ -355,21 +338,17 @@ test "diagnostics: field assignment mismatch notes the field's declared type" {
 
 test "diagnostics: a note from an imported module names that file" {
     const allocator = std.testing.allocator;
-    var prng = std.Random.DefaultPrng.init(@intCast(std.time.nanoTimestamp()));
+    var prng = std.Random.DefaultPrng.init(@intCast(support.sys.nanoTimestamp()));
     // Temp files belong in the project-local .tmpdir, never /tmp (see .agents/AGENTS.md).
-    try std.fs.cwd().makePath(".tmpdir");
-    const tmp_dir = try std.fs.cwd().realpathAlloc(allocator, ".tmpdir");
+    try support.makePath(".tmpdir");
+    const tmp_dir = try support.realPathAlloc(allocator, ".tmpdir");
     defer allocator.free(tmp_dir);
     const mod_name = try std.fmt.allocPrint(allocator, "llts_note_mod_{x}.lls", .{prng.random().int(u64)});
     defer allocator.free(mod_name);
     const mod_path = try std.fs.path.join(allocator, &.{ tmp_dir, mod_name });
     defer allocator.free(mod_path);
-    {
-        const f = try std.fs.createFileAbsolute(mod_path, .{});
-        defer f.close();
-        try f.writeAll("pub @struct Thing { pub n: int; }\n");
-    }
-    defer std.fs.deleteFileAbsolute(mod_path) catch {};
+    try support.writeFileAbsolute(mod_path, "pub @struct Thing { pub n: int; }\n");
+    defer support.deleteFileAbsolute(mod_path);
 
     const src = try std.fmt.allocPrint(
         allocator,

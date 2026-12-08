@@ -14,20 +14,21 @@
 //! A candidate is accepted only when it contains `runtime/root.zig` (layout
 //! validation of a derived path, not a filesystem search for std sources).
 const std = @import("std");
+const sys = @import("io/sys.zig");
 
 const runtime_marker = "runtime" ++ std.fs.path.sep_str ++ "root.zig";
 
 fn accessPath(path: []const u8) bool {
     if (std.fs.path.isAbsolute(path)) {
-        std.fs.accessAbsolute(path, .{}) catch return false;
+        sys.accessAbsolute(path) catch return false;
         return true;
     }
-    std.fs.cwd().access(path, .{}) catch return false;
+    sys.access(path) catch return false;
     return true;
 }
 
 fn canonicalize(allocator: std.mem.Allocator, path: []const u8) ![]u8 {
-    return std.fs.cwd().realpathAlloc(allocator, path) catch try allocator.dupe(u8, path);
+    return sys.realPathAlloc(allocator, path) catch try allocator.dupe(u8, path);
 }
 
 fn hasRuntime(allocator: std.mem.Allocator, lib_root: []const u8) bool {
@@ -57,26 +58,27 @@ fn libRootFromExe(allocator: std.mem.Allocator, exe: []const u8) !?[]u8 {
 }
 
 fn libRootFromSelfExe(allocator: std.mem.Allocator) !?[]u8 {
-    const exe = std.fs.selfExePathAlloc(allocator) catch return null;
+    const exe = sys.selfExePathAlloc(allocator) catch return null;
     defer allocator.free(exe);
 
     if (try libRootFromExe(allocator, exe)) |root| return root;
 
     // Go: if the binary is a symlink (e.g. /usr/local/bin/llts → real prefix),
     // resolve and try again.
-    var buf: [std.fs.max_path_bytes]u8 = undefined;
-    const real = std.fs.cwd().realpath(exe, &buf) catch return null;
+    const real = sys.realPathAlloc(allocator, exe) catch return null;
+    defer allocator.free(real);
     if (std.mem.eql(u8, real, exe)) return null;
     return libRootFromExe(allocator, real);
 }
 
 fn collectSearched(allocator: std.mem.Allocator, out: *std.ArrayList([]u8)) !void {
-    if (std.process.getEnvVarOwned(allocator, "LLTS_HOME")) |home| {
+    if (sys.getenv("LLTS_HOME")) |home_env| {
+        const home = try allocator.dupe(u8, home_env);
         try out.append(allocator, home);
         try out.append(allocator, try std.fs.path.join(allocator, &.{ home, "lib", "llts" }));
-    } else |_| {}
+    }
 
-    if (std.fs.selfExePathAlloc(allocator)) |exe| {
+    if (sys.selfExePathAlloc(allocator)) |exe| {
         defer allocator.free(exe);
         if (std.fs.path.dirname(exe)) |exe_dir| {
             if (std.mem.eql(u8, std.fs.path.basename(exe_dir), "bin")) {
@@ -88,13 +90,14 @@ fn collectSearched(allocator: std.mem.Allocator, out: *std.ArrayList([]u8)) !voi
 
 /// Absolute library root (`…/lib/llts`), or null if none of the derived paths work.
 pub fn findHome(allocator: std.mem.Allocator) !?[]u8 {
-    if (std.process.getEnvVarOwned(allocator, "LLTS_HOME")) |home| {
+    if (sys.getenv("LLTS_HOME")) |home_env| {
+        const home = try allocator.dupe(u8, home_env);
         defer allocator.free(home);
         if (try acceptLibRoot(allocator, home)) |root| return root;
         const nested = try std.fs.path.join(allocator, &.{ home, "lib", "llts" });
         defer allocator.free(nested);
         if (try acceptLibRoot(allocator, nested)) |root| return root;
-    } else |_| {}
+    }
 
     if (try libRootFromSelfExe(allocator)) |root| return root;
     return null;

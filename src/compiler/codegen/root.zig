@@ -20,10 +20,10 @@ pub fn emitRuntimeZig(
     allocator: std.mem.Allocator,
     doc: *ast.Document,
     state: *state_mod.CompilerState,
-    writer: anytype,
+    writer: *std.Io.Writer,
     options: EmitOptions,
 ) !void {
-    var emit_ctx = try emitter.Emitter.init(allocator, doc, state, writer.any(), options);
+    var emit_ctx = try emitter.Emitter.init(allocator, doc, state, writer, options);
     defer emit_ctx.deinit();
     try emit_ctx.emit();
 }

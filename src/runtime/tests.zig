@@ -427,7 +427,7 @@ test "context: immortal is never rewound" {
 
     const mark = ctx.enterFrame();
     const scratch = try ctx.allocFrame(32, 1);
-    @memcpy(scratch[0..32], &[_]u8{0xAB} ** 32);
+    @memset(scratch[0..32], 0xAB);
     ctx.leaveFrame(mark);
 
     // Immortal contents survive the frame exit.

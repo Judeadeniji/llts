@@ -6,6 +6,7 @@ const scanner = @import("../scanner/root.zig");
 const parser = @import("../parser/root.zig");
 const resources = @import("../resources.zig");
 const package_mod = @import("../package/root.zig");
+const sys = @import("../io/sys.zig");
 
 const CompilerState = state_mod.CompilerState;
 const ModuleError = error{ OutOfMemory, CompileError };
@@ -475,7 +476,7 @@ fn loadModule(
 
     // A module that cannot be read is recorded and treated as an empty
     // namespace: the remaining imports still resolve.
-    const source = std.fs.cwd().readFileAlloc(state.allocator, resolved, 16 * 1024 * 1024) catch {
+    const source = sys.readFileAlloc(state.allocator, resolved, 16 * 1024 * 1024) catch {
         var buf: [512]u8 = undefined;
         const msg = std.fmt.bufPrint(&buf, "Cannot read import '{s}'", .{resolved}) catch "Cannot read import";
         const line = if (import_loc.line > 0) import_loc.line else 1;
@@ -590,7 +591,7 @@ fn unresolvedImportHint(state: *CompilerState, from: []const u8, import_path: []
         return try state.allocator.dupe(u8, " (looked under the project root and the LLTS library root)");
     };
     defer state.allocator.free(roots);
-    const root = std.fs.cwd().realpathAlloc(state.allocator, ".") catch {
+    const root = sys.realPathAlloc(state.allocator, ".") catch {
         return try std.fmt.allocPrint(state.allocator, " (looked under the project root and {s})", .{roots});
     };
     defer state.allocator.free(root);
@@ -635,7 +636,7 @@ fn resolvePath(state: *CompilerState, from: []const u8, import_path: []const u8)
         const dir = std.fs.path.dirname(from) orelse ".";
         const joined = try std.fs.path.join(state.allocator, &.{ dir, with_ext });
         state.allocator.free(with_ext);
-        if (std.fs.cwd().access(joined, .{})) |_| {
+        if (sys.access(joined)) |_| {
             return try normalizePath(state, joined);
         } else |_| {}
         state.allocator.free(joined);
@@ -647,7 +648,7 @@ fn resolvePath(state: *CompilerState, from: []const u8, import_path: []const u8)
             try state.allocator.dupe(u8, import_path)
         else
             try std.fmt.allocPrint(state.allocator, "{s}.lls", .{import_path});
-        std.fs.accessAbsolute(with_ext, .{}) catch {
+        sys.accessAbsolute(with_ext) catch {
             state.allocator.free(with_ext);
             return error.CompileError;
         };
@@ -669,7 +670,7 @@ fn resolvePath(state: *CompilerState, from: []const u8, import_path: []const u8)
         return path;
     }
 
-    const project = std.fs.cwd().realpathAlloc(state.allocator, ".") catch return error.CompileError;
+    const project = sys.realPathAlloc(state.allocator, ".") catch return error.CompileError;
     defer state.allocator.free(project);
     const path = package_mod.resolveBareInDir(state.allocator, project, import_path) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
