@@ -19,7 +19,7 @@ pub const quiet = zli.Flag{
 pub const release = zli.Flag{
     .name = "release",
     .shortcut = "r",
-    .description = "Disable debug info",
+    .description = "Build with ReleaseFast and no debug tracing (default is Debug)",
     .type = .Bool,
     .default_value = .{ .Bool = false },
 };
@@ -27,7 +27,7 @@ pub const release = zli.Flag{
 pub const optimize = zli.Flag{
     .name = "optimize",
     .shortcut = "O",
-    .description = "Optimization mode for native compilation (Debug, ReleaseFast, ReleaseSafe, ReleaseSmall)",
+    .description = "Optimization mode for native compilation (Debug, ReleaseFast, ReleaseSafe, ReleaseSmall); default Debug",
     .type = .String,
     .default_value = .{ .String = "" },
 };
@@ -37,6 +37,13 @@ pub const target = zli.Flag{
     .description = "Target triple for native compilation (e.g. x86_64-linux, aarch64-macos)",
     .type = .String,
     .default_value = .{ .String = "" },
+};
+
+pub const native_cpu = zli.Flag{
+    .name = "native-cpu",
+    .description = "Tune codegen for the host CPU (-mcpu=native); ignored with --target",
+    .type = .Bool,
+    .default_value = .{ .Bool = false },
 };
 
 pub const strict = zli.Flag{
@@ -132,6 +139,7 @@ pub fn addCompileFlags(cmd: *zli.Command) !void {
     try cmd.addFlag(release);
     try cmd.addFlag(optimize);
     try cmd.addFlag(target);
+    try cmd.addFlag(native_cpu);
     try cmd.addFlag(strict);
     try cmd.addFlag(emit_zig);
     try cmd.addFlag(emit_bin);
@@ -153,6 +161,9 @@ pub fn addEmitZigFlags(cmd: *zli.Command) !void {
     try cmd.addFlag(log_level);
     try cmd.addFlag(quiet);
     try cmd.addFlag(release);
+    // `getDebug` reads `optimize` to decide whether to emit the traced
+    // lowering, so the flag must exist even though emit-zig does not compile.
+    try cmd.addFlag(optimize);
     try cmd.addFlag(strict);
     try cmd.addFlag(runtime_path);
     try cmd.addFlag(comptime_max_loop_iterations);

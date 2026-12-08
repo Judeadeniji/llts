@@ -24,6 +24,8 @@ pub const EmitZigOptions = struct {
     zig_bin: []const u8 = "zig",
     /// Target triple for native compilation (e.g. x86_64-linux, aarch64-macos).
     target: ?[]const u8 = null,
+    /// Tune for the build host (`-mcpu=native`). Only valid without a target.
+    native_cpu: bool = false,
     /// Optimization mode passed to `zig build-exe` (e.g. "ReleaseFast", "ReleaseSmall", "Debug").
     zig_optimize: ?[]const u8 = null,
     /// What output format to emit.
@@ -379,6 +381,10 @@ fn appendModuleSettings(
     if (options.zig_optimize) |mode| {
         try args.append(allocator, "-O");
         try args.append(allocator, mode);
+    }
+    if (options.native_cpu and options.target == null) {
+        try args.append(allocator, "-mcpu");
+        try args.append(allocator, "native");
     }
     try args.append(allocator, "-lc");
 }
