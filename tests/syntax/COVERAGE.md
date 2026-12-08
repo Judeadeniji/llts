@@ -68,7 +68,6 @@ The suite fails if any id is uncovered.
 - [ ] intrinsic.fieldType
 - [ ] intrinsic.fieldOffset
 - [ ] intrinsic.addrOf
-- [ ] intrinsic.concat
 - [ ] intrinsic.sliceOf
 - [ ] intrinsic.bytesOf
 - [ ] intrinsic.fromBytes

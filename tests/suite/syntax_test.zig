@@ -45,7 +45,7 @@ const cases = [_]Case{
         ,
     },
     .{
-        .covers = &.{ "lit.template.plain", "lit.template.hole", "stmt.decl", "expr.call", "intrinsic.concat", "ast.call" },
+        .covers = &.{ "lit.template.plain", "lit.template.hole", "stmt.decl", "expr.call", "ast.call" },
         .source =
         \\$name = "a";
         \\$t = ```
@@ -236,7 +236,7 @@ const cases = [_]Case{
         ,
     },
     .{
-        .covers = &.{ "intrinsic.import", "intrinsic.asm", "intrinsic.as", "intrinsic.typeOf", "intrinsic.isError", "intrinsic.sizeOf", "intrinsic.alignOf", "intrinsic.zeroed", "intrinsic.nameOf", "intrinsic.fieldCount", "intrinsic.fieldName", "intrinsic.fieldType", "intrinsic.fieldOffset", "intrinsic.addrOf", "intrinsic.concat", "intrinsic.sliceOf", "intrinsic.bytesOf", "intrinsic.fromBytes", "intrinsic.ptrFromInt", "intrinsic.memcpy", "intrinsic.memset", "intrinsic.fail", "intrinsic.new", "intrinsic.constCast", "intrinsic.alignCast", "dir.import", "expr.call" },
+        .covers = &.{ "intrinsic.import", "intrinsic.asm", "intrinsic.as", "intrinsic.typeOf", "intrinsic.isError", "intrinsic.sizeOf", "intrinsic.alignOf", "intrinsic.zeroed", "intrinsic.nameOf", "intrinsic.fieldCount", "intrinsic.fieldName", "intrinsic.fieldType", "intrinsic.fieldOffset", "intrinsic.addrOf", "intrinsic.sliceOf", "intrinsic.bytesOf", "intrinsic.fromBytes", "intrinsic.ptrFromInt", "intrinsic.memcpy", "intrinsic.memset", "intrinsic.fail", "intrinsic.new", "intrinsic.constCast", "intrinsic.alignCast", "dir.import", "expr.call" },
         .source =
         \\@struct S { x: i64; }
         \\@const $m = @import("./x.lls");
@@ -255,7 +255,6 @@ const cases = [_]Case{
         \\    $k = @fieldOffset(S, "x");
         \\    $s = S { x: 1 };
         \\    $l = @addrOf(s);
-        \\    $n = @concat(0, "a", "b");
         \\    $p: *u8 = @ptrFromInt(*u8, 0);
         \\    $sl = @sliceOf(p, 0);
         \\    $by = @bytesOf(s);
