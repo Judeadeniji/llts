@@ -53,7 +53,7 @@ fn overflowFail(kind: ArithOp, width_name: []const u8) ArithError {
 }
 
 /// Checked i64 `+`/`-`/`*`; traps on overflow instead of wrapping.
-fn checkedI64(kind: ArithOp, a: i64, b: i64) ArithError!i64 {
+inline fn checkedI64(kind: ArithOp, a: i64, b: i64) ArithError!i64 {
     const r = switch (kind) {
         .add => @addWithOverflow(a, b),
         .sub => @subWithOverflow(a, b),
@@ -66,7 +66,7 @@ fn checkedI64(kind: ArithOp, a: i64, b: i64) ArithError!i64 {
 
 // --- Default-width (i64) integer ops --------------------------------------
 
-pub fn add(a: i64, b: i64) ArithError!i64 {
+pub inline fn add(a: i64, b: i64) ArithError!i64 {
     return checkedI64(.add, a, b);
 }
 
@@ -74,7 +74,7 @@ pub inline fn addWrap(a: i64, b: i64) i64 {
     return a +% b;
 }
 
-pub fn sub(a: i64, b: i64) ArithError!i64 {
+pub inline fn sub(a: i64, b: i64) ArithError!i64 {
     return checkedI64(.sub, a, b);
 }
 
@@ -82,7 +82,7 @@ pub inline fn subWrap(a: i64, b: i64) i64 {
     return a -% b;
 }
 
-pub fn mul(a: i64, b: i64) ArithError!i64 {
+pub inline fn mul(a: i64, b: i64) ArithError!i64 {
     return checkedI64(.mul, a, b);
 }
 
@@ -90,13 +90,13 @@ pub inline fn mulWrap(a: i64, b: i64) i64 {
     return a *% b;
 }
 
-pub fn div(a: i64, b: i64) ArithError!i64 {
+pub inline fn div(a: i64, b: i64) ArithError!i64 {
     if (b == 0) return io.failMsg("Division by zero");
     if (a == std.math.minInt(i64) and b == -1) return overflowFail(.div, "i64");
     return @divTrunc(a, b);
 }
 
-pub fn rem(a: i64, b: i64) ArithError!i64 {
+pub inline fn rem(a: i64, b: i64) ArithError!i64 {
     if (b == 0) return io.failMsg("Division by zero");
     return @rem(a, b);
 }
@@ -114,7 +114,7 @@ pub fn pow(base: i64, exp: i64) i64 {
     return result;
 }
 
-pub fn neg(a: i64) ArithError!i64 {
+pub inline fn neg(a: i64) ArithError!i64 {
     if (a == std.math.minInt(i64)) return overflowFail(.sub, "i64");
     return -a;
 }
@@ -127,14 +127,14 @@ pub fn formatShiftOutOfRange(buf: []u8, b: i64) ![]const u8 {
 
 /// Check that `value` fits `width`, staging a typed result. The emitter casts
 /// the returned i64 down after this passes.
-pub fn narrow(width: Width, value: i64) ArithError!i64 {
+pub inline fn narrow(width: Width, value: i64) ArithError!i64 {
     if (!widths.i64Fits(width, value)) {
         return io.failMsg("@as: value out of range for target width");
     }
     return value;
 }
 
-pub fn shl(a: i64, b: i64) ArithError!i64 {
+pub inline fn shl(a: i64, b: i64) ArithError!i64 {
     if (b < 0 or b >= 64) {
         var buf: [64]u8 = undefined;
         const msg = formatShiftOutOfRange(&buf, b) catch return io.failMsg("Shift amount out of range");
@@ -143,7 +143,7 @@ pub fn shl(a: i64, b: i64) ArithError!i64 {
     return a << @intCast(b);
 }
 
-pub fn shr(a: i64, b: i64) ArithError!i64 {
+pub inline fn shr(a: i64, b: i64) ArithError!i64 {
     if (b < 0 or b >= 64) {
         var buf: [64]u8 = undefined;
         const msg = formatShiftOutOfRange(&buf, b) catch return io.failMsg("Shift amount out of range");
@@ -196,7 +196,7 @@ pub const TypedKind = enum { add, sub, mul };
 /// Width-typed `+`/`-`/`*`. When `checked`, the wide (i128) result must fit
 /// the declared width or the op traps; when wrapping, the low bits are kept
 /// (two's complement), matching `+%`/`-%`/`*%` / `binArithTyped`.
-fn typedArith(kind: TypedKind, width: Width, a: i64, b: i64, checked: bool) ArithError!i64 {
+inline fn typedArith(kind: TypedKind, width: Width, a: i64, b: i64, checked: bool) ArithError!i64 {
     // Fast path: i64/isize checked ops use @addWithOverflow directly.
     if (width == .i64 or width == .isize) {
         const op: ArithOp = switch (kind) {
@@ -243,7 +243,7 @@ fn typedArith(kind: TypedKind, width: Width, a: i64, b: i64, checked: bool) Arit
     };
 }
 
-fn provenArith(kind: TypedKind, width: Width, a: i64, b: i64) i64 {
+inline fn provenArith(kind: TypedKind, width: Width, a: i64, b: i64) i64 {
     if (builtin.mode == .Debug) {
         const result = switch (kind) {
             .add => @addWithOverflow(a, b),
@@ -271,7 +271,7 @@ pub inline fn mulProven(width: Width, a: i64, b: i64) i64 {
     return provenArith(.mul, width, a, b);
 }
 
-pub fn addChecked(width: Width, a: i64, b: i64) ArithError!i64 {
+pub inline fn addChecked(width: Width, a: i64, b: i64) ArithError!i64 {
     return typedArith(.add, width, a, b, true);
 }
 
@@ -279,7 +279,7 @@ pub inline fn addWrapped(width: Width, a: i64, b: i64) i64 {
     return typedArith(.add, width, a, b, false) catch unreachable;
 }
 
-pub fn subChecked(width: Width, a: i64, b: i64) ArithError!i64 {
+pub inline fn subChecked(width: Width, a: i64, b: i64) ArithError!i64 {
     return typedArith(.sub, width, a, b, true);
 }
 
@@ -287,7 +287,7 @@ pub inline fn subWrapped(width: Width, a: i64, b: i64) i64 {
     return typedArith(.sub, width, a, b, false) catch unreachable;
 }
 
-pub fn mulChecked(width: Width, a: i64, b: i64) ArithError!i64 {
+pub inline fn mulChecked(width: Width, a: i64, b: i64) ArithError!i64 {
     return typedArith(.mul, width, a, b, true);
 }
 

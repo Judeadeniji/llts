@@ -2590,6 +2590,19 @@ pub fn emitMember(self: *Emitter, node: *ast_mod.Node, m: *const ast_mod.Member)
     return emitMemberAccess(self, node, m);
 }
 
+/// True when `node` is an addressable place whose evaluation has no side
+/// effects. Indexing such an array can borrow it through a pointer instead of
+/// copying the whole aggregate into a temporary. Mirrors the place rule the
+/// typechecker uses for `&` (identifier/register, field, deref).
+fn isAddressablePlace(node: *ast_mod.Node) bool {
+    return switch (node.*) {
+        .primary => |p| p.kind == .identifier or p.kind == .register,
+        .member => |m| isAddressablePlace(m.object),
+        .unary => |u| std.mem.eql(u8, u.operator, "*") and isAddressablePlace(u.arg),
+        else => false,
+    };
+}
+
 pub fn emitIndex(self: *Emitter, node: *ast_mod.Node, ix: *const ast_mod.Index) ![]const u8 {
     if (ix.is_slice) return emitSlice(self, node, ix);
 
@@ -2633,12 +2646,35 @@ pub fn emitIndex(self: *Emitter, node: *ast_mod.Node, ix: *const ast_mod.Index) 
 
     self.counter += 1;
     const id = self.counter;
-    const obj_name = try std.fmt.allocPrint(a, "lls_idx_obj_{d}", .{id});
     const idx_name = try std.fmt.allocPrint(a, "lls_idx_{d}", .{id});
     // Index reads nest (`a[0][1]`), and Zig rejects a reused label in the
     // enclosing block, so each one gets its own.
     const label = try std.fmt.allocPrint(a, "lls_idx_blk_{d}", .{id});
     const fmt = try std.fmt.allocPrint(a, "{s} index out of bounds: {{d}} (len {{d}}); use len({s})", .{ word, use });
+
+    if (obj_t.kind == .array and obj_t.array_len != null and isAddressablePlace(ix.object)) {
+        // Fixed arrays carry their length in the type. Borrow the place by
+        // pointer so `s.data[i]` does not copy an entire array per read.
+        const len = obj_t.array_len.?;
+        const ptr_name = try std.fmt.allocPrint(a, "lls_idx_ptr_{d}", .{id});
+        return std.fmt.allocPrint(a,
+            \\{s}: {{
+            \\    const {s} = &({s});
+            \\    const {s}: i64 = {s};
+            \\    if ({s} < 0 or {s} >= {d}) return rt.io.fail({s}, .{{ {s}, @as(i64, {d}) }});
+            \\    break :{s} ({s}).*[@intCast({s})];
+            \\}}
+        , .{
+            label,
+            ptr_name, object_expr,
+            idx_name, index_code,
+            idx_name, idx_name, len, try self.zigString(fmt),
+            idx_name, len,
+            label, ptr_name, idx_name,
+        });
+    }
+
+    const obj_name = try std.fmt.allocPrint(a, "lls_idx_obj_{d}", .{id});
     return std.fmt.allocPrint(a,
         \\{s}: {{
         \\    const {s}: {s} = {s};
