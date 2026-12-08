@@ -378,6 +378,11 @@ pub const CompilerState = struct {
     /// `@zeroed(T)` resolved type per call node (checked zeroable at typecheck).
     zeroed_results: std.AutoHashMap(*ast.Node, ir.Type),
     for_is_cond: std.AutoHashMap(*const ast.For, void),
+    /// Function name → true when the function may add bytes to the frame or
+    /// immortal arena, directly or through any resolved callee. Populated by
+    /// the allocation-facts pass and consumed by the native emitter's
+    /// loop-watermark gate.
+    alloc_facts: std.StringHashMap(bool),
     /// Mutation/read facts per local declaration, populated by the
     /// binding-facts analysis pass and consumed by the native emitter.
     binding_facts: std.AutoHashMap(*ast.Node, BindingFacts),
@@ -583,6 +588,7 @@ pub fn create(allocator: std.mem.Allocator) !CompilerState {
         .field_offset_results = std.AutoHashMap(*ast.Node, i32).init(allocator),
         .zeroed_results = std.AutoHashMap(*ast.Node, ir.Type).init(allocator),
         .for_is_cond = std.AutoHashMap(*const ast.For, void).init(allocator),
+        .alloc_facts = std.StringHashMap(bool).init(allocator),
         .binding_facts = std.AutoHashMap(*ast.Node, BindingFacts).init(allocator),
         .param_facts = std.AutoHashMap(*const ast.Param, BindingFacts).init(allocator),
         .for_capture_facts = std.AutoHashMap(*const ast.Node, [2]BindingFacts).init(allocator),
@@ -744,6 +750,7 @@ pub fn deinit(self: *CompilerState) void {
     self.field_offset_results.deinit();
     self.zeroed_results.deinit();
     self.for_is_cond.deinit();
+    self.alloc_facts.deinit();
     self.binding_facts.deinit();
     self.param_facts.deinit();
     self.for_capture_facts.deinit();

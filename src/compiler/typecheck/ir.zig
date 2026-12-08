@@ -204,6 +204,17 @@ pub fn peelDefined(t: Type) Type {
     return cur;
 }
 
+/// True when a value carries no frame/immortal reference: scalars and literal
+/// singletons. Aggregates, slices, pointers, and closures do. Shared by the
+/// allocation facts and the emitter's loop-watermark decision.
+pub fn isFrameFree(t: Type) bool {
+    return switch (peelDefined(t)) {
+        .u1, .i8, .i16, .i32, .i64, .u8, .u16, .u32, .u64, .f32, .f64, .isize, .usize, .fsize => true,
+        .int_lit, .bool_lit, .untyped_int, .untyped_float, .null, .void => true,
+        else => false,
+    };
+}
+
 /// True when `&x` is allowed: handle-backed aggregates (struct, array/`[]T`,
 /// tuple, shape), plus pointers and optional pointers, whose slots may be
 /// addressed to form `**T` / `*?*T` out-parameters. Scalars and optional

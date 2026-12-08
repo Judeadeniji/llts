@@ -892,3 +892,33 @@ test "pipeline emitZigCode: progress reports stages; quiet stays silent" {
         try std.testing.expectEqual(@as(usize, 0), sink.items.len);
     }
 }
+
+test "emitter: a loop calling an allocation-free function needs no watermark" {
+    const allocator = std.testing.allocator;
+    const src =
+        \\@func add(a: int, b: int): int { return a + b; }
+        \\pub @func main() {
+        \\    $sum = 0;
+        \\    @for (0..3) |i| { sum = add(sum, i); }
+        \\    print(sum);
+        \\}
+    ;
+    // The callee's own prologue rewinds its frame; nothing can accumulate.
+    try helpers.expectEmitOmits(allocator, src, "lls_lm_");
+}
+
+test "emitter: a loop calling an allocating function keeps its watermark" {
+    const allocator = std.testing.allocator;
+    const src =
+        \\@func bump(v: int): int {
+        \\    $a: [4]i64 = [v, v, v, v];
+        \\    return a[0];
+        \\}
+        \\pub @func main() {
+        \\    $sum = 0;
+        \\    @for (0..3) |i| { sum = sum + bump(i); }
+        \\    print(sum);
+        \\}
+    ;
+    try helpers.expectEmitContains(allocator, src, "lls_lm_");
+}

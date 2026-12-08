@@ -1565,11 +1565,7 @@ pub fn findLoopTarget(self: *Emitter, label: ?[]const u8) ?*const LoopTarget {
 
 /// Scalars and `null` carry no frame references.
 fn irIsFrameFree(t: ir.Type) bool {
-    return switch (ir.peelDefined(t)) {
-        .u1, .i8, .i16, .i32, .i64, .u8, .u16, .u32, .u64, .f32, .f64, .isize, .usize, .fsize => true,
-        .int_lit, .bool_lit, .untyped_int, .untyped_float, .null, .void => true,
-        else => false,
-    };
+    return ir.isFrameFree(t);
 }
 
 const LeakScan = struct {
@@ -1728,7 +1724,21 @@ fn mayAllocateFrame(self: *Emitter, node: *ast_mod.Node) bool {
         },
     }
     switch (node.*) {
-        .call, .function_decl, .struct_init, .array_literal => return true,
+        .call => |c| {
+            // A call to a function that cannot allocate needs no watermark:
+            // the callee owns its frame and rewinds it before returning.
+            // Everything unresolved stays conservative.
+            const target = self.state.call_targets.get(node) orelse
+                self.state.call_targets.get(c.callee);
+            const callee_allocates = if (target) |t|
+                (self.state.alloc_facts.get(t.key) orelse true)
+            else
+                true;
+            if (callee_allocates) return true;
+            for (c.args) |arg| if (mayAllocateFrame(self, arg)) return true;
+            return mayAllocateFrame(self, c.callee);
+        },
+        .function_decl, .struct_init, .array_literal => return true,
         .unary => |u| {
             // `&x` can require a frame cell (non-escaping) or an immortal box.
             if (std.mem.eql(u8, u.operator, "&")) return true;
