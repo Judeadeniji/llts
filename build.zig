@@ -214,6 +214,7 @@ pub fn build(b: *std.Build) void {
     const native_test_step = b.step("native-test", "Run native backend suite");
     native_test_step.dependOn(&run_native_tests.step);
 
+    const test_filter = b.option([]const u8, "test-filter", "Only run tests whose names contain this substring");
     const suite_tests = b.addTest(.{
         .root_module = b.createModule(.{
             .root_source_file = b.path("tests/suite/runner.zig"),
@@ -223,6 +224,7 @@ pub fn build(b: *std.Build) void {
                 .{ .name = "llts", .module = llts_mod },
             },
         }),
+        .filters = if (test_filter) |f| b.dupeStrings(&.{f}) else &.{},
     });
     suite_tests.root_module.link_libc = true;
     const run_suite_tests = b.addRunArtifact(suite_tests);
