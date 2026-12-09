@@ -368,6 +368,31 @@ Preferred tagged-data spelling with `@type`:
 - [ ] **LSP** — syntax highlighting and basic diagnostics for editors.
 - [x] **Perf gate documented** — `bun benchmarks/run.ts` (1M loop median).
 
+### P8 — Performance (measured: fix algorithms/intrinsics before asm)
+
+> Measured on aarch64: `examples/methods.lls` Debug = 2.5 ms scan / 3.5 ms parse / **7.5 s analyze** / 359 ms emit; ReleaseSafe = ~0.3 ms / ~0.3 ms / **0.6–0.8 s** / ~17 ms. A no-import file analyzes in ~0.3 ms, but `@import("log")` ≈ 1.1 s and `@import("std")` ≈ 2.0 s. Instruction-level asm cannot move these numbers; the tasks below target the actual costs.
+
+#### Prerequisites
+
+- [ ] **Repair the perf harness before trusting any numbers** — `benchmarks/*.lls` still call `std.time.Now` / `Milliseconds` / `Since`, which no longer exist; update them to the current time/syscall API (or restore `std/time`) so `benchmarks/bench.ts` runs again.
+- [ ] **Document the measurement mode** — compiler timings must use `zig build release` (ReleaseSafe); Debug analysis is ~12× slower and makes every comparison meaningless.
+
+#### Runtime / std — the "better fix" for the asm candidates
+
+- [ ] **Replace non-overlapping byte copies with `@memcpy`** — `std/buffer.lls` `puts` (lines 93–108, currently one `List.set` + bounds check per byte), `std/list.lls` `append_slice` (136–145), `std/io/buffered.lls` `buf_writer_write` (74–78) and `buf_reader_read` (129–133), `std/syscall/core.lls` `path_buffer` (123–126), `std/syscall/io.lls` template copies (623–626, 646–649, 666–669). Acceptance: no per-byte copy loop remains for non-overlapping spans; add a 1 MiB `Buffer.puts` / `BufWriter` benchmark.
+- [ ] **Add a `memmove`-style runtime helper for overlapping shifts** — `std/list.lls` `insert` (198–205) and `remove` (221–229) shift in place; `@memcpy` is incorrect for overlap. Expose `std.mem.copyBackwards` / `copyForwards` (or a runtime helper) and use it. Acceptance: correctness tests for insert/remove at front/middle/end.
+- [ ] **Use `@memset` for fills and growth** — `std/list.lls` `resize` (264–270) and other element-fill loops; replace with `@memset`. Acceptance: no per-element fill loop remains.
+- [ ] **Make string scan/compare bulk operations** — `std/string.lls` `cmp` (20–49), `find` (99–120), `rfind` (122–142), `trim` (159–182) are byte-at-a-time. Route them through runtime helpers backed by `std.mem.indexOf`, `indexOfScalar`, and `eql` (AArch64 SIMD, no inline asm). Acceptance: 1 MiB haystack search no longer steps one byte per iteration in emitted Zig; tests cover empty needle, overlap, no-match, and bounds.
+- [ ] **Use width-native checked arithmetic instead of i128 widening** — `src/runtime/arith.zig` `typedArith` (199–244) widens every non-`i64` checked add/sub/mul to `i128`. Switch to `@addWithOverflow` / `@subWithOverflow` / `@mulWithOverflow` on the concrete width (or equivalent flag checks) while preserving the exact trap messages. Benchmark a 100M-op `u8`/`i16`/`u32` loop before/after. This is the asm-adjacent win; keep it in Zig first.
+- [ ] **Decide and document the libc vs raw-syscall policy** — `std/syscall/*` currently calls libc externs (`std/syscall/c.lls:272+`), though `c.syscall` exists at line 799. Benchmark 1M small `write`/`stat` calls, then move only the high-frequency wrappers to raw `syscall`. Keep `clock_gettime` on libc/vDSO (a raw syscall is slower there). Acceptance: a documented policy plus measured wins, not a blanket rewrite.
+- [ ] **Trim release-mode call instrumentation** — every LLTS call runs `enterFunction` / `leaveFunction` (shadow-stack push/pop + frame mark) in `src/runtime/context.zig:485–498`. Gate trace recording behind `--debug` or a compile-time flag so release builds pay only the frame mark. Acceptance: `call_100k` improves; traps still print full traces in debug.
+- [ ] **Reduce print-path overhead** — `src/runtime/print.zig` formats integers through `std.fmt.bufPrint` and allocates an `ArrayList` per `print()`. Add a fast integer formatter and reuse a scratch buffer. Acceptance: print-heavy loop benchmark improves; output stays byte-identical.
+
+#### Compiler — the bigger lever
+
+- [ ] **Stop whole-program analysis of imported std** — `src/compiler/root.zig:49` sets `typecheck_reachable_only = !strict`, so strict native builds analyze every reachable/unreachable std declaration; `@import("std")` alone costs ~2 s. Implement demand-driven typechecking or a per-module analysis cache. Acceptance: `examples/methods.lls` analysis drops from ~0.6–0.8 s to <100 ms; the no-import baseline stays ~0.3 ms.
+- [ ] **Record the asm decision** — asm is deferred until the `@memcpy` / `std.mem` / runtime-helper work above is exhausted. Any future asm must have a measured baseline, an AArch64 path (the docs only verify x86-64), and a portable fallback.
+
 ---
 
 ## ⏸ Deferred
