@@ -27,7 +27,7 @@ pub fn execute(ctx: zli.CommandContext) !void {
         return;
     }
 
-    const out_path = if (out_val.len > 0) out_val else "out";
+    const out_path = if (out_val.len > 0) out_val else std.fs.path.stem(file);
     const zig_bin = try common.getZigBin(ctx.allocator, ctx);
     defer ctx.allocator.free(zig_bin);
     const target = common.getTarget(ctx);
