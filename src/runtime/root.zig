@@ -25,6 +25,7 @@ const mem_mod = @import("mem.zig");
 const arith_mod = @import("arith.zig");
 const err_mod = @import("err.zig");
 const print_mod = @import("print.zig");
+const process_mod = @import("process.zig");
 const widths_mod = @import("widths.zig");
 const trace_mod = @import("trace.zig");
 
@@ -38,6 +39,7 @@ pub const mem = mem_mod;
 pub const arith = arith_mod;
 pub const err = err_mod;
 pub const print = print_mod;
+pub const process = process_mod;
 pub const widths = widths_mod;
 pub const trace = trace_mod;
 

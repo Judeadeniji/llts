@@ -53,6 +53,7 @@ pub fn build(init_opts: zli.InitOptions) !*zli.Command {
         .description = "Arguments forwarded to the program",
         .required = false,
         .variadic = true,
+        .passthrough = false,
     });
     try root.addCommand(run_cmd);
 

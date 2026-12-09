@@ -22,10 +22,14 @@ fn installLibraryRoot(b: *std.Build) void {
 /// In-process tests use a zig-cache test binary (not `bin/llts`), so point
 /// them at this build's installed library root via the env override — never
 /// bake that absolute path into the shipped `llts` binary.
-fn setTestLibHome(run: *std.Build.Step.Run) void {
+fn setTestLibHome(b: *std.Build, run: *std.Build.Step.Run) void {
     // Zig 0.17 no longer exposes the install prefix at configure time, so the
     // tests use the default `zig-out` prefix (their cwd is the repo root).
     run.setEnvironmentVariable("LLTS_HOME", "zig-out/lib/llts");
+    // Tests that run `llts` from another directory (e.g. /tmp) would otherwise
+    // resolve `zig` through the zvm shim, which has no `.zig-version` there and
+    // falls back to an older toolchain. Pin the test runs to this build's Zig.
+    run.setEnvironmentVariable("LLTS_ZIG_BIN", b.graph.zig_exe);
 }
 
 /// Builds each tool a second time in ReleaseSafe and registers the `release`
@@ -137,6 +141,7 @@ pub fn build(b: *std.Build) void {
 
     const run_cmd = b.addRunArtifact(exe);
     run_cmd.step.dependOn(b.getInstallStep());
+    run_cmd.addPassthruArgs();
     const run_step = b.step("run", "Run llts");
     run_step.dependOn(&run_cmd.step);
 
@@ -162,7 +167,7 @@ pub fn build(b: *std.Build) void {
     const run_integration = b.addRunArtifact(integration_tests);
     run_integration.step.dependOn(b.getInstallStep());
     run_integration.setCwd(b.path("."));
-    setTestLibHome(run_integration);
+    setTestLibHome(b, run_integration);
 
     const lsp_e2e_tests = b.addTest(.{
         .root_module = b.createModule(.{
@@ -177,7 +182,7 @@ pub fn build(b: *std.Build) void {
     const run_lsp_e2e = b.addRunArtifact(lsp_e2e_tests);
     run_lsp_e2e.step.dependOn(b.getInstallStep());
     run_lsp_e2e.setCwd(b.path("."));
-    setTestLibHome(run_lsp_e2e);
+    setTestLibHome(b, run_lsp_e2e);
 
     const lsp_unit_tests = b.addTest(.{
         .root_module = b.createModule(.{
@@ -192,7 +197,7 @@ pub fn build(b: *std.Build) void {
     const run_lsp_unit = b.addRunArtifact(lsp_unit_tests);
     run_lsp_unit.step.dependOn(b.getInstallStep());
     run_lsp_unit.setCwd(b.path("."));
-    setTestLibHome(run_lsp_unit);
+    setTestLibHome(b, run_lsp_unit);
 
     const runtime_tests = b.addTest(.{
         .root_module = b.createModule(.{
@@ -225,7 +230,7 @@ pub fn build(b: *std.Build) void {
     const run_native_tests = b.addRunArtifact(native_tests);
     run_native_tests.step.dependOn(b.getInstallStep());
     run_native_tests.setCwd(b.path("."));
-    setTestLibHome(run_native_tests);
+    setTestLibHome(b, run_native_tests);
 
     const native_test_step = b.step("native-test", "Run native backend suite");
     native_test_step.dependOn(&run_native_tests.step);
@@ -247,7 +252,7 @@ pub fn build(b: *std.Build) void {
     const run_suite_tests = b.addRunArtifact(suite_tests);
     run_suite_tests.step.dependOn(b.getInstallStep());
     run_suite_tests.setCwd(b.path("."));
-    setTestLibHome(run_suite_tests);
+    setTestLibHome(b, run_suite_tests);
 
     const suite_test_step = b.step("suite-test", "Run compiler pipeline suite (scanner, parser, compiler, typecheck, pipeline)");
     suite_test_step.dependOn(&run_suite_tests.step);

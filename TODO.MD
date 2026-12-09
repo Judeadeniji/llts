@@ -50,6 +50,7 @@ Zig implementation. The TypeScript prototype/reference is [`llts-js`](../llts-js
 - [x] `std/io` stream shapes (`Reader`/`Writer`/`Flusher`/`Seeker`/`Closer`) + `IoError`; design note `docs/design/streams.md`.
 - [x] `std/io` path open/create, buffered Reader/Writer adapters, print helpers on `IoError`.
 - [x] `std/log`: leveled text logging onto a `Writer`.
+- [x] `std/process`: program `args()` (including `argv[0]`), `arg`/`program`, `env`/`env_or`, and `exit`. `argv` is snapshotted once by the runtime at startup; no language-level I/O intrinsic.
 - [ ] `std/math`: still to rebuild on the syscall/base layer ([#43](https://github.com/Judeadeniji/llts/issues/43)).
 - [x] `std/slog`: structured `Record` builder on the stream `Writer` (logfmt-ish fields; shares `std/log` levels).
 

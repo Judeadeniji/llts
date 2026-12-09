@@ -41,6 +41,17 @@ fn expectNativeEmitContains(allocator: std.mem.Allocator, source: []const u8, ne
 
 /// End-to-end execution of LLTS code through native backend.
 fn runNativeSource(allocator: std.mem.Allocator, source: []const u8) !support.RunResult {
+    return runNativeSourceWithArgs(allocator, source, &.{}, null);
+}
+
+/// Like `runNativeSource`, with extra program arguments and an optional child
+/// environment (null inherits the test runner's environment).
+fn runNativeSourceWithArgs(
+    allocator: std.mem.Allocator,
+    source: []const u8,
+    script_args: []const []const u8,
+    environ_map: ?*const std.process.Environ.Map,
+) !support.RunResult {
     // Time + source address so parallel zig-test workers do not share a path.
     var prng = std.Random.DefaultPrng.init(@as(u64, @intCast(support.sys.nanoTimestamp())) ^ @intFromPtr(source.ptr));
     const rand_id = prng.random().int(u64);
@@ -50,7 +61,27 @@ fn runNativeSource(allocator: std.mem.Allocator, source: []const u8) !support.Ru
     try support.writeFileAbsolute(tmp_path, source);
     defer support.deleteFileAbsolute(tmp_path);
 
-    return support.run(allocator, &.{ "zig-out/bin/llts", "run", tmp_path });
+    var argv: std.ArrayList([]const u8) = .empty;
+    defer argv.deinit(allocator);
+    try argv.append(allocator, "zig-out/bin/llts");
+    try argv.append(allocator, "run");
+    try argv.append(allocator, tmp_path);
+    try argv.appendSlice(allocator, script_args);
+
+    const result = try std.process.run(allocator, support.io(), .{
+        .argv = argv.items,
+        .environ_map = environ_map,
+        .stdout_limit = .limited(64 * 1024 * 1024),
+        .stderr_limit = .limited(64 * 1024 * 1024),
+    });
+    return .{
+        .stdout = result.stdout,
+        .stderr = result.stderr,
+        .code = switch (result.term) {
+            .exited => |code| @intCast(code),
+            else => 1,
+        },
+    };
 }
 
 const NativeFileResult = support.RunResult;
@@ -3538,5 +3569,52 @@ test "native execution: std/slog fields and scope" {
         allocator,
         src,
         "INFO: boot\nINFO: request method=\"GET\" status=200 ok=true\nWARN [http]: retry attempt=3\nDEBUG [disk]: ok path=\"a\\\"b\"\nERROR [disk]: boom n=4\ndone\n",
+    );
+}
+
+test "native execution: std/process args, env, and exit" {
+    const allocator = std.testing.allocator;
+
+    // Seed the child environment from the test runner's own (libc-linked)
+    // environment block so the spawned compiler still finds PATH/HOME.
+    var env = try std.process.Environ.createMap(.{
+        .block = .{ .slice = std.c.environ[0..std.mem.len(std.c.environ) :null] },
+    }, allocator);
+    defer env.deinit();
+    try env.put("LLTS_PROCESS_TEST", "set-by-test");
+
+    const src =
+        \\@const $process = @import("process");
+        \\
+        \\pub @func main() {
+        \\    $args = process.args();
+        \\    print("len=", args.len);
+        \\    print("arg1=", args[1]);
+        \\    print("arg2=", args[2]);
+        \\    print("program=", process.program().len > 0);
+        \\    print("env=", process.env_or("LLTS_PROCESS_TEST", "missing"));
+        \\    print("fallback=", process.env_or("LLTS_PROCESS_UNSET", "dflt"));
+        \\    $unset = process.env("LLTS_PROCESS_UNSET");
+        \\    @if (unset) |v| {
+        \\        print("unexpected=", v);
+        \\    } @else {
+        \\        print("unset");
+        \\    }
+        \\    $past = process.arg(9);
+        \\    @if (past) |p| {
+        \\        print("unexpected=", p);
+        \\    } @else {
+        \\        print("past");
+        \\    }
+        \\    process.exit(7);
+        \\}
+    ;
+    const res = try runNativeSourceWithArgs(allocator, src, &.{ "alpha", "beta" }, &env);
+    defer allocator.free(res.stdout);
+    defer allocator.free(res.stderr);
+    try std.testing.expectEqual(@as(u8, 7), res.code);
+    try std.testing.expectEqualStrings(
+        "len= 3\narg1= alpha\narg2= beta\nprogram= 1\nenv= set-by-test\nfallback= dflt\nunset\npast\n",
+        res.stdout,
     );
 }

@@ -76,13 +76,11 @@ pub const Progress = struct {
     }
 
     fn tickerLoop(self: *Progress, timer_opt: ?sys.Timer) void {
-        // The ticker reads its own copy: `Timer.read` mutates `previous`, so
-        // sharing the stage timer would race with `end()`'s final read.
         var timer = timer_opt;
         while (true) {
             // Refresh the live line once per tick. `stopTicker` joins, so the
             // worst-case delay on a stop is one tick.
-            sys.io().sleep(std.Io.Duration.fromNanoseconds(tick_ns), .awake) catch {};
+            std.Io.sleep(sys.io(), .fromNanoseconds(tick_ns), .awake) catch {};
             if (self.ticker_stop.load(.acquire) != 0) return;
             const ns = if (timer) |*t| t.read() else 0;
             self.renderLive(ns);

@@ -68,7 +68,7 @@ INFO: hello, builder=11
 ```
 
 > [!NOTE]
-> Positional arguments after the file name are forwarded directly to the script when executing via `llts run`.
+> Positional arguments after the file name are forwarded directly to the script when executing via `llts run`. Read them with `std/process`: `process.args()` returns the argument vector including `argv[0]` (the running binary), and `process.env("NAME")` / `process.env_or("NAME", default)` read the environment. `argv[0]` is the compiled binary path, which differs from the `.lls` path under `llts run`.
 
 ---
 

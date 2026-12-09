@@ -34,7 +34,17 @@ fn normalizeArgs(allocator: std.mem.Allocator, original: std.process.Args) !std.
     var src = original.iterate();
     var list: std.ArrayList([*:0]const u8) = .empty;
     errdefer list.deinit(allocator);
+    var after_terminator = false;
     while (src.next()) |arg| {
+        if (after_terminator) {
+            try list.append(allocator, arg.ptr);
+            continue;
+        }
+        if (std.mem.eql(u8, arg, "--")) {
+            after_terminator = true;
+            try list.append(allocator, arg.ptr);
+            continue;
+        }
         if (std.mem.eql(u8, arg, "--strict")) {
             if (src.next()) |value| {
                 if (std.mem.eql(u8, value, "false")) {

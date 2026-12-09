@@ -109,20 +109,17 @@ fn monotonicNow() u64 {
     return @intCast(@as(i128, ts.sec) * @as(i128, @intCast(std.time.ns_per_s)) + ts.nsec);
 }
 
-/// Monotonic stopwatch with the same read-resets-previous semantics as the
-/// removed `std.time.Timer`.
+/// Monotonic stopwatch with the same elapsed-since-start semantics as the
+/// removed `std.time.Timer.read()`.
 pub const Timer = struct {
-    previous: u64,
+    started: u64,
 
     pub fn start() !Timer {
-        return .{ .previous = monotonicNow() };
+        return .{ .started = monotonicNow() };
     }
 
-    pub fn read(self: *Timer) u64 {
-        const now = monotonicNow();
-        const elapsed = now -| self.previous;
-        self.previous = now;
-        return elapsed;
+    pub fn read(self: *const Timer) u64 {
+        return monotonicNow() -| self.started;
     }
 };
 

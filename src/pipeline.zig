@@ -492,6 +492,7 @@ pub fn compileNativeBinary(
             .stdout = .ignore,
             .stderr = .pipe,
         }) catch |err| {
+            progressEnd(options);
             std.debug.print("error: failed to run '{s}': {s} (set --zig-bin or LLTS_ZIG_BIN)\n", .{
                 options.zig_bin,
                 @errorName(err),
@@ -503,12 +504,14 @@ pub fn compileNativeBinary(
         var zig_stderr_reader = child.stderr.?.readerStreaming(io.sys.io(), &zig_stderr_buf);
         const zig_stderr = zig_stderr_reader.interface.allocRemaining(allocator, .limited(8 * 1024 * 1024)) catch {
             _ = child.wait(io.sys.io()) catch {};
+            progressEnd(options);
             std.debug.print("error: failed to read zig build output\n", .{});
             diag.markEmitted();
             return error.NativeBuildFailed;
         };
         defer allocator.free(zig_stderr);
         const term = child.wait(io.sys.io()) catch |err| {
+            progressEnd(options);
             std.debug.print("error: waiting for zig failed: {s}\n", .{@errorName(err)});
             diag.markEmitted();
             return error.NativeBuildFailed;
@@ -517,6 +520,7 @@ pub fn compileNativeBinary(
             .exited => |code| if (code == 0) break :blk true,
             else => {},
         }
+        progressEnd(options);
         try reportNativeBuildFailure(allocator, path, source, out.writer.buffer[0..out.writer.end], staged.path, zig_stderr);
         diag.markEmitted();
         break :blk false;
@@ -578,6 +582,7 @@ pub fn runNativeBinary(
             .stdout = .ignore,
             .stderr = .pipe,
         }) catch |err| {
+            progressEnd(options);
             std.debug.print("error: failed to run '{s}': {s} (set --zig-bin or LLTS_ZIG_BIN)\n", .{
                 options.zig_bin,
                 @errorName(err),
@@ -589,12 +594,14 @@ pub fn runNativeBinary(
         var zig_stderr_reader = child.stderr.?.readerStreaming(io.sys.io(), &zig_stderr_buf);
         const zig_stderr = zig_stderr_reader.interface.allocRemaining(allocator, .limited(8 * 1024 * 1024)) catch {
             _ = child.wait(io.sys.io()) catch {};
+            progressEnd(options);
             std.debug.print("error: failed to read zig build output\n", .{});
             diag.markEmitted();
             return error.NativeBuildFailed;
         };
         defer allocator.free(zig_stderr);
         const term = child.wait(io.sys.io()) catch |err| {
+            progressEnd(options);
             std.debug.print("error: waiting for zig failed: {s}\n", .{@errorName(err)});
             diag.markEmitted();
             return error.NativeBuildFailed;
@@ -603,6 +610,7 @@ pub fn runNativeBinary(
             .exited => |c| if (c == 0) break :blk true,
             else => {},
         }
+        progressEnd(options);
         try reportNativeBuildFailure(allocator, path, source, out.writer.buffer[0..out.writer.end], staged.path, zig_stderr);
         diag.markEmitted();
         break :blk false;

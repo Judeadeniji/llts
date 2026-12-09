@@ -82,7 +82,7 @@ pub fn emitEntry(self: *Emitter) !void {
         \\    rt.exitProcess(1);
         \\}
         \\
-        \\pub fn main() void {
+        \\pub fn main(init: std.process.Init) void {
         \\    var ctx = rt.Context.init(.{}) catch {
         \\        rt.io.writeStderr("Error: out of memory\n");
         \\        rt.exitProcess(1);
@@ -90,6 +90,7 @@ pub fn emitEntry(self: *Emitter) !void {
         \\    ctx.setTraceSites(lls_trace_sites[0..]);
         \\    ctx.activate();
         \\    lls_active_ctx = &ctx;
+        \\    rt.process.init(&ctx, init.minimal.args) catch |err| lls_finish(err);
         \\    defer lls_active_ctx = null;
         \\    defer ctx.deinit();
         \\    _ = lls_top_level(&ctx) catch |err| lls_finish(err);
