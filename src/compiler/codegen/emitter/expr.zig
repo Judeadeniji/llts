@@ -1183,6 +1183,31 @@ pub fn emitComparison(self: *Emitter, node: *ast_mod.Node, b: *const ast_mod.Bin
     return std.fmt.allocPrint(a, "@as(u1, @intFromBool({s}))", .{raw});
 }
 
+fn intBitWidth(w: widths.Width) u8 {
+    return switch (w.concrete()) {
+        .u1 => 1,
+        .i8, .u8 => 8,
+        .i16, .u16 => 16,
+        .i32, .u32 => 32,
+        .i64, .u64 => 64,
+        .isize, .usize => 64,
+        .f32, .f64, .fsize => 0,
+    };
+}
+
+/// Width both integer operands can be compared at without truncation. Null
+/// when either side has no width or the signednesses differ; the checker
+/// rejects mixed signed/unsigned ordering, so the caller keeps the i64 path as
+/// a safety fallback.
+fn commonIntWidth(lt: ValType, rt: ValType) ?widths.Width {
+    const lw = lt.width orelse return null;
+    const rw = rt.width orelse return null;
+    const lc = lw.concrete();
+    const rc = rw.concrete();
+    if (lc.isUnsigned() != rc.isUnsigned()) return null;
+    return if (intBitWidth(lw) >= intBitWidth(rw)) lw else rw;
+}
+
 fn emitComparisonBool(self: *Emitter, node: *ast_mod.Node, b: *const ast_mod.Binary) ![]const u8 {
     const a = self.arena.allocator();
     const op = b.operator;
@@ -1255,14 +1280,19 @@ fn emitComparisonBool(self: *Emitter, node: *ast_mod.Node, b: *const ast_mod.Bin
     }
 
     if (lt.kind == .int and rt.kind == .int) {
-        const fn_name = switch (op[0]) {
-            '<' => if (op.len == 1) "ltI64" else "leI64",
-            '>' => if (op.len == 1) "gtI64" else "geI64",
+        const prefix = switch (op[0]) {
+            '<' => if (op.len == 1) "lt" else "le",
+            '>' => if (op.len == 1) "gt" else "ge",
             else => return self.failAt(node, "unsupported comparison '{s}'", .{op}),
         };
-        return std.fmt.allocPrint(a, "rt.arith.{s}({s}, {s})", .{
-            fn_name, try emitI64Operand(self, b.left), try emitI64Operand(self, b.right),
-        });
+        const l = try emitI64Operand(self, b.left);
+        const r = try emitI64Operand(self, b.right);
+        if (commonIntWidth(lt, rt)) |cw| {
+            return std.fmt.allocPrint(a, "rt.arith.{s}Width(.{s}, {s}, {s})", .{
+                prefix, @tagName(cw), l, r,
+            });
+        }
+        return std.fmt.allocPrint(a, "rt.arith.{s}I64({s}, {s})", .{ prefix, l, r });
     }
     if (lt.kind == .float or rt.kind == .float) {
         const use_f32 = std.mem.eql(u8, lt.zig, "f32") and std.mem.eql(u8, rt.zig, "f32");
@@ -1734,26 +1764,22 @@ fn emitCompoundBitwiseLoaded(
 ) ![]const u8 {
     const a = self.arena.allocator();
     const r = try emitI64Operand(self, right);
+    if (isShiftOp(bin_op)) {
+        const w = vt.width orelse return self.failAt(node, "missing integer width for '{s}='", .{bin_op});
+        const base = if (std.mem.eql(u8, bin_op, "<<")) "shl" else "shr";
+        const call = try std.fmt.allocPrint(a, "(try rt.arith.{s}Width(.{s}, {s}, {s}))", .{
+            base, @tagName(w), left_i64, r,
+        });
+        return wrapWidth(self, vt, call);
+    }
     const call = if (std.mem.eql(u8, bin_op, "&"))
         try std.fmt.allocPrint(a, "(rt.arith.band({s}, {s}))", .{ left_i64, r })
     else if (std.mem.eql(u8, bin_op, "|"))
         try std.fmt.allocPrint(a, "(rt.arith.bor({s}, {s}))", .{ left_i64, r })
     else if (std.mem.eql(u8, bin_op, "~"))
         try std.fmt.allocPrint(a, "(rt.arith.bxor({s}, {s}))", .{ left_i64, r })
-    else if (std.mem.eql(u8, bin_op, "<<"))
-        try std.fmt.allocPrint(a, "(try rt.arith.shl({s}, {s}))", .{ left_i64, r })
-    else if (std.mem.eql(u8, bin_op, ">>"))
-        try std.fmt.allocPrint(a, "(try rt.arith.shr({s}, {s}))", .{ left_i64, r })
     else
         return self.failAt(node, "native backend does not support compound '{s}='", .{bin_op});
-    if (isShiftOp(bin_op)) {
-        const w = vt.width orelse return self.failAt(node, "missing integer width for '{s}='", .{bin_op});
-        const cw = w.concrete();
-        if (cw == .i64 or cw == .u64) return wrapWidth(self, vt, call);
-        return std.fmt.allocPrint(a, "@as({s}, @intCast(try rt.arith.narrow(.{s}, {s})))", .{
-            vt.zig, @tagName(cw), call,
-        });
-    }
     return wrapWidth(self, vt, call);
 }
 
@@ -1781,26 +1807,22 @@ pub fn emitCompoundBitwiseValue(
     }
     const l = try emitI64Operand(self, left);
     const r = try emitI64Operand(self, right);
+    if (isShiftOp(bin_op)) {
+        const w = vt.width orelse return self.failAt(left, "missing integer width for '{s}='", .{bin_op});
+        const base = if (std.mem.eql(u8, bin_op, "<<")) "shl" else "shr";
+        const call = try std.fmt.allocPrint(a, "(try rt.arith.{s}Width(.{s}, {s}, {s}))", .{
+            base, @tagName(w), l, r,
+        });
+        return wrapWidth(self, vt, call);
+    }
     const call = if (std.mem.eql(u8, bin_op, "&"))
         try std.fmt.allocPrint(a, "(rt.arith.band({s}, {s}))", .{ l, r })
     else if (std.mem.eql(u8, bin_op, "|"))
         try std.fmt.allocPrint(a, "(rt.arith.bor({s}, {s}))", .{ l, r })
     else if (std.mem.eql(u8, bin_op, "~"))
         try std.fmt.allocPrint(a, "(rt.arith.bxor({s}, {s}))", .{ l, r })
-    else if (std.mem.eql(u8, bin_op, "<<"))
-        try std.fmt.allocPrint(a, "(try rt.arith.shl({s}, {s}))", .{ l, r })
-    else if (std.mem.eql(u8, bin_op, ">>"))
-        try std.fmt.allocPrint(a, "(try rt.arith.shr({s}, {s}))", .{ l, r })
     else
         return self.failAt(left, "native backend does not support compound '{s}='", .{bin_op});
-    if (isShiftOp(bin_op)) {
-        const w = vt.width orelse return self.failAt(left, "missing integer width for '{s}='", .{bin_op});
-        const cw = w.concrete();
-        if (cw == .i64 or cw == .u64) return wrapWidth(self, vt, call);
-        return std.fmt.allocPrint(a, "@as({s}, @intCast(try rt.arith.narrow(.{s}, {s})))", .{
-            vt.zig, @tagName(cw), call,
-        });
-    }
     return wrapWidth(self, vt, call);
 }
 
@@ -1851,11 +1873,11 @@ fn emitIntBinaryLeft(self: *Emitter, node: *ast_mod.Node, b: *const ast_mod.Bina
         });
     } else if (std.mem.eql(u8, op, "/") or std.mem.eql(u8, op, "%")) {
         const base = if (std.mem.eql(u8, op, "/")) "div" else "rem";
-        plain_call = try std.fmt.allocPrint(a, "(try rt.arith.{s}({s}, {s}))", .{
-            base, l, r,
+        plain_call = try std.fmt.allocPrint(a, "(try rt.arith.{s}Width(.{s}, {s}, {s}))", .{
+            base, @tagName(w), l, r,
         });
     } else if (std.mem.eql(u8, op, "^") or std.mem.eql(u8, op, "**")) {
-        plain_call = try std.fmt.allocPrint(a, "(rt.arith.pow({s}, {s}))", .{ l, r });
+        plain_call = try std.fmt.allocPrint(a, "(rt.arith.powWidth(.{s}, {s}, {s}))", .{ @tagName(w), l, r });
     } else if (std.mem.eql(u8, op, "&") or std.mem.eql(u8, op, "|") or std.mem.eql(u8, op, "~")) {
         const base = switch (op[0]) {
             '&' => "band",
@@ -1865,15 +1887,9 @@ fn emitIntBinaryLeft(self: *Emitter, node: *ast_mod.Node, b: *const ast_mod.Bina
         plain_call = try std.fmt.allocPrint(a, "(rt.arith.{s}({s}, {s}))", .{ base, l, r });
     } else if (std.mem.eql(u8, op, "<<") or std.mem.eql(u8, op, ">>")) {
         const base = if (std.mem.eql(u8, op, "<<")) "shl" else "shr";
-        const call = try std.fmt.allocPrint(a, "(try rt.arith.{s}({s}, {s}))", .{ base, l, r });
-        // The runtime computes in i64; keep the expression at its declared
-        // width and range-check narrow results like checked arithmetic. u64
-        // keeps the full bit pattern via the bitcast in `wrapWidth`.
-        const cw = w.concrete();
-        plain_call = if (cw == .i64 or cw == .u64)
-            call
-        else
-            try std.fmt.allocPrint(a, "(try rt.arith.narrow(.{s}, {s}))", .{ @tagName(cw), call });
+        plain_call = try std.fmt.allocPrint(a, "(try rt.arith.{s}Width(.{s}, {s}, {s}))", .{
+            base, @tagName(w), l, r,
+        });
     } else {
         return self.failAt(node, "native backend does not support operator '{s}'", .{op});
     }
@@ -1982,10 +1998,10 @@ pub fn emitUnary(self: *Emitter, node: *ast_mod.Node, u: *const ast_mod.Unary) !
         if (t.kind != .int) {
             return self.failAt(node, "unary '-' requires a numeric operand", .{});
         }
-        if (t.isI64()) {
-            return std.fmt.allocPrint(a, "(try rt.arith.neg({s}))", .{try emitExpr(self, u.arg)});
-        }
-        const inner = try std.fmt.allocPrint(a, "(try rt.arith.neg({s}))", .{try emitI64Operand(self, u.arg)});
+        const w = t.width orelse return self.failAt(node, "missing integer width", .{});
+        const inner = try std.fmt.allocPrint(a, "(try rt.arith.negWidth(.{s}, {s}))", .{
+            @tagName(w), try emitI64Operand(self, u.arg),
+        });
         return wrapWidth(self, t, inner);
     }
     if (std.mem.eql(u8, u.operator, "~")) {

@@ -1017,6 +1017,32 @@ test "native execution: int and float power via ** and ^" {
     try expectNativeStdout(allocator, src, "8 8 100\n32\n8 8\n8 8\n6.25\n");
 }
 
+test "native execution: width-correct narrow and u64 arithmetic" {
+    const allocator = std.testing.allocator;
+    const src =
+        \\pub @func main() {
+        \\    $a: u64 = 18446744073709551615;
+        \\    $b: u64 = 2;
+        \\    print(a > b, a / b, a % b, a >> 1);
+        \\    $x: i8 = 100;
+        \\    $y: i8 = 27;
+        \\    print(x + y);
+        \\    $n: i8 = -128;
+        \\    print(n >> 1);
+        \\    $p: u8 = 2;
+        \\    $e: u8 = 8;
+        \\    print(p ** e);
+        \\}
+    ;
+    try expectNativeStdout(allocator, src,
+        \\1 9223372036854775807 1 9223372036854775807
+        \\127
+        \\-64
+        \\0
+        \\
+    );
+}
+
 test "native execution: null-coalescing and unary plus" {
     const allocator = std.testing.allocator;
     const src =

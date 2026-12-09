@@ -198,6 +198,53 @@ test "arith: ltWidth" {
     try testing.expect(arith.ltWidth(.i8, -5, 5));
 }
 
+test "arith: typed u64 ops stay unsigned" {
+    rt.io.silence_stderr = true;
+    defer rt.io.silence_stderr = false;
+    const u64_max: i64 = @bitCast(@as(u64, 0xffff_ffff_ffff_ffff));
+    const u64_high: i64 = @bitCast(@as(u64, 1 << 63));
+    try testing.expectEqual(1 << 62, try arith.divWidth(.u64, u64_high, 2));
+    try testing.expectEqual(1, try arith.remWidth(.u64, u64_max, 2));
+    try testing.expectEqual(1, try arith.shrWidth(.u64, u64_high, 63));
+    try testing.expect(arith.gtWidth(.u64, u64_max, 1));
+    try testing.expect(!arith.ltWidth(.u64, u64_max, 1));
+    try testing.expect(arith.geWidth(.u64, u64_max, u64_max));
+    try testing.expectError(error.RuntimeError, arith.addChecked(.u64, u64_max, 1));
+    try testing.expectEqual(u64_max, try arith.addChecked(.u64, u64_max, 0));
+    try testing.expectEqual(1, arith.addWrapped(.u64, u64_max, 2));
+}
+
+test "arith: typed narrow ops normalise and wrap" {
+    try testing.expectEqual(127, try arith.addChecked(.i8, 100, 27));
+    try testing.expectEqual(-64, try arith.shrWidth(.i8, -128, 1));
+    try testing.expectEqual(0, try arith.shrWidth(.u8, 255, 10));
+    try testing.expectEqual(-128, arith.powWidth(.i8, 2, 7));
+    try testing.expectEqual(0, arith.powWidth(.u8, 2, 8));
+    try testing.expectEqual(-3, try arith.divWidth(.i32, -7, 2));
+    try testing.expectEqual(-1, try arith.remWidth(.i32, -7, 3));
+    try testing.expectEqual(0, try arith.remWidth(.i8, -128, -1));
+}
+
+test "arith: typed narrow ops trap" {
+    rt.io.silence_stderr = true;
+    defer rt.io.silence_stderr = false;
+    try testing.expectError(error.RuntimeError, arith.divWidth(.i8, -128, -1));
+    try testing.expectError(error.RuntimeError, arith.shlWidth(.u8, 1, 8));
+    try testing.expectError(error.RuntimeError, arith.negWidth(.u8, 5));
+    try testing.expectError(error.RuntimeError, arith.negWidth(.u64, 5));
+}
+
+test "arith: typed negation handles literals at the declared width" {
+    rt.io.silence_stderr = true;
+    defer rt.io.silence_stderr = false;
+    // `-128` arrives as the positive literal `128`; only the result is checked.
+    try testing.expectEqual(-128, try arith.negWidth(.i8, 128));
+    try testing.expectEqual(-5, try arith.negWidth(.i64, 5));
+    try testing.expectEqual(0, try arith.negWidth(.u8, 0));
+    try testing.expectEqual(0, try arith.negWidth(.u64, 0));
+    try testing.expectError(error.RuntimeError, arith.negWidth(.i8, -128));
+}
+
 // --- arith: floats ----------------------------------------------------------
 
 test "arith: f64 semantics" {
