@@ -6,6 +6,7 @@ const layout = @import("layout.zig");
 const ir = @import("typecheck/ir.zig");
 const reachability = @import("reachability.zig");
 const package_mod = @import("../package/root.zig");
+const sys = @import("../io/sys.zig");
 
 /// C-compatible type accepted in a native `@extern` signature.
 pub const CType = union(enum) {
@@ -378,6 +379,11 @@ pub const CompilerState = struct {
     /// `@zeroed(T)` resolved type per call node (checked zeroable at typecheck).
     zeroed_results: std.AutoHashMap(*ast.Node, ir.Type),
     for_is_cond: std.AutoHashMap(*const ast.For, void),
+    /// Function name → true when the function may add bytes to the frame or
+    /// immortal arena, directly or through any resolved callee. Populated by
+    /// the allocation-facts pass and consumed by the native emitter's
+    /// loop-watermark gate.
+    alloc_facts: std.StringHashMap(bool),
     /// Mutation/read facts per local declaration, populated by the
     /// binding-facts analysis pass and consumed by the native emitter.
     binding_facts: std.AutoHashMap(*ast.Node, BindingFacts),
@@ -515,12 +521,11 @@ pub const CompilerState = struct {
 
 pub fn create(allocator: std.mem.Allocator) !CompilerState {
     var max_iters: usize = const_eval.DEFAULT_COMPTIME_MAX_LOOP_ITERATIONS;
-    if (std.process.getEnvVarOwned(allocator, "LLTS_COMPTIME_MAX_LOOP_ITERATIONS")) |env_val| {
-        defer allocator.free(env_val);
+    if (sys.getenv("LLTS_COMPTIME_MAX_LOOP_ITERATIONS")) |env_val| {
         if (std.fmt.parseInt(usize, env_val, 10)) |v| {
             max_iters = v;
         } else |_| {}
-    } else |_| {}
+    }
 
     var state: CompilerState = .{
         .allocator = allocator,
@@ -583,6 +588,7 @@ pub fn create(allocator: std.mem.Allocator) !CompilerState {
         .field_offset_results = std.AutoHashMap(*ast.Node, i32).init(allocator),
         .zeroed_results = std.AutoHashMap(*ast.Node, ir.Type).init(allocator),
         .for_is_cond = std.AutoHashMap(*const ast.For, void).init(allocator),
+        .alloc_facts = std.StringHashMap(bool).init(allocator),
         .binding_facts = std.AutoHashMap(*ast.Node, BindingFacts).init(allocator),
         .param_facts = std.AutoHashMap(*const ast.Param, BindingFacts).init(allocator),
         .for_capture_facts = std.AutoHashMap(*const ast.Node, [2]BindingFacts).init(allocator),
@@ -744,6 +750,7 @@ pub fn deinit(self: *CompilerState) void {
     self.field_offset_results.deinit();
     self.zeroed_results.deinit();
     self.for_is_cond.deinit();
+    self.alloc_facts.deinit();
     self.binding_facts.deinit();
     self.param_facts.deinit();
     self.for_capture_facts.deinit();

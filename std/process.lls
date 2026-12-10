@@ -1,0 +1,84 @@
+# std/process — program arguments, environment, and termination.
+#
+#   @const $process = @import("process");
+#
+#   pub @func main() {
+#       $args = process.args();          # argv[0] is the program name
+#       $port = process.env_or("PORT", "8080");
+#       @if (args.len < 2) {
+#           process.exit(2);
+#       }
+#   }
+#
+# Arguments and environment values are borrowed views with program lifetime;
+# do not free them. The runtime snapshots `argv` once at startup (see
+# `src/runtime/process.zig`); there is no language-level I/O intrinsic.
+
+@const $c = @import("syscall/c");
+
+# Zero-length backing array: returning a stack slice literal would escape its
+# frame, so the empty answer borrows this module-level constant instead.
+@const $EMPTY_ARGS: [0]string = @zeroed([0]string);
+
+# Internal runtime ABI, populated by the compiler-generated entry thunk.
+# `ptr` addresses an array of `{ ptr, len }` string records, `bytes` is that
+# array's total size, and `len` is the record count. Keeping the record width
+# on the runtime side means the extern signatures only name a C-compatible
+# `*u8`, and `std` never hard-codes the slice representation.
+@extern "c" @func llts_args_ptr(): ?*u8;
+@extern "c" @func llts_args_bytes(): usize;
+@extern "c" @func llts_args_len(): usize;
+
+# Argument vector including the program name.
+pub @func args(): []string {
+    $base = llts_args_ptr();
+    @if (base) |p| {
+        @if (llts_args_len() == 0) {
+            return @as([]string, EMPTY_ARGS[0..]);
+        }
+        $bytes = @sliceOf(p, llts_args_bytes());
+        return @fromBytes(string, bytes);
+    }
+    return @as([]string, EMPTY_ARGS[0..]);
+}
+
+# One argument by position, or `null` when out of range.
+pub @func arg(index: usize): ?string {
+    $all = args();
+    @if (index < @as(usize, all.len)) {
+        return all[@as(i64, index)];
+    }
+    return null;
+}
+
+# The program name (`argv[0]`), or `""` if the platform gave no arguments.
+pub @func program(): string {
+    $all = args();
+    @if (all.len > 0) {
+        return all[0];
+    }
+    return "";
+}
+
+# Environment value by name, or `null` when unset.
+pub @func env(name: string): ?string {
+    $raw = c.getenv(@as(c_str, name));
+    @if (raw) |value| {
+        return @as(string, value);
+    }
+    return null;
+}
+
+# Environment value by name, or `fallback` when unset.
+pub @func env_or(name: string, fallback: string): string {
+    $value = env(name);
+    @if (value) |v| {
+        return v;
+    }
+    return fallback;
+}
+
+# Terminate with an arbitrary status. Does not run deferred cleanup.
+pub @func exit(code: i32): never {
+    c.exit(code);
+}

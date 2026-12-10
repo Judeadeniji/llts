@@ -21,8 +21,8 @@ fn showHelp(ctx: zli.CommandContext) !void {
     try ctx.command.printHelp();
 }
 
-pub fn build(stdout: anytype, stdin: anytype, gpa: std.mem.Allocator) !*zli.Command {
-    const root = try zli.Command.init(stdout, stdin, gpa, .{
+pub fn build(init_opts: zli.InitOptions) !*zli.Command {
+    const root = try zli.Command.init(init_opts, .{
         .name = "llts",
         .description = "LLTS — a general-purpose language",
         .version = version.VERSION,
@@ -31,14 +31,14 @@ pub fn build(stdout: anytype, stdin: anytype, gpa: std.mem.Allocator) !*zli.Comm
     try flags.addRunFlags(root);
     try root.addFlag(flags.version_flag);
 
-    const version_sub = try zli.Command.init(stdout, stdin, gpa, .{
+    const version_sub = try zli.Command.init(init_opts, .{
         .name = "version",
         .shortcut = "v",
         .description = "Show version information",
     }, version.versionCmd);
     try root.addCommand(version_sub);
 
-    const run_cmd = try zli.Command.init(stdout, stdin, gpa, .{
+    const run_cmd = try zli.Command.init(init_opts, .{
         .name = "run",
         .description = "Compile and run an LLTS source file natively",
     }, run.execute);
@@ -53,10 +53,11 @@ pub fn build(stdout: anytype, stdin: anytype, gpa: std.mem.Allocator) !*zli.Comm
         .description = "Arguments forwarded to the program",
         .required = false,
         .variadic = true,
+        .passthrough = false,
     });
     try root.addCommand(run_cmd);
 
-    const build_sub = try zli.Command.init(stdout, stdin, gpa, .{
+    const build_sub = try zli.Command.init(init_opts, .{
         .name = "build",
         .description = "Compile an LLTS source file to a native binary",
     }, build_cmd.execute);
@@ -75,7 +76,7 @@ pub fn build(stdout: anytype, stdin: anytype, gpa: std.mem.Allocator) !*zli.Comm
     });
     try root.addCommand(build_sub);
 
-    const emit_zig_sub = try zli.Command.init(stdout, stdin, gpa, .{
+    const emit_zig_sub = try zli.Command.init(init_opts, .{
         .name = "emit-zig",
         .description = "Emit runtime-driving Zig code from an LLTS source file",
     }, emit.execute);

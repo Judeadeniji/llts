@@ -8,7 +8,7 @@ Welcome to LLTS! This guide will walk you through setting up the LLTS toolchain,
 
 To build and run LLTS, you need:
 
-- **Zig 0.15.2 or newer**  
+- **Zig 0.17.1 or newer**  
   Verify your installed version:
   ```bash
   zig version

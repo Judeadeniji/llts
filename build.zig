@@ -23,7 +23,13 @@ fn installLibraryRoot(b: *std.Build) void {
 /// them at this build's installed library root via the env override — never
 /// bake that absolute path into the shipped `llts` binary.
 fn setTestLibHome(b: *std.Build, run: *std.Build.Step.Run) void {
-    run.setEnvironmentVariable("LLTS_HOME", b.getInstallPath(.prefix, "lib/llts"));
+    // Zig 0.17 no longer exposes the install prefix at configure time, so the
+    // tests use the default `zig-out` prefix (their cwd is the repo root).
+    run.setEnvironmentVariable("LLTS_HOME", "zig-out/lib/llts");
+    // Tests that run `llts` from another directory (e.g. /tmp) would otherwise
+    // resolve `zig` through the zvm shim, which has no `.zig-version` there and
+    // falls back to an older toolchain. Pin the test runs to this build's Zig.
+    run.setEnvironmentVariable("LLTS_ZIG_BIN", b.graph.zig_exe);
 }
 
 /// Builds each tool a second time in ReleaseSafe and registers the `release`
@@ -91,6 +97,16 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
     });
     llts_mod.link_libc = true;
+
+    const support_mod = b.createModule(.{
+        .root_source_file = b.path("tests/support.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{
+            .{ .name = "llts", .module = llts_mod },
+        },
+    });
+    support_mod.link_libc = true;
     installLibraryRoot(b);
 
     const exe = b.addExecutable(.{
@@ -125,9 +141,7 @@ pub fn build(b: *std.Build) void {
 
     const run_cmd = b.addRunArtifact(exe);
     run_cmd.step.dependOn(b.getInstallStep());
-    if (b.args) |args| {
-        run_cmd.addArgs(args);
-    }
+    run_cmd.addPassthruArgs();
     const run_step = b.step("run", "Run llts");
     run_step.dependOn(&run_cmd.step);
 
@@ -145,6 +159,9 @@ pub fn build(b: *std.Build) void {
             .root_source_file = b.path("tests/integration.zig"),
             .target = target,
             .optimize = optimize,
+            .imports = &.{
+                .{ .name = "support", .module = support_mod },
+            },
         }),
     });
     const run_integration = b.addRunArtifact(integration_tests);
@@ -157,6 +174,9 @@ pub fn build(b: *std.Build) void {
             .root_source_file = b.path("tests/lsp_e2e.zig"),
             .target = target,
             .optimize = optimize,
+            .imports = &.{
+                .{ .name = "support", .module = support_mod },
+            },
         }),
     });
     const run_lsp_e2e = b.addRunArtifact(lsp_e2e_tests);
@@ -202,6 +222,7 @@ pub fn build(b: *std.Build) void {
             .optimize = optimize,
             .imports = &.{
                 .{ .name = "llts", .module = llts_mod },
+                .{ .name = "support", .module = support_mod },
             },
         }),
     });
@@ -222,6 +243,7 @@ pub fn build(b: *std.Build) void {
             .optimize = optimize,
             .imports = &.{
                 .{ .name = "llts", .module = llts_mod },
+                .{ .name = "support", .module = support_mod },
             },
         }),
         .filters = if (test_filter) |f| b.dupeStrings(&.{f}) else &.{},

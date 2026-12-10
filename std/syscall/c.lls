@@ -772,6 +772,8 @@ pub @const $EPOLLHUP: u32 = 16;
 
 # Working directory and path resolution
 pub @extern "c" @func getcwd(buf: *u8, size: usize): ?c_str;
+# Environment lookup. The returned pointer borrows libc's environment storage.
+pub @extern "c" @func getenv(name: c_str): ?c_str;
 pub @extern "c" @func realpath(path: c_str, resolved: ?*u8): ?c_str;
 pub @extern "c" @func readlink(path: c_str, buf: *u8, bufsiz: usize): isize;
 pub @extern "c" @func readlinkat(dirfd: i32, path: c_str, buf: *u8, bufsiz: usize): isize;

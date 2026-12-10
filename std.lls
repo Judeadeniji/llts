@@ -15,6 +15,7 @@ pub @const $buffer = @import("buffer");
 pub @const $string = @import("string");
 pub @const $fmt = @import("fmt");
 pub @const $io = @import("io");
+pub @const $process = @import("process");
 pub @const $log = @import("log");
 pub @const $slog = @import("slog");
 pub @const $syscall = @import("syscall");

@@ -21,6 +21,7 @@ const binding_facts = @import("analyze/binding_facts.zig");
 const escape_facts = @import("analyze/escape.zig");
 const recycle_facts = @import("analyze/recycle.zig");
 const range_facts = @import("analyze/range.zig");
+const alloc_facts = @import("analyze/alloc_facts.zig");
 
 pub const CompileOptions = struct {
     debug: bool = true,
@@ -103,6 +104,8 @@ pub fn analyze(
     try escape_facts.analyze(&state, doc);
     try recycle_facts.analyze(&state, doc);
     try range_facts.analyze(&state, doc);
+    // Needs the resolved call targets recorded by typecheck.
+    try alloc_facts.analyze(&state);
 
     return state;
 }

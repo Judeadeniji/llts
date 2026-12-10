@@ -24,6 +24,8 @@ pub const EmitZigOptions = struct {
     zig_bin: []const u8 = "zig",
     /// Target triple for native compilation (e.g. x86_64-linux, aarch64-macos).
     target: ?[]const u8 = null,
+    /// Tune for the build host (`-mcpu=native`). Only valid without a target.
+    native_cpu: bool = false,
     /// Optimization mode passed to `zig build-exe` (e.g. "ReleaseFast", "ReleaseSmall", "Debug").
     zig_optimize: ?[]const u8 = null,
     /// What output format to emit.
@@ -70,7 +72,7 @@ pub fn emitZigCode(
     allocator: std.mem.Allocator,
     path: []const u8,
     source: []const u8,
-    writer: anytype,
+    writer: *std.Io.Writer,
     options: EmitZigOptions,
 ) !void {
     var coll = collector_mod.Collector.init(allocator, options.max_errors orelse collector_mod.getDefaultCap());
@@ -170,7 +172,7 @@ fn resolveNativeCacheDir(allocator: std.mem.Allocator) !?[]u8 {
             defer allocator.free(base);
             break :blk try std.fs.path.join(allocator, &.{ base, "llts-native-cache" });
         }
-        if (std.fs.accessAbsolute("/tmp", .{})) |_| {
+        if (io.sys.accessAbsolute("/tmp")) |_| {
             break :blk try std.fs.path.join(allocator, &.{ "/tmp", "llts-native-cache" });
         } else |_| {}
         if (try nonEmptyEnv(allocator, "XDG_CACHE_HOME")) |base| {
@@ -184,19 +186,16 @@ fn resolveNativeCacheDir(allocator: std.mem.Allocator) !?[]u8 {
         return null;
     };
     errdefer allocator.free(dir);
-    std.fs.cwd().makePath(dir) catch {};
+    io.sys.makePath(dir) catch {};
     return dir;
 }
 
 /// Read an environment variable, treating unset and empty alike (`TMPDIR=` must
 /// not turn the cache path into a relative directory inside the cwd).
 fn nonEmptyEnv(allocator: std.mem.Allocator, name: []const u8) !?[]u8 {
-    const value = std.process.getEnvVarOwned(allocator, name) catch return null;
-    if (value.len == 0) {
-        allocator.free(value);
-        return null;
-    }
-    return value;
+    const value = io.sys.getenv(name) orelse return null;
+    if (value.len == 0) return null;
+    return try allocator.dupe(u8, value);
 }
 
 /// Whether the caller already chose a cache directory through `zig_args`.
@@ -214,12 +213,12 @@ const StagedUnit = struct {
     /// Exclusive lock on `<dir>/.lock`, held for the build's lifetime. The OS
     /// releases it if the process dies, which is how a later run tells an
     /// abandoned unit from one an active build is still using.
-    lock: ?std.fs.File = null,
+    lock: ?std.Io.File = null,
 
     fn cleanup(self: @This(), allocator: std.mem.Allocator) void {
         // Close the lock before deleting: Windows refuses to remove an open file.
-        if (self.lock) |file| file.close();
-        std.fs.deleteTreeAbsolute(self.dir) catch {};
+        if (self.lock) |file| file.close(io.sys.io());
+        io.sys.deleteTreeAbsolute(self.dir) catch {};
         allocator.free(self.path);
         allocator.free(self.dir);
     }
@@ -238,11 +237,11 @@ const STALE_UNIT_NS: i128 = 24 * std.time.ns_per_hour;
 /// its lock file. Any error (permissions, races with cleanup) skips the entry:
 /// leaving one directory behind is always better than deleting a live one.
 fn sweepAbandonedUnits(abs_cache: []const u8) void {
-    var dir = std.fs.openDirAbsolute(abs_cache, .{ .iterate = true }) catch return;
-    defer dir.close();
+    var dir = std.Io.Dir.openDirAbsolute(io.sys.io(), abs_cache, .{ .iterate = true }) catch return;
+    defer dir.close(io.sys.io());
 
     var it = dir.iterate();
-    while (it.next() catch return) |entry| {
+    while (it.next(io.sys.io()) catch return) |entry| {
         if (entry.kind != .directory) continue;
         if (!std.mem.startsWith(u8, entry.name, "unit-")) continue;
 
@@ -250,29 +249,30 @@ fn sweepAbandonedUnits(abs_cache: []const u8) void {
         const lock_sub = std.fmt.bufPrint(&sub_buf, "{s}/.lock", .{entry.name}) catch continue;
 
         const abandoned = blk: {
-            const lock = dir.openFile(lock_sub, .{ .mode = .read_write }) catch |err| switch (err) {
+            const lock = dir.openFile(io.sys.io(), lock_sub, .{ .mode = .read_write }) catch |err| switch (err) {
                 error.FileNotFound => break :blk unitOlderThan(dir, entry.name),
                 else => break :blk false,
             };
-            defer lock.close();
+            defer lock.close(io.sys.io());
 
-            const acquired = lock.tryLock(.exclusive) catch |err| switch (err) {
+            const acquired = lock.tryLock(io.sys.io(), .exclusive) catch |err| switch (err) {
                 // No lock support on this filesystem: fall back to age.
-                error.FileLocksNotSupported => break :blk unitOlderThan(dir, entry.name),
+                error.FileLocksUnsupported => break :blk unitOlderThan(dir, entry.name),
                 else => break :blk false,
             };
             if (!acquired) break :blk false; // an active build holds it
-            lock.unlock();
+            lock.unlock(io.sys.io());
             break :blk true;
         };
-        if (abandoned) dir.deleteTree(entry.name) catch {};
+        if (abandoned) dir.deleteTree(io.sys.io(), entry.name) catch {};
     }
 }
 
-fn unitOlderThan(dir: std.fs.Dir, name: []const u8) bool {
-    const stat = dir.statFile(name) catch return false;
-    if (stat.mtime == 0) return false;
-    return std.time.nanoTimestamp() - stat.mtime > STALE_UNIT_NS;
+fn unitOlderThan(dir: std.Io.Dir, name: []const u8) bool {
+    const stat = dir.statFile(io.sys.io(), name, .{}) catch return false;
+    const mtime: i128 = @as(i128, stat.mtime.nanoseconds);
+    if (mtime == 0) return false;
+    return io.sys.nanoTimestamp() - mtime > STALE_UNIT_NS;
 }
 
 /// Write `source` to a unique directory under the native cache.
@@ -289,7 +289,7 @@ fn stageNativeUnit(allocator: std.mem.Allocator, source: []const u8) !StagedUnit
     };
     defer allocator.free(cache);
 
-    const abs_cache = std.fs.cwd().realpathAlloc(allocator, cache) catch |err| {
+    const abs_cache = io.sys.realPathAlloc(allocator, cache) catch |err| {
         std.debug.print("error: cannot resolve native build directory '{s}': {s}\n", .{ cache, @errorName(err) });
         diag.markEmitted();
         return error.NativeBuildFailed;
@@ -299,9 +299,9 @@ fn stageNativeUnit(allocator: std.mem.Allocator, source: []const u8) !StagedUnit
     // Reclaim units left behind by interrupted runs before adding another.
     sweepAbandonedUnits(abs_cache);
 
-    const dir = try std.fmt.allocPrint(allocator, "{s}/unit-{x}", .{ abs_cache, std.crypto.random.int(u64) });
+    const dir = try std.fmt.allocPrint(allocator, "{s}/unit-{x}", .{ abs_cache, io.sys.randomInt(u64) });
     errdefer allocator.free(dir);
-    std.fs.cwd().makePath(dir) catch |err| {
+    io.sys.makePath(dir) catch |err| {
         std.debug.print("error: cannot create native build directory '{s}': {s}\n", .{ dir, @errorName(err) });
         diag.markEmitted();
         return error.NativeBuildFailed;
@@ -309,41 +309,41 @@ fn stageNativeUnit(allocator: std.mem.Allocator, source: []const u8) !StagedUnit
 
     const path = try std.fmt.allocPrint(allocator, "{s}/unit.zig", .{dir});
     errdefer allocator.free(path);
-    const file = std.fs.createFileAbsolute(path, .{}) catch |err| {
-        std.fs.deleteTreeAbsolute(dir) catch {};
+    const file = io.sys.createFileAbsolute(path) catch |err| {
+        io.sys.deleteTreeAbsolute(dir) catch {};
         std.debug.print("error: cannot write native build file '{s}': {s}\n", .{ path, @errorName(err) });
         diag.markEmitted();
         return error.NativeBuildFailed;
     };
-    file.writeAll(source) catch |err| {
-        file.close();
-        std.fs.deleteTreeAbsolute(dir) catch {};
+    file.writeStreamingAll(io.sys.io(), source) catch |err| {
+        file.close(io.sys.io());
+        io.sys.deleteTreeAbsolute(dir) catch {};
         std.debug.print("error: cannot write native build file '{s}': {s}\n", .{ path, @errorName(err) });
         diag.markEmitted();
         return error.NativeBuildFailed;
     };
-    file.close();
+    file.close(io.sys.io());
 
     // Publish liveness last: a sweep that sees no lock file uses the age
     // fallback, so it cannot delete this unit while it is being set up.
-    var lock_file: ?std.fs.File = null;
+    var lock_file: ?std.Io.File = null;
     const lock_path = try std.fmt.allocPrint(allocator, "{s}/.lock", .{dir});
     defer allocator.free(lock_path);
-    if (std.fs.createFileAbsolute(lock_path, .{ .read = true })) |lock| {
-        if (lock.tryLock(.exclusive)) |held| {
+    if (std.Io.Dir.createFileAbsolute(io.sys.io(), lock_path, .{ .read = true })) |lock| {
+        if (lock.tryLock(io.sys.io(), .exclusive)) |held| {
             if (held) {
                 lock_file = lock;
             } else {
-                lock.close();
+                lock.close(io.sys.io());
                 // No lock of our own: drop the marker so a sweep falls back to
                 // the age check instead of deleting this live unit.
-                std.fs.deleteFileAbsolute(lock_path) catch {};
+                std.Io.Dir.deleteFileAbsolute(io.sys.io(), lock_path) catch {};
             }
         } else |_| {
-            lock.close();
+            lock.close(io.sys.io());
             // A transient lock error must not leave an unheld `.lock` behind:
             // a sweep that can lock it would treat the unit as abandoned.
-            std.fs.deleteFileAbsolute(lock_path) catch {};
+            std.Io.Dir.deleteFileAbsolute(io.sys.io(), lock_path) catch {};
         }
     } else |_| {}
 
@@ -353,7 +353,7 @@ fn stageNativeUnit(allocator: std.mem.Allocator, source: []const u8) !StagedUnit
 /// Absolute path of the runtime root file. Zig's `-Mrt` needs a path that does
 /// not depend on the directory the generated unit happens to occupy.
 fn resolveRuntimeFile(allocator: std.mem.Allocator, path: []const u8) ![]u8 {
-    if (std.fs.cwd().realpathAlloc(allocator, path)) |abs| {
+    if (io.sys.realPathAlloc(allocator, path)) |abs| {
         return abs;
     } else |_| {}
     // Default relative path when the compiler is invoked outside the checkout.
@@ -379,6 +379,10 @@ fn appendModuleSettings(
     if (options.zig_optimize) |mode| {
         try args.append(allocator, "-O");
         try args.append(allocator, mode);
+    }
+    if (options.native_cpu and options.target == null) {
+        try args.append(allocator, "-mcpu");
+        try args.append(allocator, "native");
     }
     try args.append(allocator, "-lc");
 }
@@ -422,10 +426,10 @@ pub fn compileNativeBinary(
     out_binary_path: []const u8,
     options: EmitZigOptions,
 ) !void {
-    var out: std.ArrayList(u8) = .empty;
-    defer out.deinit(allocator);
+    var out: std.Io.Writer.Allocating = .init(allocator);
+    defer out.deinit();
 
-    try emitZigCode(allocator, path, source, out.writer(allocator), options);
+    try emitZigCode(allocator, path, source, &out.writer, options);
 
     switch (options.emit_mode) {
         .bin, .asm_code, .llvm_ir, .llvm_bc, .c_header, .docs, .implib => {},
@@ -436,7 +440,7 @@ pub fn compileNativeBinary(
         },
     }
 
-    var staged = try stageNativeUnit(allocator, out.items);
+    var staged = try stageNativeUnit(allocator, out.writer.buffer[0..out.writer.end]);
     defer staged.cleanup(allocator);
     const runtime_path = try resolveRuntimeFile(allocator, options.runtime_path);
     defer allocator.free(runtime_path);
@@ -482,10 +486,13 @@ pub fn compileNativeBinary(
         progressBeginWaiting(options, "compiling");
         defer progressEnd(options);
 
-        var child = std.process.Child.init(args.items, allocator);
-        child.stdout_behavior = .Ignore;
-        child.stderr_behavior = .Pipe;
-        child.spawn() catch |err| {
+        var child = std.process.spawn(io.sys.io(), .{
+            .argv = args.items,
+            .stdin = .inherit,
+            .stdout = .ignore,
+            .stderr = .pipe,
+        }) catch |err| {
+            progressEnd(options);
             std.debug.print("error: failed to run '{s}': {s} (set --zig-bin or LLTS_ZIG_BIN)\n", .{
                 options.zig_bin,
                 @errorName(err),
@@ -493,23 +500,28 @@ pub fn compileNativeBinary(
             diag.markEmitted();
             return error.NativeBuildFailed;
         };
-        const zig_stderr = child.stderr.?.readToEndAlloc(allocator, 8 * 1024 * 1024) catch {
-            _ = child.wait() catch {};
+        var zig_stderr_buf: [8192]u8 = undefined;
+        var zig_stderr_reader = child.stderr.?.readerStreaming(io.sys.io(), &zig_stderr_buf);
+        const zig_stderr = zig_stderr_reader.interface.allocRemaining(allocator, .limited(8 * 1024 * 1024)) catch {
+            _ = child.wait(io.sys.io()) catch {};
+            progressEnd(options);
             std.debug.print("error: failed to read zig build output\n", .{});
             diag.markEmitted();
             return error.NativeBuildFailed;
         };
         defer allocator.free(zig_stderr);
-        const term = child.wait() catch |err| {
+        const term = child.wait(io.sys.io()) catch |err| {
+            progressEnd(options);
             std.debug.print("error: waiting for zig failed: {s}\n", .{@errorName(err)});
             diag.markEmitted();
             return error.NativeBuildFailed;
         };
         switch (term) {
-            .Exited => |code| if (code == 0) break :blk true,
+            .exited => |code| if (code == 0) break :blk true,
             else => {},
         }
-        try reportNativeBuildFailure(allocator, path, source, out.items, staged.path, zig_stderr);
+        progressEnd(options);
+        try reportNativeBuildFailure(allocator, path, source, out.writer.buffer[0..out.writer.end], staged.path, zig_stderr);
         diag.markEmitted();
         break :blk false;
     };
@@ -526,12 +538,12 @@ pub fn runNativeBinary(
     script_args: []const []const u8,
     options: EmitZigOptions,
 ) !u8 {
-    var out: std.ArrayList(u8) = .empty;
-    defer out.deinit(allocator);
+    var out: std.Io.Writer.Allocating = .init(allocator);
+    defer out.deinit();
 
-    try emitZigCode(allocator, path, source, out.writer(allocator), options);
+    try emitZigCode(allocator, path, source, &out.writer, options);
 
-    var staged = try stageNativeUnit(allocator, out.items);
+    var staged = try stageNativeUnit(allocator, out.writer.buffer[0..out.writer.end]);
     defer staged.cleanup(allocator);
     const runtime_path = try resolveRuntimeFile(allocator, options.runtime_path);
     defer allocator.free(runtime_path);
@@ -564,10 +576,13 @@ pub fn runNativeBinary(
         progressBeginWaiting(options, "compiling");
         defer progressEnd(options);
 
-        var child = std.process.Child.init(build_args.items, allocator);
-        child.stdout_behavior = .Ignore;
-        child.stderr_behavior = .Pipe;
-        child.spawn() catch |err| {
+        var child = std.process.spawn(io.sys.io(), .{
+            .argv = build_args.items,
+            .stdin = .inherit,
+            .stdout = .ignore,
+            .stderr = .pipe,
+        }) catch |err| {
+            progressEnd(options);
             std.debug.print("error: failed to run '{s}': {s} (set --zig-bin or LLTS_ZIG_BIN)\n", .{
                 options.zig_bin,
                 @errorName(err),
@@ -575,23 +590,28 @@ pub fn runNativeBinary(
             diag.markEmitted();
             return error.NativeBuildFailed;
         };
-        const zig_stderr = child.stderr.?.readToEndAlloc(allocator, 8 * 1024 * 1024) catch {
-            _ = child.wait() catch {};
+        var zig_stderr_buf: [8192]u8 = undefined;
+        var zig_stderr_reader = child.stderr.?.readerStreaming(io.sys.io(), &zig_stderr_buf);
+        const zig_stderr = zig_stderr_reader.interface.allocRemaining(allocator, .limited(8 * 1024 * 1024)) catch {
+            _ = child.wait(io.sys.io()) catch {};
+            progressEnd(options);
             std.debug.print("error: failed to read zig build output\n", .{});
             diag.markEmitted();
             return error.NativeBuildFailed;
         };
         defer allocator.free(zig_stderr);
-        const term = child.wait() catch |err| {
+        const term = child.wait(io.sys.io()) catch |err| {
+            progressEnd(options);
             std.debug.print("error: waiting for zig failed: {s}\n", .{@errorName(err)});
             diag.markEmitted();
             return error.NativeBuildFailed;
         };
         switch (term) {
-            .Exited => |c| if (c == 0) break :blk true,
+            .exited => |c| if (c == 0) break :blk true,
             else => {},
         }
-        try reportNativeBuildFailure(allocator, path, source, out.items, staged.path, zig_stderr);
+        progressEnd(options);
+        try reportNativeBuildFailure(allocator, path, source, out.writer.buffer[0..out.writer.end], staged.path, zig_stderr);
         diag.markEmitted();
         break :blk false;
     };
@@ -608,11 +628,12 @@ pub fn runNativeBinary(
 
         // Always pipe both streams so INFO/print cannot glue onto `… running`
         // (`zig run` used to let the program inherit the real tty).
-        var child = std.process.Child.init(run_argv.items, allocator);
-        child.stdin_behavior = .Inherit;
-        child.stdout_behavior = .Pipe;
-        child.stderr_behavior = .Pipe;
-        child.spawn() catch |err| {
+        var child = std.process.spawn(io.sys.io(), .{
+            .argv = run_argv.items,
+            .stdin = .inherit,
+            .stdout = .pipe,
+            .stderr = .pipe,
+        }) catch |err| {
             std.debug.print("error: failed to exec '{s}': {s}\n", .{ bin_path, @errorName(err) });
             diag.markEmitted();
             return error.NativeBuildFailed;
@@ -630,23 +651,23 @@ pub fn runNativeBinary(
         if (stdout_thread) |t| t.join();
         if (stderr_thread) |t| t.join();
 
-        const term = child.wait() catch |err| {
+        const term = child.wait(io.sys.io()) catch |err| {
             std.debug.print("error: waiting for program failed: {s}\n", .{@errorName(err)});
             diag.markEmitted();
             return error.NativeBuildFailed;
         };
 
         break :blk switch (term) {
-            .Exited => |c| c,
-            .Signal => |sig| sig: {
+            .exited => |c| c,
+            .signal => |sig| sig: {
                 io.printStderr("Error: native program terminated by signal {d}\n", .{sig});
                 break :sig 1;
             },
-            .Stopped => |sig| sig: {
+            .stopped => |sig| sig: {
                 io.printStderr("Error: native program stopped by signal {d}\n", .{sig});
                 break :sig 1;
             },
-            .Unknown => |c| unk: {
+            .unknown => |c| unk: {
                 io.printStderr("Error: native program ended with status {d}\n", .{c});
                 break :unk 1;
             },
@@ -656,10 +677,10 @@ pub fn runNativeBinary(
     return code;
 }
 
-fn forwardProgramStream(progress: ?*io.Progress, file: std.fs.File, to_stdout: bool) void {
+fn forwardProgramStream(progress: ?*io.Progress, file: std.Io.File, to_stdout: bool) void {
     var buf: [8192]u8 = undefined;
     while (true) {
-        const n = file.read(buf[0..]) catch break;
+        const n = file.readStreaming(io.sys.io(), &.{buf[0..]}) catch break;
         if (n == 0) break;
         if (progress) |p| p.noteProgramOutput();
         if (to_stdout) {
@@ -708,7 +729,7 @@ fn findGeneratedSite(zig_source: []const u8, zig_line: u32) ?GeneratedSite {
     while (lines.next()) |raw| {
         n += 1;
         if (n > zig_line) break;
-        const line = std.mem.trimLeft(u8, raw, " \t");
+        const line = std.mem.trimStart(u8, raw, " \t");
         if (!std.mem.startsWith(u8, line, prefix)) continue;
         const body = line[prefix.len..];
         const first = std.mem.indexOfScalar(u8, body, ' ') orelse continue;
@@ -716,7 +737,7 @@ fn findGeneratedSite(zig_source: []const u8, zig_line: u32) ?GeneratedSite {
         const second = first + 1 + second_rel;
         const line_no = std.fmt.parseInt(u32, body[0..first], 10) catch continue;
         const col_no = std.fmt.parseInt(u32, body[first + 1 .. second], 10) catch continue;
-        const file = std.mem.trimRight(u8, body[second + 1 ..], " \t\r");
+        const file = std.mem.trimEnd(u8, body[second + 1 ..], " \t\r");
         if (file.len == 0) continue;
         found = .{ .line = line_no, .column = col_no, .file = file };
     }
@@ -770,7 +791,7 @@ fn reportNativeBuildFailure(
         report.reportSourceErrorWithFrame(path, source, site.line, site.column, message, if (asm_error) "@asm" else "<native>");
         return;
     }
-    const site_source = std.fs.cwd().readFileAlloc(allocator, site.file, 1024 * 1024) catch "";
+    const site_source = io.sys.readFileAlloc(allocator, site.file, 1024 * 1024) catch "";
     defer if (site_source.len > 0) allocator.free(site_source);
     report.reportSourceErrorWithFrame(site.file, site_source, site.line, site.column, message, if (asm_error) "@asm" else "<native>");
 }

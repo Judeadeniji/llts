@@ -22,26 +22,26 @@ pub fn wantProgress(ctx: zli.CommandContext) bool {
 /// Maximum collected compile errors before suppressing the rest.
 /// `0` means unlimited; defaults to 100.
 pub fn getMaxErrors(allocator: std.mem.Allocator, ctx: zli.CommandContext) usize {
+    _ = allocator;
     const flag_val = ctx.flag("max-errors", []const u8);
     if (flag_val.len > 0) {
         if (std.fmt.parseInt(usize, flag_val, 10)) |v| return v else |_| {}
     }
-    if (std.process.getEnvVarOwned(allocator, "LLTS_MAX_ERRORS")) |env_val| {
-        defer allocator.free(env_val);
+    if (io.sys.getenv("LLTS_MAX_ERRORS")) |env_val| {
         if (std.fmt.parseInt(usize, env_val, 10)) |v| return v else |_| {}
-    } else |_| {}
+    }
     return 100;
 }
 
 pub fn getComptimeMaxLoopIterations(allocator: std.mem.Allocator, ctx: zli.CommandContext) ?usize {
+    _ = allocator;
     const flag_val = ctx.flag("comptime-max-loop-iterations", []const u8);
     if (flag_val.len > 0) {
         if (std.fmt.parseInt(usize, flag_val, 10)) |v| return v else |_| {}
     }
-    if (std.process.getEnvVarOwned(allocator, "LLTS_COMPTIME_MAX_LOOP_ITERATIONS")) |env_val| {
-        defer allocator.free(env_val);
+    if (io.sys.getenv("LLTS_COMPTIME_MAX_LOOP_ITERATIONS")) |env_val| {
         if (std.fmt.parseInt(usize, env_val, 10)) |v| return v else |_| {}
-    } else |_| {}
+    }
     return null;
 }
 
@@ -50,12 +50,14 @@ pub fn getComptimeMaxLoopIterations(allocator: std.mem.Allocator, ctx: zli.Comma
 pub fn getZigBin(allocator: std.mem.Allocator, ctx: zli.CommandContext) ![]u8 {
     const flag_val = ctx.flag("zig-bin", []const u8);
     if (flag_val.len > 0) return try allocator.dupe(u8, flag_val);
-    if (std.process.getEnvVarOwned(allocator, "LLTS_ZIG_BIN")) |env_val| {
-        return env_val;
-    } else |_| {}
+    if (io.sys.getenv("LLTS_ZIG_BIN")) |env_val| {
+        return try allocator.dupe(u8, env_val);
+    }
     return try allocator.dupe(u8, "zig");
 }
 
+/// `null` leaves Zig's own default, which is `Debug`. Development builds keep
+/// the traced debug lowering; opt into an optimized mode for shipping.
 pub fn getOptimize(ctx: zli.CommandContext) ?[]const u8 {
     const opt_val = ctx.flag("optimize", []const u8);
     if (opt_val.len > 0) return opt_val;
@@ -63,10 +65,29 @@ pub fn getOptimize(ctx: zli.CommandContext) ?[]const u8 {
     return null;
 }
 
+/// Whether to emit the debug lowering (line tracing, site markers). This is
+/// the default; it is disabled by `--release` and by any non-`Debug` `-O` mode.
+pub fn getDebug(ctx: zli.CommandContext) bool {
+    if (ctx.flag("release", bool)) return false;
+    const opt_val = ctx.flag("optimize", []const u8);
+    if (opt_val.len > 0) return std.mem.eql(u8, opt_val, "Debug");
+    return true;
+}
+
 pub fn getTarget(ctx: zli.CommandContext) ?[]const u8 {
     const flag_val = ctx.flag("target", []const u8);
     if (flag_val.len > 0) return flag_val;
     return null;
+}
+
+/// `--native-cpu` asks Zig to tune for the build host. It cannot be combined
+/// with a cross-compilation target, where "native" would be the wrong CPU.
+pub fn getNativeCpu(ctx: zli.CommandContext) bool {
+    const enabled = ctx.flag("native-cpu", bool);
+    if (enabled and getTarget(ctx) != null) {
+        failExit("--native-cpu cannot be combined with --target", .{});
+    }
+    return enabled;
 }
 
 /// Path to the runtime root. Prefer `--runtime-path`, else locate it from
@@ -134,10 +155,9 @@ fn collectZigArgs(allocator: std.mem.Allocator, ctx: zli.CommandContext, include
         args.deinit(allocator);
     }
 
-    if (std.process.getEnvVarOwned(allocator, "LLTS_ZIG_ARGS")) |env_val| {
-        defer allocator.free(env_val);
+    if (io.sys.getenv("LLTS_ZIG_ARGS")) |env_val| {
         try appendSplitTokens(allocator, &args, env_val);
-    } else |_| {}
+    }
 
     const flag_val = ctx.flag("zig-args", []const u8);
     if (flag_val.len > 0) {
@@ -177,7 +197,7 @@ pub fn reason(err: anyerror) []const u8 {
 }
 
 pub fn readSourceOrExit(allocator: std.mem.Allocator, path: []const u8) []const u8 {
-    return std.fs.cwd().readFileAlloc(allocator, path, 16 * 1024 * 1024) catch |err| {
+    return io.sys.readFileAlloc(allocator, path, 16 * 1024 * 1024) catch |err| {
         failExit("Cannot read \"{s}\": {s}", .{ path, reason(err) });
     };
 }

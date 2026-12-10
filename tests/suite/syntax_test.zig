@@ -3,6 +3,7 @@
 
 const std = @import("std");
 const helpers = @import("helpers.zig");
+const support = @import("support");
 
 const Case = struct {
     covers: []const []const u8,
@@ -413,7 +414,7 @@ fn freeIds(allocator: std.mem.Allocator, ids: []const []const u8) void {
 test "syntax: helper-only grammar coverage" {
     const allocator = std.testing.allocator;
 
-    const coverage_text = try std.fs.cwd().readFileAlloc(allocator, "tests/syntax/COVERAGE.md", 1024 * 1024);
+    const coverage_text = try support.readFileAlloc(allocator, "tests/syntax/COVERAGE.md", 1024 * 1024);
     defer allocator.free(coverage_text);
     const checklist = try parseChecklistIds(allocator, coverage_text);
     defer freeIds(allocator, checklist);

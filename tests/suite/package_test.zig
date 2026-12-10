@@ -4,6 +4,7 @@
 //! `tests/fixtures/packages/`.
 
 const std = @import("std");
+const support = @import("support");
 
 const CliResult = struct {
     stdout: []u8,
@@ -23,22 +24,8 @@ fn runCliOnFile(allocator: std.mem.Allocator, file: []const u8, argv: []const []
     try args.appendSlice(allocator, argv);
     try args.append(allocator, file);
 
-    var child = std.process.Child.init(args.items, allocator);
-    child.stdout_behavior = .Pipe;
-    child.stderr_behavior = .Pipe;
-    try child.spawn();
-
-    const stdout = try child.stdout.?.readToEndAlloc(allocator, 1024 * 1024);
-    errdefer allocator.free(stdout);
-    const stderr = try child.stderr.?.readToEndAlloc(allocator, 1024 * 1024);
-    errdefer allocator.free(stderr);
-
-    const term = try child.wait();
-    const code: u8 = switch (term) {
-        .Exited => |c| @intCast(c),
-        else => 1,
-    };
-    return .{ .stdout = stdout, .stderr = stderr, .code = code };
+    const res = try support.run(allocator, args.items);
+    return .{ .stdout = res.stdout, .stderr = res.stderr, .code = res.code };
 }
 
 fn expectContains(haystack: []const u8, needle: []const u8) !void {

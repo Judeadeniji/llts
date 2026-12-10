@@ -2,6 +2,7 @@ const std = @import("std");
 const llts = @import("llts");
 const state = @import("state.zig");
 const transport = @import("transport.zig");
+const sys = @import("llts").io.sys;
 const infer = @import("infer.zig");
 const resolve = @import("resolve.zig");
 const from_ast = llts.compiler.from_ast;
@@ -143,7 +144,7 @@ fn buildDiagnostics(server: *state.ServerState, ra: std.mem.Allocator, uri: []co
     return json_diags.items;
 }
 
-fn publishDiagnostics(server: *state.ServerState, stdout: std.posix.fd_t, ra: std.mem.Allocator, uri: []const u8) !void {
+fn publishDiagnostics(server: *state.ServerState, stdout: sys.fd_t, ra: std.mem.Allocator, uri: []const u8) !void {
     const diags = buildDiagnostics(server, ra, uri);
     try transport.sendNotification(ra, stdout, "textDocument/publishDiagnostics", .{
         .uri = uri,
@@ -154,12 +155,12 @@ fn publishDiagnostics(server: *state.ServerState, stdout: std.posix.fd_t, ra: st
 /// Publish diagnostics for every document whose debounce deadline has passed.
 /// Called from the main loop when poll times out. Uses its own short-lived
 /// arena so nothing accumulates between flushes.
-pub fn flushDueDiagnostics(server: *state.ServerState, stdout: std.posix.fd_t) void {
+pub fn flushDueDiagnostics(server: *state.ServerState, stdout: sys.fd_t) void {
     var arena = std.heap.ArenaAllocator.init(server.allocator);
     defer arena.deinit();
     const ra = arena.allocator();
 
-    const due = server.collectDueDiagnostics(ra, std.time.milliTimestamp()) catch return;
+    const due = server.collectDueDiagnostics(ra, sys.milliTimestamp()) catch return;
     for (due) |uri| {
         publishDiagnostics(server, stdout, ra, uri) catch {};
     }
@@ -176,7 +177,7 @@ const DiagObj = struct {
     tags: ?[]const u32 = null,
 };
 
-pub fn handleMessage(server: *state.ServerState, stdout: std.posix.fd_t, body: []const u8) !void {
+pub fn handleMessage(server: *state.ServerState, stdout: sys.fd_t, body: []const u8) !void {
     // Per-request arena: all JSON parsing and response formatting lives here
     // and is freed before the next message is read.
     var request_arena = std.heap.ArenaAllocator.init(server.allocator);
@@ -207,7 +208,7 @@ pub fn handleMessage(server: *state.ServerState, stdout: std.posix.fd_t, body: [
 
 fn dispatch(
     server: *state.ServerState,
-    stdout: std.posix.fd_t,
+    stdout: sys.fd_t,
     ra: std.mem.Allocator,
     method_str: []const u8,
     id: ?std.json.Value,
@@ -232,7 +233,7 @@ fn dispatch(
             try transport.sendResponse(ra, stdout, id.?, null);
         }
     } else if (std.mem.eql(u8, method_str, "exit")) {
-        std.posix.exit(0);
+        sys.exit(0);
     } else if (std.mem.eql(u8, method_str, "textDocument/didOpen")) {
         try handleDidOpen(server, stdout, ra, params);
     } else if (std.mem.eql(u8, method_str, "textDocument/didChange")) {
@@ -250,7 +251,7 @@ fn dispatch(
     // Unknown notifications (no id, incl. $/...) are ignored per spec.
 }
 
-fn handleDidOpen(server: *state.ServerState, stdout: std.posix.fd_t, ra: std.mem.Allocator, params: ?std.json.Value) !void {
+fn handleDidOpen(server: *state.ServerState, stdout: sys.fd_t, ra: std.mem.Allocator, params: ?std.json.Value) !void {
     const textDoc = getObject(params, "textDocument") orelse return;
     const uri = getString(textDoc, "uri") orelse return;
     const text = getString(textDoc, "text") orelse return;
@@ -258,7 +259,7 @@ fn handleDidOpen(server: *state.ServerState, stdout: std.posix.fd_t, ra: std.mem
     try publishDiagnostics(server, stdout, ra, uri);
 }
 
-fn handleDidChange(server: *state.ServerState, stdout: std.posix.fd_t, ra: std.mem.Allocator, params: ?std.json.Value) !void {
+fn handleDidChange(server: *state.ServerState, stdout: sys.fd_t, ra: std.mem.Allocator, params: ?std.json.Value) !void {
     // stdout is unused here: publishing is debounced via the main loop.
     _ = stdout;
     const textDoc = getObject(params, "textDocument") orelse return;
@@ -298,10 +299,10 @@ fn handleDidChange(server: *state.ServerState, stdout: std.posix.fd_t, ra: std.m
     try server.updateDocument(uri, current, version);
     // Trailing debounce: let rapid keystrokes settle before re-running
     // diagnostics. The main loop flushes due publishes when poll times out.
-    try server.scheduleDiagnostics(uri, std.time.milliTimestamp());
+    try server.scheduleDiagnostics(uri, sys.milliTimestamp());
 }
 
-fn handleDidClose(server: *state.ServerState, stdout: std.posix.fd_t, ra: std.mem.Allocator, params: ?std.json.Value) !void {
+fn handleDidClose(server: *state.ServerState, stdout: sys.fd_t, ra: std.mem.Allocator, params: ?std.json.Value) !void {
     const textDoc = getObject(params, "textDocument") orelse return;
     const uri = getString(textDoc, "uri") orelse return;
     // Clear stale diagnostics in the editor, then drop the document.
@@ -312,7 +313,7 @@ fn handleDidClose(server: *state.ServerState, stdout: std.posix.fd_t, ra: std.me
     server.removeDocument(uri);
 }
 
-fn handleHover(server: *state.ServerState, stdout: std.posix.fd_t, ra: std.mem.Allocator, id: ?std.json.Value, params: ?std.json.Value) !void {
+fn handleHover(server: *state.ServerState, stdout: sys.fd_t, ra: std.mem.Allocator, id: ?std.json.Value, params: ?std.json.Value) !void {
     if (id == null) return;
 
     var hover_value: []const u8 = "No basic type info found.";
@@ -556,7 +557,7 @@ fn wrapCode(ra: std.mem.Allocator, content: []const u8) []const u8 {
     return std.fmt.allocPrint(ra, "{s}llts\n{s}\n{s}", .{ fence, content, fence }) catch content;
 }
 
-fn handleDefinition(server: *state.ServerState, stdout: std.posix.fd_t, ra: std.mem.Allocator, id: ?std.json.Value, params: ?std.json.Value) !void {
+fn handleDefinition(server: *state.ServerState, stdout: sys.fd_t, ra: std.mem.Allocator, id: ?std.json.Value, params: ?std.json.Value) !void {
     if (id == null) return;
 
     const textDoc = getObject(params, "textDocument");

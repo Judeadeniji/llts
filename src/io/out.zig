@@ -1,8 +1,9 @@
 const std = @import("std");
+const sys = @import("sys.zig");
 
-/// Write all of `bytes` to stdout via posix (handles short writes / EINTR).
+/// Write all of `bytes` to stdout (handles short writes / EINTR).
 pub fn writeStdout(bytes: []const u8) void {
-    writeAll(std.posix.STDOUT_FILENO, bytes);
+    _ = sys.write(sys.STDOUT_FILENO, bytes) catch {};
 }
 
 /// When set, stderr output is appended here instead of reaching the terminal.
@@ -16,24 +17,13 @@ pub fn captureStderr(sink: ?*std.ArrayList(u8), allocator: std.mem.Allocator) vo
     stderr_sink = if (sink) |list| .{ .list = list, .allocator = allocator } else null;
 }
 
-/// Write all of `bytes` to stderr via posix (handles short writes / EINTR).
+/// Write all of `bytes` to stderr (handles short writes / EINTR).
 pub fn writeStderr(bytes: []const u8) void {
     if (stderr_sink) |sink| {
         sink.list.appendSlice(sink.allocator, bytes) catch {};
         return;
     }
-    writeAll(std.posix.STDERR_FILENO, bytes);
-}
-
-fn writeAll(fd: std.posix.fd_t, bytes: []const u8) void {
-    var remaining = bytes;
-    while (remaining.len > 0) {
-        const n = std.posix.write(fd, remaining) catch {
-            return;
-        };
-        if (n == 0) return;
-        remaining = remaining[n..];
-    }
+    _ = sys.write(sys.STDERR_FILENO, bytes) catch {};
 }
 
 fn formatToOwned(comptime fmt: []const u8, args: anytype) ?[]u8 {

@@ -6,7 +6,7 @@ const pipeline = @import("pipeline.zig");
 
 pub fn execute(ctx: zli.CommandContext) !void {
     common.setLogLevel(ctx);
-    const release = ctx.flag("release", bool);
+    const release = !common.getDebug(ctx);
     const flag_emit_zig = ctx.flag("emit-zig", bool);
     const flag_emit_asm = ctx.flag("emit-asm", bool);
     const emit_kind = ctx.flag("emit", []const u8);
@@ -27,6 +27,7 @@ pub fn execute(ctx: zli.CommandContext) !void {
     const zig_bin = try common.getZigBin(ctx.allocator, ctx);
     errdefer ctx.allocator.free(zig_bin);
     const target = common.getTarget(ctx);
+    const native_cpu = common.getNativeCpu(ctx);
     const opt = common.getOptimize(ctx);
     const runtime_path = try common.getRuntimePath(ctx.allocator, ctx);
     errdefer ctx.allocator.free(runtime_path);
@@ -49,6 +50,7 @@ pub fn execute(ctx: zli.CommandContext) !void {
             comptime_iters,
             zig_bin,
             target,
+            native_cpu,
             opt,
             runtime_path,
             zig_args,
@@ -74,6 +76,7 @@ pub fn execute(ctx: zli.CommandContext) !void {
             comptime_iters,
             zig_bin,
             target,
+            native_cpu,
             opt,
             runtime_path,
             zig_args,

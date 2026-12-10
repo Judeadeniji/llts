@@ -2,9 +2,10 @@
 //! Trap messages and semantics are part of the language contract (checked vs
 //! wrapping, `@divTrunc`/`@rem`, float `@mod`, wrapping `powi`, 0..63 shifts).
 //!
-//! Integer ops work on i64 bit patterns: typed ops widen to i128 for the
-//! checked/wrap decision, then return the low 64 bits for the emitter to cast
-//! to the target native type. Unadorned i64 ops are the `Width.i64` case.
+//! The emitter carries every integer operand as an i64 bit pattern. Width-typed
+//! ops reinterpret that carrier as the declared native type, operate there (so
+//! `u64` division/comparison and narrow overflow checks are exact), and return
+//! the result in the i64 carrier. Unadorned ops are the `Width.i64` case.
 
 const std = @import("std");
 const builtin = @import("builtin");
@@ -190,116 +191,278 @@ pub fn bnotWidth(width: Width, a: i64) i64 {
 }
 
 // --- Width-typed integer ops -----------------------------------------------
+//
+// Operands arrive as i64 carriers. Reinterpret the low bits as the declared
+// native type, do the operation there, and return the carrier again. This keeps
+// `u64` unsigned division/comparison exact and lets narrow checked ops use the
+// widest-fitting `@*WithOverflow` instead of a 128-bit round trip.
 
 pub const TypedKind = enum { add, sub, mul };
 
-/// Width-typed `+`/`-`/`*`. When `checked`, the wide (i128) result must fit
-/// the declared width or the op traps; when wrapping, the low bits are kept
-/// (two's complement), matching `+%`/`-%`/`*%` / `binArithTyped`.
-inline fn typedArith(kind: TypedKind, width: Width, a: i64, b: i64, checked: bool) ArithError!i64 {
-    // Fast path: i64/isize checked ops use @addWithOverflow directly.
-    if (width == .i64 or width == .isize) {
-        const op: ArithOp = switch (kind) {
-            .add => .add,
-            .sub => .sub,
-            .mul => .mul,
-        };
-        if (checked) return checkedI64(op, a, b);
-        return switch (kind) {
-            .add => a +% b,
-            .sub => a -% b,
-            .mul => a *% b,
-        };
-    }
-    // Widen to i128 so the true product/sum is representable, then either trap
-    // when it leaves the declared range or truncate for wrapping semantics.
-    const wide: i128 = switch (kind) {
-        .add => @as(i128, a) + @as(i128, b),
-        .sub => @as(i128, a) - @as(i128, b),
-        .mul => @as(i128, a) * @as(i128, b),
-    };
-    if (checked and !widths.i128Fits(width, wide)) {
-        const op: ArithOp = switch (kind) {
-            .add => .add,
-            .sub => .sub,
-            .mul => .mul,
-        };
-        return overflowFail(op, width.name());
-    }
-    // Wrapping: keep the low bits, then normalise to the declared width —
-    // sign-extend signed widths, zero-extend unsigned ones.
-    const low: i64 = @truncate(wide);
+/// The Zig integer type backing a concrete declared width.
+fn IntOf(comptime width: Width) type {
     return switch (width.concrete()) {
-        .i8 => @as(i64, @as(i8, @truncate(low))),
-        .i16 => @as(i64, @as(i16, @truncate(low))),
-        .i32 => @as(i64, @as(i32, @truncate(low))),
-        .i64, .isize => low,
-        .u1 => low & 1,
-        .u8 => @as(i64, @as(u8, @truncate(@as(u64, @bitCast(low))))),
-        .u16 => @as(i64, @as(u16, @truncate(@as(u64, @bitCast(low))))),
-        .u32 => @as(i64, @as(u32, @truncate(@as(u64, @bitCast(low))))),
-        .u64, .usize => low, // bit-preserving two's-complement pattern
+        .u1 => u1,
+        .u8 => u8,
+        .u16 => u16,
+        .u32 => u32,
+        .u64 => u64,
+        .i8 => i8,
+        .i16 => i16,
+        .i32 => i32,
+        .i64 => i64,
+        .isize, .usize => unreachable,
         .f32, .f64, .fsize => unreachable,
     };
 }
 
-inline fn provenArith(kind: TypedKind, width: Width, a: i64, b: i64) i64 {
-    if (builtin.mode == .Debug) {
+fn UnsignedOf(comptime bits: comptime_int) type {
+    return switch (bits) {
+        1 => u1,
+        8 => u8,
+        16 => u16,
+        32 => u32,
+        64 => u64,
+        else => unreachable,
+    };
+}
+
+inline fn isSignedInt(comptime T: type) bool {
+    return @typeInfo(T).int.signedness == .signed;
+}
+
+/// Reinterpret the low bits of an i64 carrier as `T`.
+inline fn toInt(comptime T: type, bits: i64) T {
+    const U = UnsignedOf(@bitSizeOf(T));
+    const low: U = @truncate(@as(u64, @bitCast(bits)));
+    return @bitCast(low);
+}
+
+/// Normalise `T` back to the i64 carrier: sign-extend signed widths,
+/// zero-extend unsigned ones, and bitcast 64-bit values.
+inline fn fromInt(comptime T: type, value: T) i64 {
+    if (comptime @bitSizeOf(T) == 64) {
+        return if (comptime isSignedInt(T)) @as(i64, value) else @bitCast(value);
+    }
+    return @intCast(value);
+}
+
+/// Width-typed `+`/`-`/`*`. When `checked`, overflow at the declared width
+/// traps; when wrapping, the low bits are kept (two's complement), matching
+/// `+%`/`-%`/`*%`.
+inline fn typedArith(
+    comptime kind: TypedKind,
+    comptime width: Width,
+    a: i64,
+    b: i64,
+    comptime checked: bool,
+) ArithError!i64 {
+    const T = IntOf(width);
+    const x = toInt(T, a);
+    const y = toInt(T, b);
+    switch (kind) {
+        .add => {
+            const r = @addWithOverflow(x, y);
+            if (checked and r[1] != 0) return overflowFail(.add, width.name());
+            return fromInt(T, r[0]);
+        },
+        .sub => {
+            const r = @subWithOverflow(x, y);
+            if (checked and r[1] != 0) return overflowFail(.sub, width.name());
+            return fromInt(T, r[0]);
+        },
+        .mul => {
+            const r = @mulWithOverflow(x, y);
+            if (checked and r[1] != 0) return overflowFail(.mul, width.name());
+            return fromInt(T, r[0]);
+        },
+    }
+}
+
+inline fn provenArith(comptime kind: TypedKind, comptime width: Width, a: i64, b: i64) i64 {
+    if (builtin.mode == .debug) {
+        const T = IntOf(width);
+        const x = toInt(T, a);
+        const y = toInt(T, b);
         const result = switch (kind) {
-            .add => @addWithOverflow(a, b),
-            .sub => @subWithOverflow(a, b),
-            .mul => @mulWithOverflow(a, b),
+            .add => @addWithOverflow(x, y),
+            .sub => @subWithOverflow(x, y),
+            .mul => @mulWithOverflow(x, y),
         };
-        if (result[1] != 0 or !widths.i64Fits(width, result[0])) {
-            @panic("native range proof violated");
-        }
+        if (result[1] != 0) @panic("native range proof violated");
+        return fromInt(T, result[0]);
     }
     return typedArith(kind, width, a, b, false) catch unreachable;
 }
 
 /// Arithmetic whose statically inferred result interval fits `width`.
 /// Debug builds verify the proof; optimized builds execute one wrapping op.
-pub inline fn addProven(width: Width, a: i64, b: i64) i64 {
+pub inline fn addProven(comptime width: Width, a: i64, b: i64) i64 {
     return provenArith(.add, width, a, b);
 }
 
-pub inline fn subProven(width: Width, a: i64, b: i64) i64 {
+pub inline fn subProven(comptime width: Width, a: i64, b: i64) i64 {
     return provenArith(.sub, width, a, b);
 }
 
-pub inline fn mulProven(width: Width, a: i64, b: i64) i64 {
+pub inline fn mulProven(comptime width: Width, a: i64, b: i64) i64 {
     return provenArith(.mul, width, a, b);
 }
 
-pub inline fn addChecked(width: Width, a: i64, b: i64) ArithError!i64 {
+pub inline fn addChecked(comptime width: Width, a: i64, b: i64) ArithError!i64 {
     return typedArith(.add, width, a, b, true);
 }
 
-pub inline fn addWrapped(width: Width, a: i64, b: i64) i64 {
+pub inline fn addWrapped(comptime width: Width, a: i64, b: i64) i64 {
     return typedArith(.add, width, a, b, false) catch unreachable;
 }
 
-pub inline fn subChecked(width: Width, a: i64, b: i64) ArithError!i64 {
+pub inline fn subChecked(comptime width: Width, a: i64, b: i64) ArithError!i64 {
     return typedArith(.sub, width, a, b, true);
 }
 
-pub inline fn subWrapped(width: Width, a: i64, b: i64) i64 {
+pub inline fn subWrapped(comptime width: Width, a: i64, b: i64) i64 {
     return typedArith(.sub, width, a, b, false) catch unreachable;
 }
 
-pub inline fn mulChecked(width: Width, a: i64, b: i64) ArithError!i64 {
+pub inline fn mulChecked(comptime width: Width, a: i64, b: i64) ArithError!i64 {
     return typedArith(.mul, width, a, b, true);
 }
 
-pub inline fn mulWrapped(width: Width, a: i64, b: i64) i64 {
+pub inline fn mulWrapped(comptime width: Width, a: i64, b: i64) i64 {
     return typedArith(.mul, width, a, b, false) catch unreachable;
 }
 
-/// Typed `<`: exact i64 comparison, width unused for the raw comparison
-/// itself.
-pub inline fn ltWidth(width: Width, a: i64, b: i64) bool {
-    _ = width;
-    return a < b;
+/// Width-typed truncating division. Unsigned widths divide unsigned (so
+/// `u64` above `maxInt(i64)` is handled exactly); signed widths trap on
+/// `minInt(T) / -1`, which has no result in `T`.
+pub inline fn divWidth(comptime width: Width, a: i64, b: i64) ArithError!i64 {
+    const T = IntOf(width);
+    const x = toInt(T, a);
+    const y = toInt(T, b);
+    if (y == 0) return io.failMsg("Division by zero");
+    if (comptime isSignedInt(T)) {
+        if (x == std.math.minInt(T) and y == -1) return overflowFail(.div, width.name());
+    }
+    return fromInt(T, @divTrunc(x, y));
+}
+
+/// Width-typed remainder (`@rem`, keeping the dividend's sign).
+pub inline fn remWidth(comptime width: Width, a: i64, b: i64) ArithError!i64 {
+    const T = IntOf(width);
+    const x = toInt(T, a);
+    const y = toInt(T, b);
+    if (y == 0) return io.failMsg("Division by zero");
+    if (comptime isSignedInt(T)) {
+        // `@rem(minInt(T), -1)` has no representable intermediate quotient.
+        if (x == std.math.minInt(T) and y == -1) return 0;
+    }
+    return fromInt(T, @rem(x, y));
+}
+
+/// Width-typed ordering. Signedness and native width come from `width`, so
+/// `u64` values above `maxInt(i64)` order correctly.
+pub inline fn ltWidth(comptime width: Width, a: i64, b: i64) bool {
+    const T = IntOf(width);
+    return toInt(T, a) < toInt(T, b);
+}
+
+pub inline fn leWidth(comptime width: Width, a: i64, b: i64) bool {
+    const T = IntOf(width);
+    return toInt(T, a) <= toInt(T, b);
+}
+
+pub inline fn gtWidth(comptime width: Width, a: i64, b: i64) bool {
+    const T = IntOf(width);
+    return toInt(T, a) > toInt(T, b);
+}
+
+pub inline fn geWidth(comptime width: Width, a: i64, b: i64) bool {
+    const T = IntOf(width);
+    return toInt(T, a) >= toInt(T, b);
+}
+
+/// Width-typed left shift. Narrow results are range-checked after a wide
+/// shift, so bits pushed past the declared width trap instead of vanishing;
+/// 64-bit widths keep their two's-complement wrapping behaviour.
+pub inline fn shlWidth(comptime width: Width, a: i64, b: i64) ArithError!i64 {
+    if (b < 0 or b >= 64) {
+        var buf: [64]u8 = undefined;
+        const msg = formatShiftOutOfRange(&buf, b) catch return io.failMsg("Shift amount out of range");
+        return io.fail("{s}", .{msg});
+    }
+    const T = IntOf(width);
+    if (comptime @bitSizeOf(T) == 64) {
+        return fromInt(T, toInt(T, a) << @intCast(b));
+    }
+    // Shift the carrier, not the narrowed operand: a literal such as `-128`
+    // arrives as the positive value `128`, which has no `i8` representation but
+    // is a perfectly valid shift operand.
+    const wide = a << @intCast(b);
+    if (!widths.i64Fits(width, wide)) {
+        return io.failMsg("@as: value out of range for target width");
+    }
+    return fromInt(T, toInt(T, wide));
+}
+
+/// Width-typed right shift: logical for unsigned widths, arithmetic for
+/// signed ones. Shifts at or past the native bit width collapse to the sign
+/// fill (0 for unsigned, 0/-1 for signed).
+pub inline fn shrWidth(comptime width: Width, a: i64, b: i64) ArithError!i64 {
+    if (b < 0 or b >= 64) {
+        var buf: [64]u8 = undefined;
+        const msg = formatShiftOutOfRange(&buf, b) catch return io.failMsg("Shift amount out of range");
+        return io.fail("{s}", .{msg});
+    }
+    const T = IntOf(width);
+    const bits = @bitSizeOf(T);
+    if (comptime bits == 64) {
+        const x = toInt(T, a);
+        return fromInt(T, x >> @intCast(b));
+    }
+    // Narrow widths shift the carrier. For unsigned widths the carrier is
+    // non-negative, so an i64 arithmetic shift is the logical shift at the
+    // declared width; a shift at or past that width collapses to zero.
+    if (b >= bits) return if (comptime isSignedInt(T)) (if (a < 0) -1 else 0) else 0;
+    const shifted = a >> @intCast(b);
+    return fromInt(T, toInt(T, shifted));
+}
+
+/// Width-typed unary negation. Traps on `minInt(T)` and on any non-zero
+/// unsigned operand, whose negation has no representation in `T`.
+pub inline fn negWidth(comptime width: Width, a: i64) ArithError!i64 {
+    const T = IntOf(width);
+    if (comptime @bitSizeOf(T) == 64) {
+        const x = toInt(T, a);
+        if (comptime isSignedInt(T)) {
+            if (x == std.math.minInt(T)) return overflowFail(.sub, width.name());
+            return fromInt(T, -x);
+        }
+        if (x != 0) return overflowFail(.sub, width.name());
+        return 0;
+    }
+    // Narrow widths: negate the i64 carrier, then range-check at the declared
+    // width. Negating the carrier directly is important for a literal such as
+    // `-128` on `i8`: the operand arrives as the positive value `128`.
+    if (a == std.math.minInt(i64)) return overflowFail(.sub, width.name());
+    const wide = -a;
+    if (!widths.i64Fits(width, wide)) return overflowFail(.sub, width.name());
+    return fromInt(T, toInt(T, wide));
+}
+
+/// Width-typed wrapping exponentiation (`powi` parity): negative exponents
+/// yield 0 and the result is truncated to the declared width.
+pub inline fn powWidth(comptime width: Width, base: i64, exp: i64) i64 {
+    if (exp < 0) return 0;
+    const T = IntOf(width);
+    var result: T = 1;
+    var b = toInt(T, base);
+    var e: u64 = @intCast(exp);
+    while (e > 0) : (e >>= 1) {
+        if (e & 1 == 1) result *%= b;
+        b *%= b;
+    }
+    return fromInt(T, result);
 }
 
 // --- Floats ----------------------------------------------------------------

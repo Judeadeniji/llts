@@ -1,6 +1,7 @@
 const std = @import("std");
 const helpers = @import("helpers.zig");
 const llts = @import("llts");
+const support = @import("support");
 
 test "pipeline native execution: @const folds every literal type" {
     const allocator = std.testing.allocator;
@@ -660,10 +661,10 @@ test "pipeline native execution: concurrent native builds do not share a staged 
     var children: [count]std.process.Child = undefined;
     var spawned: usize = 0;
     defer for (children[0..spawned]) |*child| {
-        _ = child.wait() catch {};
+        child.kill(support.io());
     };
     defer for (paths[0..spawned]) |path| {
-        std.fs.deleteFileAbsolute(path) catch {};
+        support.deleteFileAbsolute(path);
         allocator.free(path);
     };
 
@@ -671,30 +672,34 @@ test "pipeline native execution: concurrent native builds do not share a staged 
     // stages its emitted Zig in the working directory, so overlapping builds are
     // what makes a shared staged name observable.
     for (0..count) |i| {
-        const path = try std.fmt.allocPrint(allocator, "/tmp/llts_parallel_{d}_{x}.lls", .{ i, std.crypto.random.int(u32) });
+        const path = try std.fmt.allocPrint(allocator, "/tmp/llts_parallel_{d}_{x}.lls", .{ i, support.randomInt(u32) });
         paths[i] = path;
         const source = try std.fmt.allocPrint(allocator, "pub @func main() {{\n    print({d});\n}}\n", .{i + 1});
         defer allocator.free(source);
-        const f = try std.fs.createFileAbsolute(path, .{});
-        defer f.close();
-        try f.writeAll(source);
+        try support.writeFileAbsolute(path, source);
     }
     for (0..count) |i| {
-        children[i] = std.process.Child.init(&.{ "zig-out/bin/llts", "run", paths[i] }, allocator);
-        children[i].stdout_behavior = .Pipe;
-        children[i].stderr_behavior = .Pipe;
-        try children[i].spawn();
+        children[i] = try std.process.spawn(support.io(), .{
+            .argv = &.{ "zig-out/bin/llts", "run", paths[i] },
+            .stdin = .ignore,
+            .stdout = .pipe,
+            .stderr = .pipe,
+        });
         spawned += 1;
     }
 
     for (0..count) |i| {
-        const stdout = try children[i].stdout.?.readToEndAlloc(allocator, 4096);
+        var out_buf: [4096]u8 = undefined;
+        var err_buf: [64 * 1024]u8 = undefined;
+        var out_reader = children[i].stdout.?.readerStreaming(support.io(), &out_buf);
+        const stdout = try out_reader.interface.allocRemaining(allocator, .limited(4096));
         defer allocator.free(stdout);
-        const stderr = try children[i].stderr.?.readToEndAlloc(allocator, 64 * 1024);
+        var err_reader = children[i].stderr.?.readerStreaming(support.io(), &err_buf);
+        const stderr = try err_reader.interface.allocRemaining(allocator, .limited(64 * 1024));
         defer allocator.free(stderr);
-        const term = try children[i].wait();
+        const term = try children[i].wait(support.io());
         const code: u8 = switch (term) {
-            .Exited => |c| @intCast(c),
+            .exited => |c| @intCast(c),
             else => 1,
         };
         if (code != 0) {
@@ -752,7 +757,7 @@ test "pipeline native execution: narrowing acceptance fixtures" {
         },
     };
     for (cases) |case| {
-        const source = try std.fs.cwd().readFileAlloc(allocator, case.path, 1 << 20);
+        const source = try support.readFileAlloc(allocator, case.path, 1 << 20);
         defer allocator.free(source);
         try helpers.expectNativeStdout(allocator, source, case.expected);
     }
@@ -864,9 +869,9 @@ test "pipeline emitZigCode: progress reports stages; quiet stays silent" {
             .summary = "emitted",
             .path = "test.lls",
         };
-        var out: std.ArrayList(u8) = .empty;
-        defer out.deinit(allocator);
-        try helpers.pipeline.emitZigCode(allocator, "test.lls", src, out.writer(allocator), .{
+        var out: std.Io.Writer.Allocating = .init(allocator);
+        defer out.deinit();
+        try helpers.pipeline.emitZigCode(allocator, "test.lls", src, &out.writer, .{
             .progress = &progress,
         });
         progress.done();
@@ -877,7 +882,7 @@ test "pipeline emitZigCode: progress reports stages; quiet stays silent" {
         try std.testing.expect(std.mem.indexOf(u8, sink.items, "analyzing") != null);
         try std.testing.expect(std.mem.indexOf(u8, sink.items, "emitting") != null);
         try std.testing.expect(std.mem.indexOf(u8, sink.items, "emitted in") != null);
-        try std.testing.expect(out.items.len > 0);
+        try std.testing.expect(out.written().len > 0);
     }
 
     {
@@ -886,9 +891,39 @@ test "pipeline emitZigCode: progress reports stages; quiet stays silent" {
         llts.io.out.captureStderr(&sink, allocator);
         defer llts.io.out.captureStderr(null, allocator);
 
-        var out: std.ArrayList(u8) = .empty;
-        defer out.deinit(allocator);
-        try helpers.pipeline.emitZigCode(allocator, "test.lls", src, out.writer(allocator), .{});
+        var out: std.Io.Writer.Allocating = .init(allocator);
+        defer out.deinit();
+        try helpers.pipeline.emitZigCode(allocator, "test.lls", src, &out.writer, .{});
         try std.testing.expectEqual(@as(usize, 0), sink.items.len);
     }
+}
+
+test "emitter: a loop calling an allocation-free function needs no watermark" {
+    const allocator = std.testing.allocator;
+    const src =
+        \\@func add(a: int, b: int): int { return a + b; }
+        \\pub @func main() {
+        \\    $sum = 0;
+        \\    @for (0..3) |i| { sum = add(sum, i); }
+        \\    print(sum);
+        \\}
+    ;
+    // The callee's own prologue rewinds its frame; nothing can accumulate.
+    try helpers.expectEmitOmits(allocator, src, "lls_lm_");
+}
+
+test "emitter: a loop calling an allocating function keeps its watermark" {
+    const allocator = std.testing.allocator;
+    const src =
+        \\@func bump(v: int): int {
+        \\    $a: [4]i64 = [v, v, v, v];
+        \\    return a[0];
+        \\}
+        \\pub @func main() {
+        \\    $sum = 0;
+        \\    @for (0..3) |i| { sum = sum + bump(i); }
+        \\    print(sum);
+        \\}
+    ;
+    try helpers.expectEmitContains(allocator, src, "lls_lm_");
 }

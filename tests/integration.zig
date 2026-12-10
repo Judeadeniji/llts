@@ -1,14 +1,11 @@
 const std = @import("std");
+const support = @import("support");
 
-const RunResult = struct { stdout: []u8, stderr: []u8, code: u8 };
+const RunResult = support.RunResult;
 
 fn runLlts(allocator: std.mem.Allocator, source: []const u8) !RunResult {
     const tmp_path = "/tmp/llts_zig_test.lls";
-    {
-        const f = try std.fs.createFileAbsolute(tmp_path, .{});
-        defer f.close();
-        try f.writeAll(source);
-    }
+    try support.writeFileAbsolute(tmp_path, source);
 
     var args: std.ArrayList([]const u8) = .empty;
     defer args.deinit(allocator);
@@ -19,18 +16,7 @@ fn runLlts(allocator: std.mem.Allocator, source: []const u8) !RunResult {
     try args.append(allocator, "--quiet");
     try args.append(allocator, tmp_path);
 
-    var child = std.process.Child.init(args.items, allocator);
-    child.stdout_behavior = .Pipe;
-    child.stderr_behavior = .Pipe;
-    try child.spawn();
-    const stdout = try child.stdout.?.readToEndAlloc(allocator, 1024 * 1024);
-    const stderr = try child.stderr.?.readToEndAlloc(allocator, 1024 * 1024);
-    const term = try child.wait();
-    const code: u8 = switch (term) {
-        .Exited => |c| @intCast(c),
-        else => 1,
-    };
-    return .{ .stdout = stdout, .stderr = stderr, .code = code };
+    return support.run(allocator, args.items);
 }
 
 test "print arithmetic" {
@@ -81,126 +67,64 @@ test "range for" {
 
 test "eval flag root" {
     const allocator = std.testing.allocator;
-    var child = std.process.Child.init(&.{
-        "zig-out/bin/llts",
-        "-e",
-        "print(10 + 32)",
-    }, allocator);
-    child.stdout_behavior = .Pipe;
-    child.stderr_behavior = .Pipe;
-    try child.spawn();
-    const stdout = try child.stdout.?.readToEndAlloc(allocator, 1024 * 1024);
+    const result = try support.run(allocator, &.{ "zig-out/bin/llts", "-e", "print(10 + 32)" });
+    const stdout = result.stdout;
     defer allocator.free(stdout);
-    const stderr = try child.stderr.?.readToEndAlloc(allocator, 1024 * 1024);
+    const stderr = result.stderr;
     defer allocator.free(stderr);
-    const term = try child.wait();
-    const code: u8 = switch (term) {
-        .Exited => |c| @intCast(c),
-        else => 1,
-    };
-    try std.testing.expectEqual(@as(u8, 0), code);
+    try std.testing.expectEqual(@as(u8, 0), result.code);
     try std.testing.expect(std.mem.indexOf(u8, stdout, "42") != null);
 }
 
 test "eval flag run subcommand" {
     const allocator = std.testing.allocator;
-    var child = std.process.Child.init(&.{
-        "zig-out/bin/llts",
-        "run",
-        "-e",
-        "print(7 * 6)",
-    }, allocator);
-    child.stdout_behavior = .Pipe;
-    child.stderr_behavior = .Pipe;
-    try child.spawn();
-    const stdout = try child.stdout.?.readToEndAlloc(allocator, 1024 * 1024);
+    const result = try support.run(allocator, &.{ "zig-out/bin/llts", "run", "-e", "print(7 * 6)" });
+    const stdout = result.stdout;
     defer allocator.free(stdout);
-    const stderr = try child.stderr.?.readToEndAlloc(allocator, 1024 * 1024);
+    const stderr = result.stderr;
     defer allocator.free(stderr);
-    const term = try child.wait();
-    const code: u8 = switch (term) {
-        .Exited => |c| @intCast(c),
-        else => 1,
-    };
-    try std.testing.expectEqual(@as(u8, 0), code);
+    try std.testing.expectEqual(@as(u8, 0), result.code);
     try std.testing.expect(std.mem.indexOf(u8, stdout, "42") != null);
 }
 
 test "eval flag native default" {
     const allocator = std.testing.allocator;
-    var child = std.process.Child.init(&.{
-        "zig-out/bin/llts",
-        "run",
-        "-e",
-        "pub @func main() { print(999); }",
-    }, allocator);
-    child.stdout_behavior = .Pipe;
-    child.stderr_behavior = .Pipe;
-    try child.spawn();
-    const stdout = try child.stdout.?.readToEndAlloc(allocator, 1024 * 1024);
+    const result = try support.run(allocator, &.{ "zig-out/bin/llts", "run", "-e", "pub @func main() { print(999); }" });
+    const stdout = result.stdout;
     defer allocator.free(stdout);
-    const stderr = try child.stderr.?.readToEndAlloc(allocator, 1024 * 1024);
+    const stderr = result.stderr;
     defer allocator.free(stderr);
-    const term = try child.wait();
-    const code: u8 = switch (term) {
-        .Exited => |c| @intCast(c),
-        else => 1,
-    };
-    try std.testing.expectEqual(@as(u8, 0), code);
+    try std.testing.expectEqual(@as(u8, 0), result.code);
     try std.testing.expect(std.mem.indexOf(u8, stdout, "999") != null);
 }
 
 test "strict mode is enabled by default" {
     const allocator = std.testing.allocator;
-    var child = std.process.Child.init(&.{
-        "zig-out/bin/llts",
-        "run",
-        "-e",
-        "@func add(a, b) { return a + b; } pub @func main() { print(add(1, 2)); }",
-    }, allocator);
-    child.stdout_behavior = .Pipe;
-    child.stderr_behavior = .Pipe;
-    try child.spawn();
-    const stdout = try child.stdout.?.readToEndAlloc(allocator, 1024 * 1024);
+    const result = try support.run(allocator, &.{ "zig-out/bin/llts", "run", "-e", "@func add(a, b) { return a + b; } pub @func main() { print(add(1, 2)); }" });
+    const stdout = result.stdout;
     defer allocator.free(stdout);
-    const stderr = try child.stderr.?.readToEndAlloc(allocator, 1024 * 1024);
+    const stderr = result.stderr;
     defer allocator.free(stderr);
-    const term = try child.wait();
-    try std.testing.expect(term != .Exited or term.Exited != 0);
+    try std.testing.expect(result.code != 0);
     try std.testing.expect(std.mem.indexOf(u8, stderr, "strict mode") != null);
 }
 
 test "strict false opts out of strict mode" {
     const allocator = std.testing.allocator;
-    var child = std.process.Child.init(&.{
-        "zig-out/bin/llts",
-        "run",
-        "--strict",
-        "false",
-        "-e",
-        "pub @func main() { $big: i64 = 300; $small: i32 = big; print(small); }",
-    }, allocator);
-    child.stdout_behavior = .Pipe;
-    child.stderr_behavior = .Pipe;
-    try child.spawn();
-    const stdout = try child.stdout.?.readToEndAlloc(allocator, 1024 * 1024);
+    const result = try support.run(allocator, &.{ "zig-out/bin/llts", "run", "--strict", "false", "-e", "pub @func main() { $big: i64 = 300; $small: i32 = big; print(small); }" });
+    const stdout = result.stdout;
     defer allocator.free(stdout);
-    const stderr = try child.stderr.?.readToEndAlloc(allocator, 1024 * 1024);
+    const stderr = result.stderr;
     defer allocator.free(stderr);
-    const term = try child.wait();
-    const code: u8 = switch (term) {
-        .Exited => |c| @intCast(c),
-        else => 1,
-    };
-    try std.testing.expectEqual(@as(u8, 0), code);
+    try std.testing.expectEqual(@as(u8, 0), result.code);
     try std.testing.expect(std.mem.indexOf(u8, stdout, "300") != null);
 }
 
 test "compiler authority: emitter contains no display-string type parser or AST re-evaluators" {
     const allocator = std.testing.allocator;
     const emitter_dir_path = "src/compiler/codegen/emitter";
-    var dir = try std.fs.cwd().openDir(emitter_dir_path, .{ .iterate = true });
-    defer dir.close();
+    var dir = try support.openDir(emitter_dir_path);
+    defer dir.close(support.io());
 
     var it = dir.iterate();
     const forbidden = [_][]const u8{
@@ -218,10 +142,10 @@ test "compiler authority: emitter contains no display-string type parser or AST 
         "int_ranges",
     };
 
-    while (try it.next()) |entry| {
+    while (try it.next(support.io())) |entry| {
         if (entry.kind != .file) continue;
         if (!std.mem.endsWith(u8, entry.name, ".zig")) continue;
-        const content = try dir.readFileAlloc(allocator, entry.name, 1024 * 1024);
+        const content = try support.dirReadFileAlloc(dir, allocator, entry.name, 1024 * 1024);
         defer allocator.free(content);
 
         for (forbidden) |pattern| {
@@ -251,33 +175,19 @@ test "compiler authority: generated code is deterministic across multiple emits"
         \\}
         \\
     ;
-    {
-        const f = try std.fs.createFileAbsolute(tmp_path, .{});
-        defer f.close();
-        try f.writeAll(src);
-    }
+    try support.writeFileAbsolute(tmp_path, src);
 
     // Run 1
-    var child1 = std.process.Child.init(&.{ "zig-out/bin/llts", "emit-zig", tmp_path }, allocator);
-    child1.stdout_behavior = .Pipe;
-    child1.stderr_behavior = .Pipe;
-    try child1.spawn();
-    const stdout1 = try child1.stdout.?.readToEndAlloc(allocator, 1024 * 1024);
+    const result1 = try support.run(allocator, &.{ "zig-out/bin/llts", "emit-zig", tmp_path });
+    const stdout1 = result1.stdout;
     defer allocator.free(stdout1);
-    const stderr1 = try child1.stderr.?.readToEndAlloc(allocator, 1024 * 1024);
-    defer allocator.free(stderr1);
-    _ = try child1.wait();
+    defer allocator.free(result1.stderr);
 
     // Run 2
-    var child2 = std.process.Child.init(&.{ "zig-out/bin/llts", "emit-zig", tmp_path }, allocator);
-    child2.stdout_behavior = .Pipe;
-    child2.stderr_behavior = .Pipe;
-    try child2.spawn();
-    const stdout2 = try child2.stdout.?.readToEndAlloc(allocator, 1024 * 1024);
+    const result2 = try support.run(allocator, &.{ "zig-out/bin/llts", "emit-zig", tmp_path });
+    const stdout2 = result2.stdout;
     defer allocator.free(stdout2);
-    const stderr2 = try child2.stderr.?.readToEndAlloc(allocator, 1024 * 1024);
-    defer allocator.free(stderr2);
-    _ = try child2.wait();
+    defer allocator.free(result2.stderr);
 
     try std.testing.expectEqualStrings(stdout1, stdout2);
 }

@@ -214,7 +214,7 @@ pub fn writeStructIndent(
     }
     const T = @TypeOf(v);
     const struct_name: []const u8 = if (comptime @hasDecl(T, "lls_struct_name")) T.lls_struct_name else "";
-    const field_count = std.meta.fields(T).len;
+    const field_count = @typeInfo(T).@"struct".field_names.len;
 
     if (field_count == 0) {
         if (struct_name.len > 0) {
@@ -233,15 +233,15 @@ pub fn writeStructIndent(
         try out.appendSlice(alloc, "{\n");
     }
 
-    inline for (std.meta.fields(T), 0..) |field, idx| {
+    inline for (@typeInfo(T).@"struct".field_names, 0..) |field_name, idx| {
         try writeIndent(out, alloc, indent + 1);
         const fname: []const u8 = if (comptime @hasDecl(T, "lls_field_names"))
             T.lls_field_names[idx]
         else
-            field.name;
+            field_name;
         try out.appendSlice(alloc, fname);
         try out.appendSlice(alloc, ": ");
-        try writeValueIndent(out, alloc, @field(v, field.name), indent + 1, true);
+        try writeValueIndent(out, alloc, @field(v, field_name), indent + 1, true);
         try out.appendSlice(alloc, ",\n");
     }
 
@@ -299,7 +299,7 @@ pub fn writeValueIndent(
                 if (comptime p.child == u8) {
                     if (in_object) {
                         try writeEscapedStr(out, alloc, v);
-                    } else if (p.is_const) {
+                    } else if (p.attrs.@"const") {
                         try writeStr(out, alloc, v);
                     } else {
                         try writeBytes(out, alloc, v);
@@ -310,7 +310,7 @@ pub fn writeValueIndent(
             },
             .one => {
                 if (comptime @typeInfo(p.child) == .array) {
-                    if (p.is_const) {
+                    if (p.attrs.@"const") {
                         if (in_object) {
                             try writeEscapedStr(out, alloc, v[0..]);
                         } else {
@@ -338,9 +338,9 @@ pub fn writeValueIndent(
                 try writeBytes(out, alloc, v.bytes);
             } else if (comptime @hasDecl(T, "is_tuple") and T.is_tuple) {
                 try out.append(alloc, '[');
-                inline for (std.meta.fields(T), 0..) |f, idx| {
+                inline for (@typeInfo(T).@"struct".field_names, 0..) |field_name, idx| {
                     if (idx > 0) try out.appendSlice(alloc, ", ");
-                    try writeValueIndent(out, alloc, @field(v, f.name), indent, in_object);
+                    try writeValueIndent(out, alloc, @field(v, field_name), indent, in_object);
                 }
                 try out.append(alloc, ']');
             } else if (comptime @hasDecl(T, "lls_field_names")) {

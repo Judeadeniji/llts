@@ -1,6 +1,7 @@
 const std = @import("std");
 const out = @import("out.zig");
 const color = @import("color.zig");
+const sys = @import("sys.zig");
 
 const tick_ns: u64 = 50 * std.time.ns_per_ms;
 const name_width: usize = 11;
@@ -19,8 +20,8 @@ pub const Progress = struct {
     summary: []const u8 = "done",
     /// Source path shown in the header (basename only).
     path: ?[]const u8 = null,
-    total_timer: ?std.time.Timer = null,
-    stage_timer: ?std.time.Timer = null,
+    total_timer: ?sys.Timer = null,
+    stage_timer: ?sys.Timer = null,
     current: ?[]const u8 = null,
     /// True when a live timer line is open on a TTY (no trailing newline yet).
     live_open: bool = false,
@@ -42,14 +43,14 @@ pub const Progress = struct {
     pub fn interactive(self: *const Progress) bool {
         _ = self;
         // Live in-place timers need a real TTY; skip in CI/pipes/tests even if color is forced.
-        return color.enabled() and std.posix.isatty(std.posix.STDERR_FILENO);
+        return color.enabled() and sys.isatty(sys.STDERR_FILENO);
     }
 
     fn ensureHeader(self: *Progress) void {
         if (self.header_printed) return;
         self.header_printed = true;
         if (self.total_timer == null) {
-            self.total_timer = std.time.Timer.start() catch null;
+            self.total_timer = sys.Timer.start() catch null;
         }
         const bold = color.paint(color.bold);
         const dim = color.paint(color.dim);
@@ -74,14 +75,12 @@ pub const Progress = struct {
         out.printStderr("  {s}…{s} {s}{s} {s}{s}{s}", .{ dim, r, self.ticker_name, pad[0..pad_len], dim, dur, r });
     }
 
-    fn tickerLoop(self: *Progress, timer_opt: ?std.time.Timer) void {
-        // The ticker reads its own copy: `Timer.read` mutates `previous`, so
-        // sharing the stage timer would race with `end()`'s final read.
+    fn tickerLoop(self: *Progress, timer_opt: ?sys.Timer) void {
         var timer = timer_opt;
         while (true) {
-            // Interruptible sleep: wakes immediately on `stopTicker`, otherwise
-            // refreshes the live line once per tick.
-            std.Thread.Futex.timedWait(&self.ticker_stop, 0, tick_ns) catch {};
+            // Refresh the live line once per tick. `stopTicker` joins, so the
+            // worst-case delay on a stop is one tick.
+            std.Io.sleep(sys.io(), .fromNanoseconds(tick_ns), .awake) catch {};
             if (self.ticker_stop.load(.acquire) != 0) return;
             const ns = if (timer) |*t| t.read() else 0;
             self.renderLive(ns);
@@ -90,7 +89,6 @@ pub const Progress = struct {
 
     fn stopTicker(self: *Progress) void {
         self.ticker_stop.store(1, .release);
-        std.Thread.Futex.wake(&self.ticker_stop, 1);
         if (self.ticker) |t| {
             t.join();
             self.ticker = null;
@@ -133,7 +131,7 @@ pub const Progress = struct {
         self.current = name;
         self.live_open = false;
         self.suppress_stage_line = is_running;
-        self.stage_timer = std.time.Timer.start() catch null;
+        self.stage_timer = sys.Timer.start() catch null;
         if (self.interactive()) self.startLive(name);
     }
 

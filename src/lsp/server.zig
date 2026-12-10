@@ -2,17 +2,16 @@ const std = @import("std");
 const state = @import("state.zig");
 const transport = @import("transport.zig");
 const handlers = @import("handlers.zig");
+const sys = @import("llts").io.sys;
 
-pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
-    defer _ = gpa.deinit();
-    const allocator = gpa.allocator();
+pub fn main(init: std.process.Init) !void {
+    const allocator = init.gpa;
 
     var server_state = state.ServerState.init(allocator);
     defer server_state.deinit();
 
-    const stdin = std.posix.STDIN_FILENO;
-    const stdout = std.posix.STDOUT_FILENO;
+    const stdin = sys.STDIN_FILENO;
+    const stdout = sys.STDOUT_FILENO;
 
     while (true) {
         var content_length: usize = 0;
@@ -20,11 +19,11 @@ pub fn main() !void {
 
         // Block until input arrives OR the next debounced diagnostics
         // publish is due. A poll timeout of -1 blocks indefinitely.
-        const timeout_ms = server_state.nextDiagnosticsTimeout(std.time.milliTimestamp()) orelse -1;
-        var fds = [_]std.posix.pollfd{.{ .fd = stdin, .events = std.posix.POLL.IN, .revents = 0 }};
+        const timeout_ms = server_state.nextDiagnosticsTimeout(sys.milliTimestamp()) orelse -1;
+        var fds = [_]sys.pollfd{.{ .fd = stdin, .events = sys.POLL.IN, .revents = 0 }};
         // On a poll error fall through to the read path: readLine surfaces
         // the real condition (and blocks/errs harmlessly if nothing arrived).
-        const ready = std.posix.poll(&fds, timeout_ms) catch 1;
+        const ready = sys.poll(&fds, timeout_ms) catch 1;
         if (ready == 0) {
             // Deadline hit: publish diagnostics for edited documents,
             // then go back to waiting.
@@ -58,7 +57,7 @@ pub fn main() !void {
 
         // Cover the case where the deadline passed while we were busy with
         // the last message (long analysis, burst of buffered edits).
-        if (server_state.nextDiagnosticsTimeout(std.time.milliTimestamp()) == 0) {
+        if (server_state.nextDiagnosticsTimeout(sys.milliTimestamp()) == 0) {
             handlers.flushDueDiagnostics(&server_state, stdout);
         }
     }

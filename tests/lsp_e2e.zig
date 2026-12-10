@@ -7,7 +7,8 @@
 //! is freshly built before the tests run (same pattern as integration.zig).
 
 const std = @import("std");
-const posix = std.posix;
+const support = @import("support");
+const sys = support.sys;
 
 const SERVER_PATH = "zig-out/bin/llts-lsp";
 
@@ -38,18 +39,19 @@ const struct_source =
 /// into one arena that is freed on deinit.
 const Session = struct {
     child: std.process.Child,
-    stdin_fd: posix.fd_t,
-    stdout_fd: posix.fd_t,
+    stdin_fd: sys.fd_t,
+    stdout_fd: sys.fd_t,
     arena_state: std.heap.ArenaAllocator,
     /// Temporary read deadline override (ns), consumed by the next recv.
     saved_deadline: ?i128 = null,
 
     fn init(allocator: std.mem.Allocator) !Session {
-        var child = std.process.Child.init(&.{SERVER_PATH}, allocator);
-        child.stdin_behavior = .Pipe;
-        child.stdout_behavior = .Pipe;
-        child.stderr_behavior = .Inherit; // crash traces show up in test output
-        try child.spawn();
+        const child = try std.process.spawn(support.io(), .{
+            .argv = &.{SERVER_PATH},
+            .stdin = .pipe,
+            .stdout = .pipe,
+            .stderr = .inherit, // crash traces show up in test output
+        });
         return .{
             .child = child,
             .stdin_fd = child.stdin.?.handle,
@@ -59,14 +61,14 @@ const Session = struct {
     }
 
     fn deinit(self: *Session) void {
-        _ = self.child.kill() catch return;
+        self.child.kill(support.io());
         self.arena_state.deinit();
     }
 
-    fn writeAll(fd: posix.fd_t, bytes: []const u8) !void {
+    fn writeAll(fd: sys.fd_t, bytes: []const u8) !void {
         var written: usize = 0;
         while (written < bytes.len) {
-            const n = try posix.write(fd, bytes[written..]);
+            const n = try sys.write(fd, bytes[written..]);
             if (n == 0) return error.BrokenPipe;
             written += n;
         }
@@ -76,16 +78,16 @@ const Session = struct {
     /// server fails the test instead of hanging it.
     fn readExpiring(self: *Session, buf: []u8) !void {
         const timeout = self.saved_deadline orelse reply_timeout_ns;
-        const deadline = std.time.nanoTimestamp() + timeout;
+        const deadline = sys.nanoTimestamp() + timeout;
         var off: usize = 0;
         while (off < buf.len) {
-            const remaining = deadline - std.time.nanoTimestamp();
+            const remaining = deadline - sys.nanoTimestamp();
             if (remaining <= 0) return error.Timeout;
-            var fds = [_]posix.pollfd{.{ .fd = self.stdout_fd, .events = posix.POLL.IN, .revents = 0 }};
+            var fds = [_]sys.pollfd{.{ .fd = self.stdout_fd, .events = sys.POLL.IN, .revents = 0 }};
             const timeout_ms: i32 = @intCast(@min(@divTrunc(remaining, std.time.ns_per_ms), std.math.maxInt(i32)));
-            const ready = try posix.poll(&fds, timeout_ms);
+            const ready = try sys.poll(&fds, timeout_ms);
             if (ready == 0) return error.Timeout;
-            const n = try posix.read(self.stdout_fd, buf[off..]);
+            const n = try sys.read(self.stdout_fd, buf[off..]);
             if (n == 0) return error.EndOfStream;
             off += n;
         }
@@ -475,8 +477,8 @@ test "didChange diagnostics are debounced" {
     try std.testing.expect(resp.object.get("result") != null);
 
     try session.notify("exit", "{}");
-    const term = try session.child.wait();
-    try std.testing.expectEqual(std.process.Child.Term{ .Exited = 0 }, term);
+    const term = try session.child.wait(support.io());
+    try std.testing.expectEqual(std.process.Child.Term{ .exited = 0 }, term);
 }
 
 test "unused declarations publish warning diagnostics with Unnecessary tag" {

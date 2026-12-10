@@ -56,10 +56,10 @@ pub fn emitZig(
         .summary = "emitted",
         .path = path,
     };
-    var out: std.ArrayList(u8) = .empty;
-    defer out.deinit(allocator);
+    var out: std.Io.Writer.Allocating = .init(allocator);
+    defer out.deinit();
 
-    llts.pipeline.emitZigCode(allocator, path, source, out.writer(allocator), .{
+    llts.pipeline.emitZigCode(allocator, path, source, &out.writer, .{
         .debug = !release,
         .strict = strict,
         .comptime_max_loop_iterations = comptime_max_loop_iterations,
@@ -73,12 +73,13 @@ pub fn emitZig(
     };
     if (progress_enabled) progress.done();
 
+    const generated = out.writer.buffer[0..out.writer.end];
     if (output_path) |out_path| {
-        std.fs.cwd().writeFile(.{ .sub_path = out_path, .data = out.items }) catch |err| {
+        std.Io.Dir.cwd().writeFile(io.sys.io(), .{ .sub_path = out_path, .data = generated }) catch |err| {
             common.failExit("Cannot write \"{s}\": {s}", .{ out_path, common.reason(err) });
         };
     } else {
-        io.writeStdout(out.items);
+        io.writeStdout(generated);
     }
 }
 
@@ -92,6 +93,7 @@ pub fn compileNativeSource(
     comptime_max_loop_iterations: ?usize,
     zig_bin: []const u8,
     target: ?[]const u8,
+    native_cpu: bool,
     zig_opt: ?[]const u8,
     emit_mode: llts.pipeline.EmitZigOptions.EmitMode,
     runtime_path: ?[]const u8,
@@ -110,6 +112,7 @@ pub fn compileNativeSource(
         .comptime_max_loop_iterations = comptime_max_loop_iterations,
         .zig_bin = zig_bin,
         .target = target,
+        .native_cpu = native_cpu,
         .zig_optimize = zig_opt,
         .emit_mode = emit_mode,
         .runtime_path = runtime_path orelse "src/runtime/root.zig",
@@ -134,6 +137,7 @@ pub fn compileNative(
     comptime_max_loop_iterations: ?usize,
     zig_bin: []const u8,
     target: ?[]const u8,
+    native_cpu: bool,
     zig_opt: ?[]const u8,
     emit_mode: llts.pipeline.EmitZigOptions.EmitMode,
     runtime_path: ?[]const u8,
@@ -152,6 +156,7 @@ pub fn compileNative(
         comptime_max_loop_iterations,
         zig_bin,
         target,
+        native_cpu,
         zig_opt,
         emit_mode,
         runtime_path,
@@ -170,6 +175,7 @@ pub fn runNativeSource(
     comptime_max_loop_iterations: ?usize,
     zig_bin: []const u8,
     target: ?[]const u8,
+    native_cpu: bool,
     zig_opt: ?[]const u8,
     runtime_path: ?[]const u8,
     zig_args: []const []const u8,
@@ -187,6 +193,7 @@ pub fn runNativeSource(
         .comptime_max_loop_iterations = comptime_max_loop_iterations,
         .zig_bin = zig_bin,
         .target = target,
+        .native_cpu = native_cpu,
         .zig_optimize = zig_opt,
         .runtime_path = runtime_path orelse "src/runtime/root.zig",
         .zig_args = zig_args,
@@ -211,6 +218,7 @@ pub fn runNative(
     comptime_max_loop_iterations: ?usize,
     zig_bin: []const u8,
     target: ?[]const u8,
+    native_cpu: bool,
     zig_opt: ?[]const u8,
     runtime_path: ?[]const u8,
     zig_args: []const []const u8,
@@ -228,6 +236,7 @@ pub fn runNative(
         comptime_max_loop_iterations,
         zig_bin,
         target,
+        native_cpu,
         zig_opt,
         runtime_path,
         zig_args,

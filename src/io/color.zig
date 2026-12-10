@@ -1,4 +1,5 @@
 const std = @import("std");
+const sys = @import("sys.zig");
 
 /// ANSI styling for diagnostics and logs. Off by default when stderr is not a
 /// TTY or when `NO_COLOR` is set. Force on with `FORCE_COLOR=1` / `LLTS_COLOR=1`.
@@ -23,11 +24,11 @@ var enabled_flag: bool = false;
 var initialized: bool = false;
 
 fn stderrIsTty() bool {
-    return std.posix.isatty(std.posix.STDERR_FILENO);
+    return sys.isatty(sys.STDERR_FILENO);
 }
 
 fn envTruthy(name: []const u8) bool {
-    const v = std.posix.getenv(name) orelse return false;
+    const v = sys.getenv(name) orelse return false;
     if (v.len == 0) return false;
     if (std.mem.eql(u8, v, "0")) return false;
     if (std.ascii.eqlIgnoreCase(v, "false")) return false;
@@ -42,7 +43,7 @@ pub fn initFromEnv() void {
         enabled_flag = true;
         return;
     }
-    if (std.posix.getenv("NO_COLOR")) |v| {
+    if (sys.getenv("NO_COLOR")) |v| {
         if (v.len > 0) {
             enabled_flag = false;
             return;

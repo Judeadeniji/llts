@@ -68,7 +68,7 @@ INFO: hello, builder=11
 ```
 
 > [!NOTE]
-> Positional arguments after the file name are forwarded directly to the script when executing via `llts run`.
+> Positional arguments after the file name are forwarded directly to the script when executing via `llts run`. Read them with `std/process`: `process.args()` returns the argument vector including `argv[0]` (the running binary), and `process.env("NAME")` / `process.env_or("NAME", default)` read the environment. `argv[0]` is the compiled binary path, which differs from the `.lls` path under `llts run`.
 
 ---
 
@@ -133,9 +133,10 @@ llts emit-zig src/main.lls -o generated.zig
 |---|---|---|---|---|
 | `--eval` | `-e` | — | `""` | Evaluate inline source code string directly. |
 | `--strict` | `-s` | — | `true` | Enforce sound typing (mandatory parameter types, strict null/union safety). Pass `--strict false` to disable. |
-| `--optimize` | `-O` | — | `Debug` | Native optimization mode: `Debug`, `ReleaseFast`, `ReleaseSafe`, `ReleaseSmall`. |
-| `--release` | `-r` | — | `false` | Disables debug symbols; sets optimization mode to `ReleaseFast`. |
+| `--optimize` | `-O` | — | `Debug` | Native optimization mode: `Debug`, `ReleaseFast`, `ReleaseSafe`, `ReleaseSmall`. Debug keeps the traced lowering and is the default. |
+| `--release` | `-r` | — | `false` | Shorthand for `-O ReleaseFast`; also disables debug tracing. |
 | `--target` | — | — | Host target | Target triple for cross-compilation (e.g. `x86_64-linux`, `aarch64-macos`, `x86_64-windows`). |
+| `--native-cpu` | — | — | `false` | Tune codegen for the build host (`-mcpu=native`). Cannot be combined with `--target`. |
 | `--emit` | — | — | `bin` | Native target emission kind. Options: `bin`, `asm`, `llvm-ir`, `llvm-bc`, `h`, `docs`, `implib`. |
 | `--emit-bin` | — | — | `false` | Emit a native machine-code binary (the default). |
 | `--emit-asm` | — | — | `false` | Emit target assembly (`.s`). |

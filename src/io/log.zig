@@ -1,6 +1,7 @@
 const std = @import("std");
 const out = @import("out.zig");
 const color = @import("color.zig");
+const sys = @import("sys.zig");
 
 pub const Level = enum(u8) {
     trace = 0,
@@ -51,7 +52,7 @@ pub fn getLevel() Level {
 
 /// Read `LLTS_LOG_LEVEL` from the environment (no-op if unset/invalid).
 pub fn initFromEnv() void {
-    const val = std.posix.getenv("LLTS_LOG_LEVEL") orelse return;
+    const val = sys.getenv("LLTS_LOG_LEVEL") orelse return;
     if (Level.parse(val)) |l| setLevel(l);
 }
 

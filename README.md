@@ -71,7 +71,7 @@ Comprehensive guides and specifications are available in the [`docs/`](./docs) d
 
 Requirements:
 
-- Zig **0.15.2** or newer
+- Zig **0.17.1** or newer
 
 ```bash
 zig build
