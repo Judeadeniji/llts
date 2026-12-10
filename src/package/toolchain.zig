@@ -26,9 +26,9 @@ pub const Toolchain = struct {
     manifest: manifest_mod.Manifest,
 
     pub fn deinit(self: *Toolchain) void {
+        // `manifest.dir`/`name` are owned by the manifest; freeing them here
+        // would double-free what `Manifest.deinit` already released.
         self.manifest.deinit();
-        self.allocator.free(self.manifest.dir);
-        self.allocator.free(self.manifest.name);
         self.allocator.free(self.root);
     }
 };
