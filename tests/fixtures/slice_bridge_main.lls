@@ -1,7 +1,7 @@
 # Borrowed C memory as slices: pointer -> slice, slice -> bytes, bytes -> slice.
 @struct Pair {
-    left: i32;
-    right: i32;
+    pub left: i32;
+    pub right: i32;
 }
 
 @func bump(pair: *Pair) {

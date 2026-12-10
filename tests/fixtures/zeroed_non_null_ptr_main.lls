@@ -1,7 +1,7 @@
-@struct Handle { fd: i32; }
-@struct Conn { sock: Handle; }
-@struct BadConn { handle: *Handle; }
-@struct Wrapper { conn: BadConn; }
+@struct Handle { pub fd: i32; }
+@struct Conn { pub sock: Handle; }
+@struct BadConn { pub handle: *Handle; }
+@struct Wrapper { pub conn: BadConn; }
 
 pub @func main() {
     $w: Wrapper = @zeroed(Wrapper);

@@ -34,13 +34,15 @@ pub @const $MAX_ATTRS: usize = 16;
 }
 
 # One key/value pair. Only the arm matching `kind` is meaningful.
+# Module-private, and a plain record: `pub` fields let `Record` build one and
+# `write_attr` render it without widening the module's surface.
 @struct Attr {
-    kind: AttrKind;
-    key: string;
-    str_val: string;
-    int_val: i64;
-    bool_val: bool;
-    size_val: usize;
+    pub kind: AttrKind;
+    pub key: string;
+    pub str_val: string;
+    pub int_val: i64;
+    pub bool_val: bool;
+    pub size_val: usize;
 }
 
 # A configured structured sink. Mirrors `std/log.Logger` fields so the same
@@ -217,7 +219,32 @@ pub @struct Record {
         @if (log.rank(self.level) < log.rank(self.min)) {
             return;
         }
-        _ = write_record(self);
+        _ = self.write_line();
+    }
+
+    # `LEVEL [scope]: msg k=v …\n` then optional flush.
+    @func write_line(self: Record): void | stream.IoError {
+        stream.puts(self.out, log.name(self.level))?;
+        @if (@as(usize, self.scope.len) > 0) {
+            stream.puts(self.out, " [")?;
+            stream.puts(self.out, self.scope)?;
+            stream.puts(self.out, "]")?;
+        }
+        stream.puts(self.out, ": ")?;
+        stream.puts(self.out, self.msg)?;
+        $i: usize = 0;
+        @for (true) {
+            @if (i >= self.n) {
+                break;
+            }
+            write_attr(self.out, self.attrs[@as(i64, i)])?;
+            i = i + 1;
+        }
+        stream.puts(self.out, "\n")?;
+        @if (self.flush) |fl| {
+            fl.flush(fl.ctx)?;
+        }
+        return;
     }
 }
 
@@ -264,31 +291,6 @@ pub @struct Record {
         AttrKind.Size => {
             fmt.size(w, a.size_val)?;
         },
-    }
-    return;
-}
-
-# `LEVEL [scope]: msg k=v …\n` then optional flush.
-@func write_record(r: Record): void | stream.IoError {
-    stream.puts(r.out, log.name(r.level))?;
-    @if (@as(usize, r.scope.len) > 0) {
-        stream.puts(r.out, " [")?;
-        stream.puts(r.out, r.scope)?;
-        stream.puts(r.out, "]")?;
-    }
-    stream.puts(r.out, ": ")?;
-    stream.puts(r.out, r.msg)?;
-    $i: usize = 0;
-    @for (true) {
-        @if (i >= r.n) {
-            break;
-        }
-        write_attr(r.out, r.attrs[@as(i64, i)])?;
-        i = i + 1;
-    }
-    stream.puts(r.out, "\n")?;
-    @if (r.flush) |fl| {
-        fl.flush(fl.ctx)?;
     }
     return;
 }

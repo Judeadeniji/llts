@@ -364,7 +364,7 @@ test "emitter: rest parameter packs slice and receives view" {
 test "emitter: struct declarations include metadata for formatting" {
     const allocator = std.testing.allocator;
     const src =
-        \\@struct Point { x: int; y: int; }
+        \\@struct Point { pub x: int; pub y: int; }
         \\pub @func main() {
         \\    $p = Point { x: 1, y: 2 };
         \\    print(p);
@@ -479,7 +479,7 @@ test "native execution: loop body immortal boxes are reclaimed per iteration" {
     // once per iteration and a long loop grows without bound.
     const allocator = std.testing.allocator;
     const src =
-        \\@struct Holder { p: *i64; }
+        \\@struct Holder { pub p: *i64; }
         \\pub @func main() {
         \\    $sum: i64 = 0;
         \\    @for (0..200000) |i| {
@@ -769,8 +769,8 @@ test "native execution: struct methods with *self mutating receiver" {
     const allocator = std.testing.allocator;
     const src =
         \\@struct Counter {
-        \\    val: int;
-        \\    @func inc(self: *Counter) {
+        \\    pub val: int;
+        \\    pub @func inc(self: *Counter) {
         \\        self.val = self.val + 1;
         \\    }
         \\}
@@ -787,9 +787,9 @@ test "native execution: struct methods with *self mutating receiver" {
 test "native execution: structs formatted as Node.js/Bun objects" {
     const allocator = std.testing.allocator;
     const src =
-        \\@struct Point { x: int; y: int; }
-        \\@struct Inner { a: int; }
-        \\@struct Outer { inner: Inner; name: string; }
+        \\@struct Point { pub x: int; pub y: int; }
+        \\@struct Inner { pub a: int; }
+        \\@struct Outer { pub inner: Inner; pub name: string; }
         \\@struct Empty {}
         \\
         \\pub @func main() {
@@ -874,8 +874,8 @@ test "native execution: discriminated struct unions with @switch" {
     const allocator = std.testing.allocator;
     const src =
         \\@enum ExprKind { Literal, Add }
-        \\@struct Literal { kind: ExprKind.Literal; value: int; }
-        \\@struct Add { kind: ExprKind.Add; left: int; right: int; }
+        \\@struct Literal { pub kind: ExprKind.Literal; pub value: int; }
+        \\@struct Add { pub kind: ExprKind.Add; pub left: int; pub right: int; }
         \\@type Expr = Literal | Add;
         \\
         \\@func eval(e: Expr): int {
@@ -924,7 +924,7 @@ test "native execution: wrapping arithmetic operators +%, -%, *%" {
 test "native execution: multi-arg print with struct and string" {
     const allocator = std.testing.allocator;
     const src =
-        \\@struct Point { x: int; y: int; }
+        \\@struct Point { pub x: int; pub y: int; }
         \\pub @func main() {
         \\    $p = Point { x: 3, y: 7 };
         \\    print("Point is", p, "ok");
@@ -956,7 +956,7 @@ test "native execution: string slicing" {
 test "native execution: slice views alias backing storage" {
     const allocator = std.testing.allocator;
     const src =
-        \\@struct Bag { items: [3]i64; }
+        \\@struct Bag { pub items: [3]i64; }
         \\pub @func main() {
         \\    $buffer = [1, 2, 3, 4, 5];
         \\    $view = buffer[1..4];
@@ -1046,7 +1046,7 @@ test "native execution: width-correct narrow and u64 arithmetic" {
 test "native execution: null-coalescing and unary plus" {
     const allocator = std.testing.allocator;
     const src =
-        \\@struct Point { x: int; y: int; }
+        \\@struct Point { pub x: int; pub y: int; }
         \\
         \\@func present(): ?int {
         \\    print("p");
@@ -1150,7 +1150,7 @@ test "native execution: compound assignment evaluates the place once" {
         \\    i = i + 1;
         \\    return k;
         \\}
-        \\@struct Box { n: int; }
+        \\@struct Box { pub n: int; }
         \\$box = Box { n: 1 };
         \\@func locate(): *Box {
         \\    print("l");
@@ -1800,17 +1800,17 @@ test "native execution: syscall socket extras and message vectors" {
 test "native execution: @zeroed builds zero values" {
     const allocator = std.testing.allocator;
     const src =
-        \\@struct Inner { a: i32; b: bool; }
+        \\@struct Inner { pub a: i32; pub b: bool; }
         \\@enum Color { Red, Green, Blue }
         \\@type Pair = [i64, bool];
         \\@struct Config {
-        \\    x: i64;
-        \\    f: f64;
-        \\    flag: bool;
-        \\    inner: Inner;
-        \\    arr: [3]u8;
-        \\    opt: ?*Inner;
-        \\    s: string;
+        \\    pub x: i64;
+        \\    pub f: f64;
+        \\    pub flag: bool;
+        \\    pub inner: Inner;
+        \\    pub arr: [3]u8;
+        \\    pub opt: ?*Inner;
+        \\    pub s: string;
         \\}
         \\pub @func main() {
         \\    $c: Config = @zeroed(Config);
@@ -1872,7 +1872,7 @@ test "native compile: @zeroed diagnostic names the offending part" {
 test "native execution: compile-time field reflection" {
     const allocator = std.testing.allocator;
     const src =
-        \\@struct Point { x: i64; y: f64; }
+        \\@struct Point { pub x: i64; pub y: f64; }
         \\@type Pair = { a: u8; b: i64 };
         \\
         \\pub @func main() {
@@ -1889,7 +1889,7 @@ test "native execution: compile-time field reflection" {
 test "native execution: field reflection inside type functions" {
     const allocator = std.testing.allocator;
     const src =
-        \\@struct P { x: i64; y: bool; }
+        \\@struct P { pub x: i64; pub y: bool; }
         \\@func FieldType(T: type): type { return @fieldType(T, "y"); }
         \\@func CountOf(T: type): i64 { return @fieldCount(T); }
         \\
@@ -2023,8 +2023,8 @@ test "native execution: @const static table with @comptime loop and struct array
     const allocator = std.testing.allocator;
     const src =
         \\@struct Entry {
-        \\    name: string;
-        \\    score: i64;
+        \\    pub name: string;
+        \\    pub score: i64;
         \\}
         \\@const $LOOKUP: [4]i64 = @comptime {
         \\    $arr: [4]i64 = [0, 0, 0, 0];
@@ -2090,8 +2090,8 @@ test "native emit: struct field default used when omitted" {
     const allocator = std.testing.allocator;
     const src =
         \\@struct Account {
-        \\    id: i64;
-        \\    balance: f64 = 0.0;
+        \\    pub id: i64;
+        \\    pub balance: f64 = 0.0;
         \\}
         \\pub @func main() {
         \\    $a = Account { id: 1 };
@@ -2107,8 +2107,8 @@ test "native execution: struct readonly and nullable explicit default" {
     const src =
         \\@struct Account {
         \\    pub id: i64;
-        \\    readonly created_at: i64;
-        \\    email: ?string = null;
+        \\    pub readonly created_at: i64;
+        \\    pub email: ?string = null;
         \\}
         \\pub @func main() {
         \\    $a = Account { id: 7, created_at: 42 };
@@ -2191,8 +2191,8 @@ test "native execution: static methods, optional self, instance calls static" {
     const allocator = std.testing.allocator;
     const src =
         \\@struct Point {
-        \\    x: i64;
-        \\    y: i64;
+        \\    pub x: i64;
+        \\    pub y: i64;
         \\    static @func origin(): Point {
         \\        return Point { x: 0, y: 0 };
         \\    }
@@ -2289,7 +2289,7 @@ test "native execution: capture named c shadows module alias" {
     // unwrapped value, not the module.
     try expectNativeStdout(allocator,
         \\@const $c = @import("syscall/c");
-        \\@struct Box { n: i64; }
+        \\@struct Box { pub n: i64; }
         \\pub @func main() {
         \\    $b: ?Box = Box { n: 4 };
         \\    @if (b) |c| {
@@ -2407,7 +2407,7 @@ test "native execution: LLTS functions as C callbacks (scandir, signal)" {
 test "native execution: @memcpy and @memset over arrays and slices" {
     const allocator = std.testing.allocator;
     const src =
-        \\@struct Point { x: i64; y: i64; }
+        \\@struct Point { pub x: i64; pub y: i64; }
         \\
         \\pub @func main() {
         \\    $a: [4]u8 = @zeroed([4]u8);
@@ -2783,8 +2783,8 @@ test "native execution: alloc.create and @new rejected" {
         \\@const $mem = @import("mem");
         \\
         \\@struct Point {
-        \\    x: i64;
-        \\    y: i64;
+        \\    pub x: i64;
+        \\    pub y: i64;
         \\}
         \\
         \\pub @func main() {
@@ -2807,7 +2807,7 @@ test "native execution: alloc.create and @new rejected" {
     try expectCompileFail(
         allocator,
         \\@const $mem = @import("mem");
-        \\@struct Point { x: i64; }
+        \\@struct Point { pub x: i64; }
         \\pub @func main() {
         \\    $page_alloc = mem.pages.init();
         \\    $arn = mem.arena.init_pages(&page_alloc, 0);

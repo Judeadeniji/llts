@@ -220,8 +220,10 @@ pub @func discard(block: []u8): void | core.SyscallError {
 }
 
 # The page primitive as an `Allocator`: one mapping per request.
+# `page_size` is `pub`: the value is a plain descriptor written by `init` and
+# the process-wide instance, with no invariant a method would have to guard.
 pub @struct PageAllocator {
-    page_size: usize;
+    pub page_size: usize;
 
     # The unified interface for this allocator instance. The context points at
     # the `PageAllocator` itself, so it must outlive the returned `Allocator`.

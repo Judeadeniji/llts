@@ -96,8 +96,11 @@ pub @const $opt_to_c_str = core.opt_to_c_str;
 
 # A nominal Linux x86-64 syscall number. Constants are provided for the entry
 # points this library does not wrap; construct one directly for anything else.
+# `value` is `pub`: the type is a plain newtype over the raw number with no
+# invariant, and the whole point is to let callers name numbers this library
+# has no constant for.
 pub @struct SyscallNumber {
-    value: i64;
+    pub value: i64;
 }
 
 pub @const $SYS_READ = SyscallNumber { value: 0 };

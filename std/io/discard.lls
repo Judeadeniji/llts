@@ -10,8 +10,9 @@
 
 @const $stream = @import("io/stream");
 
+# Module-private padding value used only for its address.
 @struct Dummy {
-    pad: u8;
+    pub pad: u8;
 }
 
 $dummy = Dummy{ pad: 0 };

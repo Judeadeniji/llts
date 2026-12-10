@@ -1,11 +1,11 @@
 # Fixture: extern signatures that name types local to the imported module.
 
 pub @struct Handle {
-    value: i32;
+    pub value: i32;
 }
 
 pub @struct ErrnoCell {
-    value: i32;
+    pub value: i32;
 }
 
 pub @extern "c" @func malloc(size: usize): *Handle;

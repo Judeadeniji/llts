@@ -1,5 +1,5 @@
 # expect: Missing required field 'email'
-@struct S { id: i64; email: ?string; }
+@struct S { pub id: i64; pub email: ?string; }
 pub @func main() {
     $s = S { id: 1 };
     print(s.id);

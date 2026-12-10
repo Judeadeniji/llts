@@ -1,7 +1,7 @@
 # Inline `[N]T{...}` literals in field position and as call arguments.
 @struct Tag {
-    name: [4]u8;
-    weight: i32;
+    pub name: [4]u8;
+    pub weight: i32;
 }
 
 @func first(tag: Tag): u8 {

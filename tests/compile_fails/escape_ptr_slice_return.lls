@@ -1,7 +1,7 @@
 # expect: value escapes its frame region
 @struct BufferView {
-    items: []i64;
-    count: i64;
+    pub items: []i64;
+    pub count: i64;
 }
 
 @func dangerous(): *BufferView {
