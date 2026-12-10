@@ -7,6 +7,7 @@ const version = @import("version.zig");
 const run = @import("run.zig");
 const build_cmd = @import("build_cmd.zig");
 const emit = @import("emit.zig");
+const init_cmd = @import("init.zig");
 
 fn showHelp(ctx: zli.CommandContext) !void {
     if (ctx.flag("version", bool)) {
@@ -94,6 +95,17 @@ pub fn build(init_opts: zli.InitOptions) !*zli.Command {
         .required = true,
     });
     try root.addCommand(emit_zig_sub);
+
+    const init_sub = try zli.Command.init(init_opts, .{
+        .name = "init",
+        .description = "Create a starter llts.mod package manifest",
+    }, init_cmd.execute);
+    try init_sub.addPositionalArg(.{
+        .name = "name",
+        .description = "Module name (default: name of the current directory)",
+        .required = false,
+    });
+    try root.addCommand(init_sub);
 
     return root;
 }

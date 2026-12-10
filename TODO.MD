@@ -199,7 +199,7 @@ Discrepancies where current documentation in `docs/` differs from compiler capab
 ### P2b — Packages
 
 - [x] **`llts.mod` path deps** — parse/resolve, `CompilerState.packages` cache, bare imports, fixtures + suite tests.
-- [ ] **`llts.mod` scaffolding** — [`#39`](https://github.com/Judeadeniji/llts/issues/39); also under P7.
+- [x] **`llts.mod` scaffolding** — [`#39`](https://github.com/Judeadeniji/llts/issues/39); also under P7.
 - [ ] **Versioned registry deps** — `require foo 1.2.3`, lockfile, content-addressed cache (deferred).
 - [ ] **Package-private / internal fences** — later; organize with `./` and same-package bare paths for now.
 
@@ -365,7 +365,7 @@ Preferred tagged-data spelling with `@type`:
 - [x] **Runtime stack traces** — LLTS call stacks on stderr with source context.
 - [x] **CLI improvements** — `--help`, `--version`, richer diagnostics.
 - [x] **Library install + discovery** — `zig-out`/`prefix` `lib/llts`, `LLTS_HOME`, runtime as `-Mrt` with cache-staged units.
-- [ ] **`llts.mod` scaffolding** — [`#39`](https://github.com/Judeadeniji/llts/issues/39): `llts init` / `llts mod init` writes a starter `module <name>`; later optionally infer `require … path …` from bare `@import`s.
+- [x] **`llts.mod` scaffolding** — [`#39`](https://github.com/Judeadeniji/llts/issues/39): `llts init [name]` writes a starter `module <name>` and refuses to overwrite an existing manifest; inferring `require … path …` from bare `@import`s is still future work.
 - [ ] **LSP** — syntax highlighting and basic diagnostics for editors.
 - [x] **Perf gate documented** — `bun benchmarks/run.ts` (1M loop median).
 
