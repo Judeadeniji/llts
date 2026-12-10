@@ -1,0 +1,3 @@
+pub @func deep_hello(): string {
+    return "from deep";
+}

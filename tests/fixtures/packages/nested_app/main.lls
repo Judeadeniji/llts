@@ -1,0 +1,6 @@
+@const $sub = @import("sub");
+@const $deep = @import("sub/deep");
+
+pub @func main() {
+    print("nested:", sub.sub_hello(), deep.deep_hello());
+}

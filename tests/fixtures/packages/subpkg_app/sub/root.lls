@@ -1,0 +1,5 @@
+@const $parent_dep = @import("parent_dep");
+
+pub @func sub_hello(): string {
+    return parent_dep.hello();
+}

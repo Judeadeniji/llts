@@ -1,0 +1,5 @@
+@const $auth = @import("./internal/auth");
+
+pub @func main() {
+    print("denied:", auth.secret());
+}

@@ -1,0 +1,6 @@
+@const $sub = @import("sub");
+@const $parent_dep = @import("parent_dep");
+
+pub @func main() {
+    print("sub:", sub.sub_hello(), "dep:", parent_dep.hello());
+}

@@ -1,0 +1,3 @@
+pub @func sub_hello(): string {
+    return "from sub";
+}
