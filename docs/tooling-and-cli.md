@@ -17,6 +17,7 @@ Commands:
   run        Compile and run an LLTS source file natively
   build      Compile source to a native binary
   emit-zig   Emit generated runtime-driving Zig source
+  init       Create a starter llts.mod package manifest
   version    Show compiler version
 ```
 
@@ -124,6 +125,22 @@ llts emit-zig src/main.lls
 # Save emitted Zig code to a file
 llts emit-zig src/main.lls -o generated.zig
 ```
+
+---
+
+### 4. `llts init`
+
+Creates a starter `llts.mod` package manifest in the current directory:
+
+```bash
+# Module name defaults to the current directory's name
+llts init
+
+# Or name the module explicitly
+llts init myapp
+```
+
+This writes a single line, `module myapp`, to `./llts.mod`. The command refuses to run when `llts.mod` already exists, so an existing manifest is never overwritten. Dependencies are added by hand with `require <name> path <dir>`; scaffolding them from bare imports is not implemented yet.
 
 ---
 
