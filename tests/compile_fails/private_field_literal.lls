@@ -1,4 +1,4 @@
-# expect: Field 'secret' is private to module
+# expect: Field 'secret' is private to struct
 @const $m = @import("tests/fixtures/field_priv");
 pub @func main() {
     $a = m.Acc { id: 1, secret: 9 };

@@ -2228,7 +2228,7 @@ test "native compile-fail: private field sealed in cross-module literal" {
         \\    $a = m.Acc { id: 1, secret: 9 };
         \\    print(a.id);
         \\}
-    , "Field 'secret' is private to module");
+    , "Field 'secret' is private to struct 'Acc'");
 
     try expectCompileFail(allocator,
         \\@const $m = @import("tests/fixtures/field_priv");
@@ -2236,7 +2236,7 @@ test "native compile-fail: private field sealed in cross-module literal" {
         \\    $a = m.Acc { id: 1 };
         \\    print(a.id);
         \\}
-    , "Cannot initialize 'Acc' across modules: field 'secret' is private");
+    , "Cannot initialize 'Acc': field 'secret' is private to struct");
 
     try expectCompileFail(allocator,
         \\@const $m = @import("tests/fixtures/field_priv");
@@ -2328,7 +2328,7 @@ test "native compile-fail: method visibility and static call shape" {
         \\    $b = m.Box.zero();
         \\    _ = b.secret();
         \\}
-    , "Method 'secret' is private to module");
+    , "Method 'secret' is private to struct 'Box'");
 
     // `static` alone is enough for a cross-module factory (no `pub` needed).
     try expectNativeStdout(allocator,

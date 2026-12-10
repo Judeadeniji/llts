@@ -159,7 +159,7 @@ $opt: ?Conn = @zeroed(?Conn);    # null
 - The element type of a zero-length array is still checked, so generic `[N]T` code cannot pass at `N = 0` and fail at `N = 1`.
 - A zero value, not an allocation and not uninitialized memory: it lives wherever the binding lives. Use a separate in-place operation to zero existing storage.
 - Field defaults and constructors are ignored — `@zeroed` always means zero.
-- Cross-module `@zeroed(m.T)` is rejected when `T` has private fields (same encapsulation rule as struct literals); construct those types with a `static` factory in the defining module.
+- `@zeroed(T)` is rejected when `T` has private fields and the call is written outside `T`'s body (same encapsulation rule as struct literals); construct those types with a `static` factory in the declaring struct.
 - Slices and strings zero to their **empty value** (length 0), so `@zeroed([]u8)` has no elements to index; use a sized array (`[N]u8`) or real storage when the elements are written afterwards.
 
 ---

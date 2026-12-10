@@ -268,6 +268,7 @@ pub fn instantiateStruct(
     // real layout replaces it below.
     try state.structs.put(name, .{
         .name = name,
+        .id = try state.structId(name),
         .size = 0,
         .offsets = std.StringHashMap(i32).init(state.allocator),
         .types = std.StringHashMap([]const u8).init(state.allocator),
@@ -361,6 +362,8 @@ pub fn instantiateStruct(
         }
         local_types.hoistFunction(state, f, f.name) catch |e| return narrow(e);
         compiler_root.registerFunction(state, m) catch |e| return narrow(e);
+        // An instance's methods belong to the instance struct.
+        if (state.functions.getPtr(f.name)) |def| def.owner_struct = try state.structId(name);
         // A method with its own type params is a template (instantiated on call).
         if (state.templates.contains(f.name)) continue;
         // Lazily checked: typecheck queues an instance method when it sees a
@@ -417,6 +420,7 @@ fn layoutStructInstance(
 
     const laid = try layout.layoutFields(state.allocator, specs.items);
     const def = state.structs.getPtr(name) orelse return error.CompileError;
+    def.id = try state.structId(name);
     def.size = laid.size;
     def.offsets = laid.offsets;
     def.types = type_map;

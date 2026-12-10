@@ -21,8 +21,8 @@ const valid_source = "@func extra() {}\n";
 const invalid_source = "@func main() {\n    print(\"hello\")\n}\n";
 const struct_source =
     \\@struct Point {
-    \\    x: int;
-    \\    y: int;
+    \\    pub x: int;
+    \\    pub y: int;
     \\}
     \\
     \\$p = Point { x: 10, y: 20 };

@@ -1,4 +1,4 @@
-# expect: Cannot initialize 'Acc' across modules: field 'secret' is private
+# expect: Cannot initialize 'Acc': field 'secret' is private to struct
 @const $m = @import("tests/fixtures/field_priv");
 pub @func main() {
     $a = m.Acc { id: 1 };

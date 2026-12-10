@@ -102,6 +102,8 @@ pub const FunctionDef = struct {
     param_irs: ?[]const ir.Type = null,
     rest_ir: ?ir.Type = null,
     is_variadic: bool = false,
+    /// Struct whose body declares this method (null for free functions).
+    owner_struct: ?StructId = null,
     param_is_optional: []bool = &.{},
     return_fn_target: ?[]const u8 = null,
     closure_ids: std.ArrayList(u32) = .empty,
@@ -133,8 +135,14 @@ pub const FieldMetadata = struct {
     default: ?*ast.Node = null,
 };
 
+/// Dense identity for a struct declaration. Field and method privacy is
+/// struct-scoped: a non-`pub` member belongs to this id, not to a module.
+pub const StructId = enum(u32) { _ };
+
 pub const StructDef = struct {
     name: []const u8,
+    /// Identity of the declaration; stable across re-layouts and re-parses.
+    id: ?StructId = null,
     size: i32,
     /// Maximum natural field alignment for ABI layout; default 1.
     alignment: i32 = 1,
@@ -259,6 +267,8 @@ pub const CompilerState = struct {
     exports: std.StringHashMap(void),
     functions: std.StringHashMap(FunctionDef),
     structs: std.StringHashMap(StructDef),
+    /// Struct name → identity, stable across re-layouts and re-parses.
+    struct_ids: std.StringHashMapUnmanaged(StructId) = .{},
     /// Declaration site of each named struct, keyed like `structs`, so
     /// diagnostics can point at where the fields were declared.
     struct_nodes: std.StringHashMap(*ast.Node),
@@ -521,6 +531,15 @@ pub const CompilerState = struct {
         return ext.kind == .data;
     }
 
+    /// Intern the identity of the struct declared under `name`. Never parsed
+    /// out of a type spelling: the declaration sites are the only callers.
+    pub fn structId(self: *CompilerState, name: []const u8) std.mem.Allocator.Error!StructId {
+        if (self.struct_ids.get(name)) |id| return id;
+        const id: StructId = @enumFromInt(@as(u32, @intCast(self.struct_ids.count())));
+        try self.struct_ids.put(self.allocator, name, id);
+        return id;
+    }
+
     /// Lazily load the toolchain library set (`<home>/llts.mod`) once per state.
     pub fn getToolchain(self: *CompilerState) !?*package_mod.Toolchain {
         if (self.toolchain) |tc| return tc;
@@ -682,6 +701,7 @@ pub fn deinit(self: *CompilerState) void {
         tc.deinit();
         self.allocator.destroy(tc);
     }
+    self.struct_ids.deinit(self.allocator);
     self.packages.deinit();
     for (self.module_docs.items) |mod_doc| {
         mod_doc.deinit();

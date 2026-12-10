@@ -72,8 +72,12 @@ pub fn compileStruct(state: *CompilerState, s: *const ast.StructDecl) !void {
         old.field_metadata.deinit(state.allocator);
         if (old.field_names.len > 0) state.allocator.free(old.field_names);
     }
+    const struct_id = try state.structId(s.name);
     try state.structs.put(s.name, .{
         .name = s.name,
+        // Identity of the declaration — privacy is decided against this, not
+        // against the type's (possibly aliased) spelling or its module.
+        .id = struct_id,
         .size = laid.size,
         .alignment = laid.alignment,
         .is_extern = s.is_extern,
@@ -88,7 +92,10 @@ pub fn compileStruct(state: *CompilerState, s: *const ast.StructDecl) !void {
     // Qualify method names to Struct::method for dispatch
     for (s.methods) |m| {
         if (m.* != .function_decl) continue;
-        if (std.mem.indexOf(u8, m.function_decl.name, "::") != null) continue;
+        if (std.mem.indexOf(u8, m.function_decl.name, "::") != null) {
+            if (state.functions.getPtr(m.function_decl.name)) |def| def.owner_struct = struct_id;
+            continue;
+        }
         const q = try std.fmt.allocPrint(state.allocator, "{s}::{s}", .{ s.name, m.function_decl.name });
         try state.owned.append(state.allocator, q);
         // Update pending function registry key
@@ -96,9 +103,11 @@ pub fn compileStruct(state: *CompilerState, s: *const ast.StructDecl) !void {
             var def = kv.value;
             m.function_decl.name = q;
             def.node = m;
+            def.owner_struct = struct_id;
             try state.functions.put(q, def);
         } else {
             m.function_decl.name = q;
+            if (state.functions.getPtr(q)) |def| def.owner_struct = struct_id;
         }
     }
 }

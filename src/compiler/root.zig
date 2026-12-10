@@ -238,6 +238,7 @@ fn registerStructNames(state: *state_mod.CompilerState, doc: *ast.Document) !voi
             }
             try state.structs.put(s.struct_decl.name, .{
                 .name = s.struct_decl.name,
+                .id = try state.structId(s.struct_decl.name),
                 .size = 0,
                 .alignment = 1,
                 .is_extern = s.struct_decl.is_extern,

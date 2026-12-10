@@ -33,8 +33,8 @@ test "member hover resolves in all contexts (call arg, assert, assignment LHS)" 
     const allocator = std.testing.allocator;
     const src =
         \\@struct Point {
-        \\    x: i64;
-        \\    y: i64;
+        \\    pub x: i64;
+        \\    pub y: i64;
         \\}
         \\$p = Point { x: 10, y: 20 };
         \\std.debug.assert(p.x == 10);
@@ -122,7 +122,7 @@ test "position lookup ignores statements inlined from imported modules" {
         \\@const $mod = @import("tests/fixtures/mod.lls");
         \\
         \\@struct P {
-        \\    x: i64;
+        \\    pub x: i64;
         \\}
         \\$q = P { x: 1 };
         \\

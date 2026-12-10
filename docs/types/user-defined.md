@@ -25,8 +25,8 @@ Struct fields support optional `pub` visibility, `readonly` immutability, and ex
 
 ```lls
 pub @struct Account {
-    pub id: i64;                 # readable/writable from other modules
-    balance: f64 = 0.0;          # module-private; default applies when omitted
+    pub id: i64;                 # readable/writable from outside this struct
+    balance: f64 = 0.0;          # struct-private; default applies when omitted
     readonly created_at: i64;    # set in the initializer; never reassigned
     pub readonly stamp: i64;     # public to read, still not reassignable
     email: ?string = null;       # nullable with explicit null default
@@ -37,22 +37,22 @@ pub @struct Account {
 #### `pub` on the type vs on a field
 
 - **`pub @struct Name`** exports the type from the module so importers can name it (`m.Account`).
-- **Field `pub`** controls cross-module **field access** (read and assign through `.field`). Fields are module-private by default.
-- Inside the defining module, every field is fully accessible regardless of `pub`.
+- **Field `pub`** controls **field access** (read and assign through `.field`) from anywhere outside the declaring struct. Fields are struct-private by default.
+- Inside the declaring struct's own body, every field is fully accessible regardless of `pub`. Same-module code is *not* exempt: a free function in the same file cannot reach a private field, and neither can another struct declared beside it.
 
-#### Cross-module field behavior
+#### Field behavior
 
-For an imported type `m.Account`:
+For a struct `Account`:
 
 | Action | `pub` field | private field |
 | --- | --- | --- |
-| Read `a.id` / `a.secret` | allowed | error: `Field 'secret' is private to module '…'` |
+| Read `a.id` / `a.secret` | allowed | allowed only inside `Account`'s body; error elsewhere: `Field 'secret' is private to struct 'Account'` |
 | Assign `a.id = …` / `a.secret = …` | allowed (unless also `readonly`) | error (same private diagnostic) |
-| Set in a literal `m.Account { secret: 9 }` | allowed | error (same private diagnostic) |
-| Omit in a literal (even with a default) / `@zeroed(m.Account)` | allowed | error: construct via a `static` factory in the defining module |
-| Call a method that reads a private field | allowed | allowed — methods run in the defining module |
+| Set in a literal `Account { secret: 9 }` | allowed | error (same private diagnostic) |
+| Omit in a literal (even with a default) / `@zeroed(Account)` | allowed | error: construct via a `static` factory declared in `Account` |
+| Call a method that reads a private field | allowed | allowed — the method is inside the declaring struct |
 
-Privacy gates **dot access**, **cross-module initializer keys**, and **cross-module construction** that would populate private state (omitted defaults or `@zeroed`). Encapsulation: omit field `pub`, expose `pub` instance methods and/or `static` factories, and construct private state only inside the defining module.
+Privacy gates **dot access**, **initializer keys**, and **construction** that would populate private state (omitted defaults or `@zeroed`), wherever the code is written. Encapsulation: omit field `pub`, expose `pub` instance methods and/or `static` factories, and construct private state only inside the struct body.
 
 #### `readonly`
 
@@ -137,7 +137,7 @@ Methods are declared inside the `@struct` body with `@func`. Instance methods ar
 
 `self` may be omitted from a non-static method’s parameter list when the body does not need the receiver; there is no implicit `self` binding. Instance methods may call static methods on the type (`Point.origin()`).
 
-Methods may read private fields freely. That is the usual way to expose controlled access across modules without making the field `pub`. Private *instance* helpers (omit `pub`) stay callable only inside the defining module; there is no private `static`.
+Methods may read private fields freely: their bodies are part of the declaring struct. That is the usual way to expose controlled access without making the field `pub`. Private *instance* helpers (omit `pub`) stay callable only from inside the same struct — same-module free functions cannot call them; there is no private `static`.
 
 ### Method Invocation
 

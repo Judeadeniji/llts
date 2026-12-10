@@ -209,7 +209,7 @@ pub fn typecheck(state: *CompilerState, env: *typecheck_root.Env, ta: ir.TypeAll
                 return compile_errors.compileFailFmt(state, "@zeroed expects a type argument", .{});
             }
             const t = try denotedType(state, env, ta, arg);
-            try checkZeroable(state, t, call_node.loc());
+            try checkZeroable(state, t, call_node.loc(), env.current_struct);
             try ensureZeroLayout(state, t);
             try state.zeroed_results.put(call_node, t);
             return t;
@@ -1111,6 +1111,8 @@ const ZeroCheck = struct {
     root: []const u8,
     /// Call site — used to seal foreign private fields.
     call_loc: ast.Location,
+    /// Struct whose body contains the expression, when there is one.
+    current_struct: ?state_mod.StructId = null,
     /// Aggregates already being expanded, so recursive types terminate.
     visited: std.StringHashMap(void),
     /// Arena for IR parsed from legacy display-only field types.
@@ -1129,13 +1131,14 @@ fn ensureZeroLayout(state: *CompilerState, t: ir.Type) !void {
     }
 }
 
-fn checkZeroable(state: *CompilerState, t: ir.Type, call_loc: ast.Location) !void {
+fn checkZeroable(state: *CompilerState, t: ir.Type, call_loc: ast.Location, current_struct: ?state_mod.StructId) !void {
     var arena = std.heap.ArenaAllocator.init(state.allocator);
     defer arena.deinit();
     var ctx = ZeroCheck{
         .state = state,
         .root = try typecheck_root.ownDisplay(state, t),
         .call_loc = call_loc,
+        .current_struct = current_struct,
         .visited = std.StringHashMap(void).init(state.allocator),
         .ta = .{ .allocator = arena.allocator() },
     };
@@ -1253,18 +1256,22 @@ fn zeroCheck(ctx: *ZeroCheck, t: ir.Type, part: []const u8) anyerror!void {
             if (ctx.state.enums.contains(name)) return checkZeroableEnum(ctx, t, name, null, part);
             const sd = ctx.state.structs.get(name) orelse
                 return zeroFail(ctx, t, part, "an opaque or foreign type with no known layout", null);
-            // Cross-module `@zeroed` must not populate private fields.
-            if (typecheck_root.foreignStructModule(ctx.state, name, ctx.call_loc)) |mod_prefix| {
-                var mit = sd.field_metadata.iterator();
-                while (mit.next()) |entry| {
-                    if (entry.value_ptr.is_public) continue;
-                    const fname = entry.key_ptr.*;
-                    const field_path = try zeroFieldPath(ctx, part, fname);
-                    return compile_errors.compileFailFmt(
-                        ctx.state,
-                        "@zeroed({s}) cannot zero private field '{s}' of module '{s}'; construct '{s}' in the defining module (e.g. a pub factory)",
-                        .{ ir.cleanTypeName(ctx.root), field_path, mod_prefix, ir.cleanTypeName(name) },
-                    );
+            // `@zeroed` outside the declaring struct must not populate its
+            // private fields.
+            if (sd.id) |decl| {
+                const allowed = if (ctx.current_struct) |here| here == decl else false;
+                if (!allowed) {
+                    var mit = sd.field_metadata.iterator();
+                    while (mit.next()) |entry| {
+                        if (entry.value_ptr.is_public) continue;
+                        const fname = entry.key_ptr.*;
+                        const field_path = try zeroFieldPath(ctx, part, fname);
+                        return compile_errors.compileFailFmt(
+                            ctx.state,
+                            "@zeroed({s}) cannot zero private field '{s}' of struct '{s}'; construct '{s}' in the declaring struct (e.g. a static factory)",
+                            .{ ir.cleanTypeName(ctx.root), field_path, ir.cleanTypeName(name), ir.cleanTypeName(name) },
+                        );
+                    }
                 }
             }
             if (ctx.visited.contains(name)) return;

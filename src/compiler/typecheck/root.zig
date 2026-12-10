@@ -137,6 +137,9 @@ pub const Env = struct {
     /// function is checked, so re-seeding it per function was pure overhead.
     top_consts: ?*const std.StringHashMap(void) = null,
     current_fn: ?[]const u8 = null,
+    /// Struct whose body declares the function currently being checked.
+    /// `null` for free functions; privacy compares it against a field's owner.
+    current_struct: ?state_mod.StructId = null,
     current_closure: ?u32 = null,
     allocator: std.mem.Allocator,
 
@@ -1872,24 +1875,17 @@ fn methodIsPublic(state: *state_mod.CompilerState, method_name: []const u8) bool
 
 fn checkStructMethodVisibility(
     state: *state_mod.CompilerState,
-    sname: []const u8,
+    def: *const state_mod.StructDef,
     method_name: []const u8,
     prop: []const u8,
-    loc: ast.Location,
+    env: *const Env,
 ) TypecheckError!void {
-    if (std.mem.indexOf(u8, sname, "::")) |sep| {
-        const mod_prefix = sname[0..sep];
-        const current_file = if (loc.path.len > 0) loc.path else state.file;
-        if (!std.mem.eql(u8, mod_prefix, current_file)) {
-            if (!methodIsPublic(state, method_name)) {
-                return compiler_errors.compileFailFmt(
-                    state,
-                    "Method '{s}' is private to module '{s}'",
-                    .{ prop, mod_prefix },
-                );
-            }
-        }
-    }
+    if (methodIsPublic(state, method_name) or inDeclaringStruct(def, env)) return;
+    return compiler_errors.compileFailFmt(
+        state,
+        "Method '{s}' is private to struct '{s}'",
+        .{ prop, ir.cleanTypeName(def.name) },
+    );
 }
 
 fn resolveMethodCallee(
@@ -1927,7 +1923,7 @@ fn resolveMethodCallee(
                 .{prop},
             );
         }
-        try checkStructMethodVisibility(state, sd.name, method_name, prop, mem.property.loc());
+        try checkStructMethodVisibility(state, &sd, method_name, prop, env);
         return .{ .name = method_name, .receiver = null };
     }
 
@@ -1944,7 +1940,7 @@ fn resolveMethodCallee(
             .{ prop, ir.cleanTypeName(sd.name) },
         );
     }
-    try checkStructMethodVisibility(state, sd.name, method_name, prop, mem.property.loc());
+    try checkStructMethodVisibility(state, &sd, method_name, prop, env);
     // Prepend the value receiver only when the method declares `self`.
     const recv: ?*ast.Node = if (methodHasSelfParam(state, method_name)) mem.object else null;
     return .{ .name = method_name, .receiver = recv };
@@ -2808,7 +2804,7 @@ fn inferMemberExpr(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAlloc,
                 if (def.types.get(m.property.primary.name) == null) {
                     return compiler_errors.compileFailFmt(state, "Field '{s}' does not exist on '{s}'", .{ m.property.primary.name, ir.cleanTypeName(sname) });
                 }
-                try checkStructFieldVisibility(state, sname, &def, m.property.primary.name, m.property.loc());
+                try checkStructFieldVisibility(state, &def, m.property.primary.name, env);
             }
             return try fieldTypeFromStruct(state, ta, sname, m.property.primary.name);
         }
@@ -3159,7 +3155,7 @@ fn inferAssignmentExpr(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAl
                         noteStructDecl(state, sname, "struct '{s}' is declared here", .{ir.cleanTypeName(sname)});
                         return error.CompileError;
                     }
-                    try checkStructFieldVisibility(state, sname, &def, mem.property.primary.name, mem.loc);
+                    try checkStructFieldVisibility(state, &def, mem.property.primary.name, env);
                     if (def.field_metadata.get(mem.property.primary.name)) |meta| {
                         if (meta.is_readonly) {
                             return compiler_errors.compileFailFmt(
@@ -5254,7 +5250,7 @@ fn checkInitAgainstStruct(
         }
         // Cross-module literals may only set `pub` fields (same rule as `.` access).
         if (from_ast.lookupStruct(state, struct_name)) |def| {
-            checkStructFieldVisibility(state, struct_name, &def, field.name, field.value.loc()) catch |err| switch (err) {
+            checkStructFieldVisibility(state, &def, field.name, env) catch |err| switch (err) {
                 error.CompileError => {
                     failed = true;
                     continue;
@@ -5293,9 +5289,10 @@ fn checkInitAgainstStruct(
     }
     if (failed) return false;
     if (from_ast.lookupStruct(state, struct_name)) |def| {
-        // Cross-module construction may not populate private fields — neither by
-        // naming them nor by relying on defaults / omission. Use a pub factory.
-        if (foreignStructModule(state, struct_name, init.loc)) |mod_prefix| {
+        // Construction outside the declaring struct may not populate private
+        // fields — neither by naming them nor by relying on defaults / omission.
+        // Use a static factory in the declaring struct.
+        if (!inDeclaringStruct(&def, env)) {
             var mit = def.field_metadata.iterator();
             while (mit.next()) |entry| {
                 if (entry.value_ptr.is_public) continue;
@@ -5310,8 +5307,8 @@ fn checkInitAgainstStruct(
                 if (provided) continue; // already diagnosed as private key above
                 compiler_errors.compileFailFmt(
                     state,
-                    "Cannot initialize '{s}' across modules: field '{s}' is private to module '{s}'; construct it in the defining module (e.g. a pub factory)",
-                    .{ ir.cleanTypeName(struct_name), fname, mod_prefix },
+                    "Cannot initialize '{s}': field '{s}' is private to struct '{s}'; construct it in the declaring struct (e.g. a static factory)",
+                    .{ ir.cleanTypeName(struct_name), fname, ir.cleanTypeName(def.name) },
                 ) catch {};
                 noteStructDecl(state, struct_name, "struct '{s}' is declared here", .{ir.cleanTypeName(struct_name)});
                 failed = true;
@@ -5811,6 +5808,8 @@ fn checkFunction(
     // compile time on any unit that imports the stdlib.
     env.top_consts = top_consts;
     env.current_fn = f.name;
+    // Methods inherit the struct that declared them; free functions have none.
+    env.current_struct = if (state.functions.get(f.name)) |def| def.owner_struct else null;
 
     if (f.loc.line > 0) state.diag_line = f.loc.line;
     if (f.loc.column > 0) state.diag_column = f.loc.column;
@@ -6467,34 +6466,29 @@ fn checkStructFieldTypes(state: *state_mod.CompilerState, env: *Env, ta: ir.Type
     def.alignment = laid.alignment;
 }
 
-/// When `sname` is a qualified foreign struct relative to `loc`, returns the
-/// defining module path; otherwise null (same module or unqualified).
-pub fn foreignStructModule(state: *state_mod.CompilerState, sname: []const u8, loc: ast.Location) ?[]const u8 {
-    const sep = std.mem.indexOf(u8, sname, "::") orelse return null;
-    const mod_prefix = sname[0..sep];
-    const current_file = if (loc.path.len > 0) loc.path else state.file;
-    if (std.mem.eql(u8, mod_prefix, current_file)) return null;
-    return mod_prefix;
+/// True when the code being checked is written inside `def`'s body. Field and
+/// method privacy is struct-scoped: the declaration's identity is compared,
+/// never a module prefix parsed out of a spelled type name.
+pub fn inDeclaringStruct(def: *const state_mod.StructDef, env: *const Env) bool {
+    // Synthesised layouts (builtin/shape entries) have no declaration to fence.
+    const decl = def.id orelse return true;
+    const here = env.current_struct orelse return false;
+    return decl == here;
 }
 
 fn checkStructFieldVisibility(
     state: *state_mod.CompilerState,
-    sname: []const u8,
     def: *const state_mod.StructDef,
     field_name: []const u8,
-    loc: ast.Location,
+    env: *const Env,
 ) TypecheckError!void {
-    if (foreignStructModule(state, sname, loc)) |mod_prefix| {
-        if (def.field_metadata.get(field_name)) |meta| {
-            if (!meta.is_public) {
-                return compiler_errors.compileFailFmt(
-                    state,
-                    "Field '{s}' is private to module '{s}'",
-                    .{ field_name, mod_prefix },
-                );
-            }
-        }
-    }
+    const meta = def.field_metadata.get(field_name) orelse return;
+    if (meta.is_public or inDeclaringStruct(def, env)) return;
+    return compiler_errors.compileFailFmt(
+        state,
+        "Field '{s}' is private to struct '{s}'",
+        .{ field_name, ir.cleanTypeName(def.name) },
+    );
 }
 
 fn checkOneStructField(
