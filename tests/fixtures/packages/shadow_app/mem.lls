@@ -1,0 +1,4 @@
+# Local mem that should NOT shadow shipped mem.
+pub @func local_only(): string {
+    return "local";
+}
