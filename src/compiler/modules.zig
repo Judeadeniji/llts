@@ -452,7 +452,7 @@ fn loadModule(
 
     // `internal` fence: a directory component named `internal` creates a
     // privacy boundary only code under that directory may cross.
-    try checkInternalFence(state, doc.path, resolved.path, resolved.base);
+    try checkInternalFence(state, doc.path, resolved.path);
 
     const key = try moduleKeyForImport(state, import_path, resolved.path);
     if (bind_name) |name| {
@@ -568,6 +568,11 @@ fn isAbsoluteImport(import_path: []const u8) bool {
     return std.fs.path.isAbsolute(import_path);
 }
 
+fn pathExists(path: []const u8) bool {
+    sys.access(path) catch return false;
+    return true;
+}
+
 /// Result of path resolution: the resolved absolute path plus the resolution
 /// base root (used for `internal` fence checks).
 pub const ResolvedImport = struct {
@@ -626,18 +631,23 @@ fn unresolvedImportHint(state: *CompilerState, from: []const u8, import_path: []
 ///   for files outside the toolchain root
 fn resolvePath(state: *CompilerState, from: []const u8, import_path: []const u8) ModuleError!ResolvedImport {
     if (isPathImport(import_path)) {
-        const with_ext = if (std.mem.endsWith(u8, import_path, ".lls"))
-            try state.allocator.dupe(u8, import_path)
-        else
-            try std.fmt.allocPrint(state.allocator, "{s}.lls", .{import_path});
         const dir = std.fs.path.dirname(from) orelse ".";
-        const joined = try std.fs.path.join(state.allocator, &.{ dir, with_ext });
-        state.allocator.free(with_ext);
-        if (sys.access(joined)) |_| {
-            const canon = try normalizePath(state, joined);
+        // Directory package: ./sub resolves to sub/root.lls
+        const joined_dir = try std.fs.path.join(state.allocator, &.{ dir, import_path, "root.lls" });
+        if (pathExists(joined_dir)) {
+            const canon = try normalizePath(state, joined_dir);
             return .{ .path = canon, .base = dir };
-        } else |_| {}
-        state.allocator.free(joined);
+        }
+        state.allocator.free(joined_dir);
+
+        const with_ext = try std.fmt.allocPrint(state.allocator, "{s}.lls", .{import_path});
+        const joined_file = try std.fs.path.join(state.allocator, &.{ dir, with_ext });
+        state.allocator.free(with_ext);
+        if (pathExists(joined_file)) {
+            const canon = try normalizePath(state, joined_file);
+            return .{ .path = canon, .base = dir };
+        }
+        state.allocator.free(joined_file);
         return error.CompileError;
     }
 
@@ -658,8 +668,9 @@ fn resolvePath(state: *CompilerState, from: []const u8, import_path: []const u8)
     const tc = try state.getToolchain() orelse null;
     if (tc) |toolchain| {
         const slash = std.mem.indexOfScalar(u8, import_path, '/');
-        const head = if (slash) |at| import_path[0..at] else import_path;
+        var head = if (slash) |at| import_path[0..at] else import_path;
         const rest = if (slash) |at| import_path[at + 1 ..] else null;
+        if (std.mem.endsWith(u8, head, ".lls")) head = head[0 .. head.len - 4];
         if (package_mod.findLibrary(toolchain, head)) |lib_dir| {
             const rel = if (rest) |r| r else "root";
             const path = package_mod.resolveUnderRoot(state.allocator, lib_dir, rel) catch |err| switch (err) {
@@ -693,28 +704,24 @@ fn resolvePath(state: *CompilerState, from: []const u8, import_path: []const u8)
     return error.CompileError;
 }
 
-/// `internal` fence check. Walking `resolved` relative to `base`, each
-/// directory component named `internal` requires the importer to be under
-/// `base` + components-so-far. Direct imports are denied; public re-exports
-/// are allowed (the re-exporting module loads the internal file, consumers
-/// use the re-exported symbol without importing the internal path directly).
-fn checkInternalFence(state: *CompilerState, importer: []const u8, resolved: []const u8, base: []const u8) !void {
-    if (resolved.len <= base.len) return;
-    if (!std.mem.startsWith(u8, resolved, base)) return;
-    var rel = resolved[base.len..];
-    if (rel.len > 0 and (rel[0] == '/' or rel[0] == '\\')) rel = rel[1..];
-    var boundary: []u8 = try state.allocator.dupe(u8, base);
-    defer state.allocator.free(boundary);
-    var rel_iter = rel;
-    while (rel_iter.len > 0) {
-        const slash = std.mem.indexOfScalar(u8, rel_iter, '/');
-        const comp = if (slash) |at| rel_iter[0..at] else rel_iter;
-        if (std.mem.eql(u8, comp, "internal")) {
-            if (!pathIsUnder(importer, boundary)) {
+/// `internal` fence check. Walking up from the resolved file's directory,
+/// each directory component named `internal` requires the importer to be
+/// under that directory's parent. This prevents code outside `app/` from
+/// importing `app/internal/...`, while allowing code under `app/` (including
+/// `app/sub/`) to import it. Public re-exports are allowed: the re-exporting
+/// module loads the internal file, consumers use the re-exported symbol
+/// without importing the internal path directly.
+fn checkInternalFence(state: *CompilerState, importer: []const u8, resolved: []const u8) !void {
+    var dir: ?[]const u8 = std.fs.path.dirname(resolved);
+    while (dir) |d| {
+        const base_name = std.fs.path.basename(d);
+        if (std.mem.eql(u8, base_name, "internal")) {
+            const parent = std.fs.path.dirname(d) orelse "";
+            if (!pathIsUnder(importer, parent)) {
                 const hint = try std.fmt.allocPrint(
                     state.allocator,
                     " (internal module '{s}' is only importable by code under '{s}')",
-                    .{ resolved, boundary },
+                    .{ resolved, parent },
                 );
                 defer state.allocator.free(hint);
                 return compile_err.compileFailAt(
@@ -727,10 +734,9 @@ fn checkInternalFence(state: *CompilerState, importer: []const u8, resolved: []c
                 );
             }
         }
-        const comp_with_sep = try std.fmt.allocPrint(state.allocator, "{s}{s}", .{ boundary, std.fs.path.sep_str });
-        state.allocator.free(boundary);
-        boundary = comp_with_sep;
-        rel_iter = if (slash) |at| rel_iter[at + 1 ..] else "";
+        const next = std.fs.path.dirname(d) orelse null;
+        if (next == null or std.mem.eql(u8, next orelse "", d)) break;
+        dir = next;
     }
 }
 

@@ -63,3 +63,48 @@ test "package: undeclared bare import hints at llts.mod require" {
     try expectContains(res.stderr, "not a dependency of 'app'");
     try expectContains(res.stderr, "llts.mod");
 }
+
+test "package: shipped library wins over same-named local file" {
+    const allocator = std.testing.allocator;
+    var res = try runCliOnFile(allocator, "tests/fixtures/packages/shadow_app/main.lls", &.{"run"});
+    defer res.deinit(allocator);
+
+    try std.testing.expectEqual(@as(u8, 0), res.code);
+    try expectContains(res.stdout, "shipped mem wins");
+}
+
+test "package: nested package root import without require" {
+    const allocator = std.testing.allocator;
+    var res = try runCliOnFile(allocator, "tests/fixtures/packages/nested_app/main.lls", &.{"run"});
+    defer res.deinit(allocator);
+
+    try std.testing.expectEqual(@as(u8, 0), res.code);
+    try expectContains(res.stdout, "nested:from subfrom deep");
+}
+
+test "package: subpackage does not see parent deps" {
+    const allocator = std.testing.allocator;
+    var res = try runCliOnFile(allocator, "tests/fixtures/packages/subpkg_app/main.lls", &.{"run"});
+    defer res.deinit(allocator);
+
+    try std.testing.expectEqual(@as(u8, 0), res.code);
+    try expectContains(res.stdout, "sub:from parent_depdep:from parent_dep");
+}
+
+test "package: internal fence allows same-package import" {
+    const allocator = std.testing.allocator;
+    var res = try runCliOnFile(allocator, "tests/fixtures/packages/internal_app/main.lls", &.{"run"});
+    defer res.deinit(allocator);
+
+    try std.testing.expectEqual(@as(u8, 0), res.code);
+    try expectContains(res.stdout, "allowed:internal secret");
+}
+
+test "package: internal fence denies external package import" {
+    const allocator = std.testing.allocator;
+    var res = try runCliOnFile(allocator, "tests/fixtures/packages/internal_app/external.lls", &.{"run"});
+    defer res.deinit(allocator);
+
+    try std.testing.expectEqual(@as(u8, 1), res.code);
+    try expectContains(res.stderr, "Cannot import internal module");
+}
