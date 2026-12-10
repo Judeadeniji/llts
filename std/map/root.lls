@@ -1,0 +1,384 @@
+# std/map — growable hashed key/value map over an `Allocator`.
+#
+#   $m = map.Map(i64, string).init(a);
+#   _ = m.put(1, "one");
+#   @if (m.get(1)) |v| { print(v); }
+#   m.deinit();
+#
+# Open addressing with linear probing over a power-of-2 bucket array.
+# Lookups are expected O(1). Built-in key types (i64, u64, bool, string)
+# get default equality/hashing; custom key types supply their own via
+# `KeyOps(K)` passed to `init_with`.
+#
+#   @func eq_point(a: Point, b: Point): bool { ... }
+#   @func hash_point(p: Point): u64 { ... }
+#   $ops = map.KeyOps(Point){ eq: eq_point, hash: hash_point };
+#   $m = map.init_with(Point, string, a, ops);
+#
+# Tombstones mark deleted slots; the table grows (and rehashes, shedding
+# tombstones) before the live load passes 0.75. OOM leaves the map unchanged
+# and returns `false` from mutating helpers.
+
+@const $alloc = @import("mem/alloc");
+
+# Initial bucket count (power of two).
+@const $INITIAL_CAP: usize = 8;
+# Grow when len * LOAD_NUM >= cap * LOAD_DEN (load factor 0.75).
+@const $LOAD_NUM: usize = 3;
+@const $LOAD_DEN: usize = 4;
+
+# Bucket states.
+@const $EMPTY: u8 = 0;
+@const $OCCUPIED: u8 = 1;
+@const $TOMBSTONE: u8 = 2;
+
+# Equality + hash dictionary for a key type `K`.
+#
+# Construct one and pass it to `Map(K, V).init_with(a, ops)` for custom key
+# types. Built-in key types (i64, u64, bool, string) get defaults via `init`.
+pub @struct KeyOps(K: type) {
+    pub eq: @func(K, K): bool;
+    pub hash: @func(K): u64;
+}
+
+# One bucket. `state` is EMPTY/OCCUPIED/TOMBSTONE; the other fields are only
+# meaningful when state is OCCUPIED.
+@struct Entry(K: type, V: type) {
+    hash: u64;
+    key: K;
+    val: V;
+    state: u8;
+}
+
+# Associative map from `K` to `V`.
+pub @struct Map(K: type, V: type) {
+    # Bucket array, or `null` before the first growth. Length is `cap`.
+    buckets: ?[]Entry(K, V) = null;
+    # Live occupied entries.
+    len: usize = 0;
+    # Allocated bucket count (power of two; 0 when `buckets` is null).
+    cap: usize = 0;
+    # Key equality/hash dictionary.
+    ops: KeyOps(K);
+    # Allocator that owns `buckets`. Must outlive the map.
+    allocator: alloc.Allocator;
+
+    # `Map(i64, string).init(a)` — default ops for built-in key types.
+    static @func init(a: alloc.Allocator): Map(K, V) {
+        return Map(K, V){
+            allocator: a,
+            ops: default_key_ops(K),
+        };
+    }
+
+    # Free the bucket array. The map is empty afterward.
+    pub @func deinit(self: *Map(K, V)) {
+        @if (self.buckets) |buf| {
+            _ = alloc.free_slice(self.allocator, Entry(K, V), buf);
+        }
+        self.buckets = null;
+        self.len = 0;
+        self.cap = 0;
+    }
+
+    # Drop every entry without freeing capacity.
+    pub @func clear(self: *Map(K, V)) {
+        @if (self.buckets) |buf| {
+            $i: usize = 0;
+            @for (true) {
+                @if (i >= self.cap) { break; }
+                buf[@as(i64, i)].state = $EMPTY;
+                i = i + 1;
+            }
+        }
+        self.len = 0;
+    }
+
+    # Number of live key/value pairs.
+    pub @func len(self: *Map(K, V)): usize {
+        return self.len;
+    }
+
+    # Allocated bucket count.
+    pub @func cap(self: *Map(K, V)): usize {
+        return self.cap;
+    }
+
+    # Whether `key` is present (`ops.eq` comparison).
+    pub @func has(self: *Map(K, V), key: K): bool {
+        @if (self.cap == 0) {
+            return false;
+        }
+        @if (self.locate(key)) |_| {
+            return true;
+        }
+        return false;
+    }
+
+    # Value for `key`, or `null` when missing.
+    pub @func get(self: *Map(K, V), key: K): ?V {
+        @if (self.cap == 0) {
+            return null;
+        }
+        @if (self.locate(key)) |i| {
+            @if (self.buckets) |buf| {
+                return buf[@as(i64, i)].val;
+            }
+        }
+        return null;
+    }
+
+    # Insert or replace. Returns `false` only on allocation failure.
+    # Replacing an existing key never grows.
+    pub @func put(self: *Map(K, V), key: K, value: V): bool {
+        # Keep the table from filling up: grow before inserting when the live
+        # load would pass 0.75. Growing also sheds tombstones.
+        @if (self.cap != 0 and self.len * $LOAD_DEN >= self.cap * $LOAD_NUM) {
+            @if (!self.grow()) {
+                return false;
+            }
+        }
+        @if (self.cap == 0) {
+            @if (!self.ensure_cap($INITIAL_CAP)) {
+                return false;
+            }
+        }
+        $h = self.ops.hash(key);
+        $mask: u64 = @as(u64, self.cap - 1);
+        $attempt: usize = 0;
+        @for (true) {
+            @if (attempt >= 2) {
+                return false;
+            }
+            $i: usize = @as(usize, h & mask);
+            $tombstone: ?usize = null;
+            $j: usize = 0;
+            $insert_slot: ?usize = null;
+            @for (true) {
+                @if (j >= self.cap) {
+                    break;
+                }
+                @if (self.buckets) |buf| {
+                    $e = buf[@as(i64, i)];
+                    @if (e.state == $OCCUPIED) {
+                        @if (self.ops.eq(e.key, key)) {
+                            buf[@as(i64, i)].val = value;
+                            return true;
+                        }
+                    } @else @if (e.state == $EMPTY) {
+                        $insert_slot = if (tombstone) |t| t else i;
+                        break;
+                    } @else {
+                        # tombstone: remember the first one as a candidate slot
+                        @if (tombstone == null) {
+                            tombstone = i;
+                        }
+                    }
+                }
+                i = @as(usize, (@as(u64, i) +% 1) & mask);
+                j = j + 1;
+            }
+            @if (insert_slot) |slot| {
+                @if (self.buckets) |buf| {
+                    buf[@as(i64, slot)].hash = h;
+                    buf[@as(i64, slot)].key = key;
+                    buf[@as(i64, slot)].val = value;
+                    buf[@as(i64, slot)].state = $OCCUPIED;
+                    self.len = self.len + 1;
+                }
+                return true;
+            }
+            # No empty slot found (table full of occupied + tombstones).
+            # Grow (shedding tombstones) and retry.
+            @if (!self.grow()) {
+                return false;
+            }
+            attempt = attempt + 1;
+        }
+    }
+
+    # Remove `key` and return its value, or `null` when missing.
+    # The slot becomes a tombstone; lookups skip past it.
+    pub @func delete(self: *Map(K, V), key: K): ?V {
+        @if (self.cap == 0) {
+            return null;
+        }
+        @if (self.locate(key)) |i| {
+            @if (self.buckets) |buf| {
+                $v = buf[@as(i64, i)].val;
+                buf[@as(i64, i)].state = $TOMBSTONE;
+                self.len = self.len - 1;
+                return v;
+            }
+        }
+        return null;
+    }
+
+    # Index of the occupied entry matching `key`, or `null` when absent.
+    # Probing stops at the first EMPTY slot (standard linear probing).
+    @func locate(self: *Map(K, V), key: K): ?usize {
+        $h = self.ops.hash(key);
+        $mask: u64 = @as(u64, self.cap - 1);
+        $i: usize = @as(usize, h & mask);
+        $j: usize = 0;
+        @for (true) {
+            @if (j >= self.cap) {
+                break;
+            }
+            @if (self.buckets) |buf| {
+                $e = buf[@as(i64, i)];
+                @if (e.state == $OCCUPIED and self.ops.eq(e.key, key)) {
+                    return i;
+                }
+                @if (e.state == $EMPTY) {
+                    return null;
+                }
+            }
+            i = @as(usize, (@as(u64, i) +% 1) & mask);
+            j = j + 1;
+        }
+        return null;
+    }
+
+    # Double the bucket array (or allocate `INITIAL_CAP` when empty),
+    # rehashing every occupied entry and shedding tombstones.
+    @func grow(self: *Map(K, V)): bool {
+        $new_cap = if (self.cap == 0) {
+            $INITIAL_CAP
+        } else {
+            self.cap * 2
+        };
+        return self.rehash(new_cap);
+    }
+
+    # Allocate space for `n` buckets without rehashing (used for the first
+    # allocation). Returns `false` on OOM.
+    @func ensure_cap(self: *Map(K, V), n: usize): bool {
+        return self.rehash(n);
+    }
+
+    # Allocate a fresh bucket array of `new_cap` slots, rehash all occupied
+    # entries from the old array into it, then release the old array.
+    @func rehash(self: *Map(K, V), new_cap: usize): bool {
+        $old = self.buckets;
+        $old_cap = self.cap;
+        $fresh = alloc.alloc_slice(self.allocator, Entry(K, V), new_cap);
+        @if (!fresh) |_| {
+            return false;
+        }
+        $buf = fresh.?;
+        # Mark every slot empty before filling it.
+        $i: usize = 0;
+        @for (true) {
+            @if (i >= new_cap) {
+                break;
+            }
+            buf[@as(i64, i)].state = $EMPTY;
+            i = i + 1;
+        }
+        # Rehash occupied entries from the old table.
+        @if (old) |old_buf| {
+            $j: usize = 0;
+            @for (true) {
+                @if (j >= old_cap) {
+                    break;
+                }
+                $e = old_buf[@as(i64, j)];
+                @if (e.state == $OCCUPIED) {
+                    $h = e.hash;
+                    $mask: u64 = @as(u64, new_cap - 1);
+                    $pos: usize = @as(usize, h & mask);
+                    $k: usize = 0;
+                    @for (true) {
+                        @if (k >= new_cap) {
+                            break;
+                        }
+                        @if (buf[@as(i64, pos)].state == $EMPTY) {
+                            buf[@as(i64, pos)] = e;
+                            break;
+                        }
+                        pos = @as(usize, (@as(u64, pos) +% 1) & mask);
+                        k = k + 1;
+                    }
+                }
+                j = j + 1;
+            }
+            _ = alloc.free_slice(self.allocator, Entry(K, V), old_buf);
+        }
+        self.buckets = buf;
+        self.cap = new_cap;
+        return true;
+    }
+}
+
+# `map.init_with(Point, string, a, ops)` — supply custom eq/hash for `K`.
+# Used when `init` has no default for the key type (e.g. user structs).
+#
+#   $ops = map.KeyOps(Point){ eq: eq_point, hash: hash_point };
+#   $m = map.init_with(Point, string, a, ops);
+#
+pub @func init_with(K: type, V: type, a: alloc.Allocator, ops: KeyOps(K)): Map(K, V) {
+    return Map(K, V){
+        allocator: a,
+        ops: ops,
+    };
+}
+
+# --- default equality + hash for built-in key types -----------------------
+
+@func eq_i64(a: i64, b: i64): bool {
+    return a == b;
+}
+@func hash_i64(a: i64): u64 {
+    return @as(u64, a);
+}
+
+@func eq_u64(a: u64, b: u64): bool {
+    return a == b;
+}
+@func hash_u64(a: u64): u64 {
+    return a;
+}
+
+@func eq_bool(a: bool, b: bool): bool {
+    return a == b;
+}
+@func hash_bool(a: bool): u64 {
+    @if (a) {
+        return 1;
+    }
+    return 0;
+}
+
+@func eq_string(a: string, b: string): bool {
+    return a == b;
+}
+@func hash_string(a: string): u64 {
+    # FNV-1a 64-bit over the byte contents.
+    $h: u64 = 1469598103934665603;
+    $i: usize = 0;
+    @for (true) {
+        @if (i >= @as(usize, a.len)) {
+            break;
+        }
+        h = (h ^ @as(u64, a[@as(i64, i)])) *% 1099511628211;
+        i = i + 1;
+    }
+    return h;
+}
+
+# Default dictionary for `K`, or a compile-time failure telling the caller to
+# use `map.init_with` for unsupported key types.
+@func default_key_ops(T: type): KeyOps(T) {
+    @if (T == i64) {
+        return KeyOps(T){ eq: eq_i64, hash: hash_i64 };
+    } @else @if (T == u64) {
+        return KeyOps(T){ eq: eq_u64, hash: hash_u64 };
+    } @else @if (T == bool) {
+        return KeyOps(T){ eq: eq_bool, hash: hash_bool };
+    } @else @if (T == string) {
+        return KeyOps(T){ eq: eq_string, hash: hash_string };
+    } @else {
+        @fail("map: no default key ops for this key type; use init_with(ops)");
+    }
+}

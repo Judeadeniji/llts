@@ -88,47 +88,62 @@ pub fn getImportSite(node: *ast.Node) ?ImportSite {
 /// Resolve an `@import("path")` string to the module key used in qualified names.
 pub fn resolveImportKey(state: *CompilerState, from_path: []const u8, import_path: []const u8) ModuleError![]const u8 {
     const resolved = try resolvePath(state, from_path, import_path);
-    try state.owned.append(state.allocator, resolved);
-    return moduleKeyForImport(state, import_path, resolved);
+    try state.owned.append(state.allocator, resolved.path);
+    return moduleKeyForImport(state, import_path, resolved.path);
 }
 
-/// Module keys identify a file in diagnostics and qualified names. Toolchain
-/// modules use their path relative to the library root (Go-style: import path,
-/// not the absolute install location) so output does not depend on where LLTS
-/// lives — e.g. `mem.lls`, `io/stream.lls`, `std.lls`.
-fn moduleKeyForImport(state: *CompilerState, import_path: []const u8, resolved: []const u8) ModuleError![]const u8 {
+/// Module keys identify a file in diagnostics and qualified names. Shipped
+/// library files use their path relative to the toolchain root (Go-style:
+/// import path, not the absolute install location) so output does not depend
+/// on where LLTS lives — e.g. `mem.lls`, `io/stream.lls`, `syscall/core.lls`,
+/// with `root.lls` collapsed (`mem/root.lls` → `mem.lls`). User/package files
+/// keep their absolute path as the key.
+pub fn moduleKeyForImport(state: *CompilerState, import_path: []const u8, resolved: []const u8) ModuleError![]const u8 {
     _ = import_path;
-    if (try libraryRelativeKey(state, resolved)) |key| {
+    // Shipped library file: derive key from library name + relative path.
+    if (try shippedFileKey(state, resolved)) |key| {
         try state.owned.append(state.allocator, key);
         return key;
     }
     return moduleKey(resolved);
 }
 
-fn libraryRelativeKey(state: *CompilerState, resolved: []const u8) ModuleError!?[]const u8 {
-    const home = (try resources.findHome(state.allocator)) orelse return null;
-    defer state.allocator.free(home);
-    if (!pathIsUnder(resolved, home)) return null;
-    var rel = resolved[home.len..];
+/// Key for a shipped library file: `<lib_name>/<relative path>` with
+/// `root.lls` collapsed (`mem/root.lls` → `mem.lls`). Returns null for
+/// non-shipped files.
+fn shippedFileKey(state: *CompilerState, resolved: []const u8) ModuleError!?[]const u8 {
+    const tc = try state.getToolchain() orelse return null;
+    const lib_dir = package_mod.libraryForFile(tc, resolved) orelse return null;
+    if (resolved.len <= lib_dir.len) return null;
+    if (!std.mem.startsWith(u8, resolved, lib_dir)) return null;
+    var rel = resolved[lib_dir.len..];
     if (rel.len > 0 and (rel[0] == '/' or rel[0] == '\\')) rel = rel[1..];
-    if (rel.len == 0) return null;
+
+    // Library name from the manifest dep whose path matches lib_dir.
+    var lib_name: ?[]const u8 = null;
+    for (tc.manifest.deps) |dep| {
+        if (std.mem.eql(u8, dep.path, lib_dir)) {
+            lib_name = dep.name;
+            break;
+        }
+    }
+    const name = lib_name orelse return null;
+
+    if (rel.len == 0 or std.mem.eql(u8, rel, "root.lls")) {
+        const key = try std.fmt.allocPrint(state.allocator, "{s}.lls", .{name});
+        return key;
+    }
     // Diagnostics always use `/`, matching `@import` spelling.
     if (std.fs.path.sep == '/') {
-        return try state.allocator.dupe(u8, rel);
+        return try std.fmt.allocPrint(state.allocator, "{s}/{s}", .{name, rel});
     }
-    const buf = try state.allocator.alloc(u8, rel.len);
+    var buf: []u8 = try state.allocator.alloc(u8, rel.len);
     for (rel, 0..) |c, i| {
         buf[i] = if (c == std.fs.path.sep) '/' else c;
     }
-    return buf;
-}
-
-fn pathIsUnder(path: []const u8, root: []const u8) bool {
-    if (path.len < root.len) return false;
-    if (!std.mem.startsWith(u8, path, root)) return false;
-    if (path.len == root.len) return true;
-    const next = path[root.len];
-    return next == '/' or next == '\\';
+    const key = try std.fmt.allocPrint(state.allocator, "{s}/{s}", .{name, buf});
+    state.allocator.free(buf);
+    return key;
 }
 
 fn treeContainsImport(node: *ast.Node) bool {
@@ -433,9 +448,13 @@ fn loadModule(
             .{ import_path, hint },
         );
     };
-    try state.owned.append(state.allocator, resolved);
+    try state.owned.append(state.allocator, resolved.path);
 
-    const key = try moduleKeyForImport(state, import_path, resolved);
+    // `internal` fence: a directory component named `internal` creates a
+    // privacy boundary only code under that directory may cross.
+    try checkInternalFence(state, doc.path, resolved.path, resolved.base);
+
+    const key = try moduleKeyForImport(state, import_path, resolved.path);
     if (bind_name) |name| {
         const mod_val = try std.fmt.allocPrint(state.allocator, "module:{s}", .{key});
         try state.owned.append(state.allocator, mod_val);
@@ -458,8 +477,8 @@ fn loadModule(
         }
     }
 
-    if (visited.contains(resolved)) return;
-    try visited.put(resolved, {});
+    if (visited.contains(resolved.path)) return;
+    try visited.put(resolved.path, {});
 
     try state.import_stack.append(state.allocator, .{
         .path = doc.path,
@@ -476,9 +495,9 @@ fn loadModule(
 
     // A module that cannot be read is recorded and treated as an empty
     // namespace: the remaining imports still resolve.
-    const source = sys.readFileAlloc(state.allocator, resolved, 16 * 1024 * 1024) catch {
+    const source = sys.readFileAlloc(state.allocator, resolved.path, 16 * 1024 * 1024) catch {
         var buf: [512]u8 = undefined;
-        const msg = std.fmt.bufPrint(&buf, "Cannot read import '{s}'", .{resolved}) catch "Cannot read import";
+        const msg = std.fmt.bufPrint(&buf, "Cannot read import '{s}'", .{resolved.path}) catch "Cannot read import";
         const line = if (import_loc.line > 0) import_loc.line else 1;
         const col = if (import_loc.column > 0) import_loc.column else 1;
         report.reportSourceErrorWithFrame(doc.path, doc.source, line, col, msg, "<compile>");
@@ -549,9 +568,12 @@ fn isAbsoluteImport(import_path: []const u8) bool {
     return std.fs.path.isAbsolute(import_path);
 }
 
-fn isStdImport(import_path: []const u8) bool {
-    return std.mem.startsWith(u8, import_path, "std/") or std.mem.eql(u8, import_path, "std");
-}
+/// Result of path resolution: the resolved absolute path plus the resolution
+/// base root (used for `internal` fence checks).
+pub const ResolvedImport = struct {
+    path: []const u8,
+    base: []const u8,
+};
 
 fn unresolvedImportHint(state: *CompilerState, from: []const u8, import_path: []const u8) error{OutOfMemory}![]u8 {
     if (isPathImport(import_path)) {
@@ -560,29 +582,25 @@ fn unresolvedImportHint(state: *CompilerState, from: []const u8, import_path: []
     if (isAbsoluteImport(import_path)) {
         return try state.allocator.dupe(u8, " (absolute import path not found)");
     }
-    if (isStdImport(import_path)) {
-        const roots = resources.formatSearchRoots(state.allocator) catch {
-            return try state.allocator.dupe(u8, " (looked under the LLTS library root)");
-        };
-        defer state.allocator.free(roots);
-        return try std.fmt.allocPrint(state.allocator, " (looked under {s})", .{roots});
+    const tc = state.getToolchain() catch null;
+    if (tc) |toolchain| {
+        const head = if (std.mem.indexOfScalar(u8, import_path, '/')) |at| import_path[0..at] else import_path;
+        if (package_mod.findLibrary(toolchain, head) != null) {
+            return try std.fmt.allocPrint(
+                state.allocator,
+                " (shipped library '{s}' exists but '{s}' was not found under it)",
+                .{ head, import_path },
+            );
+        }
     }
-    // Bare name: package/project first, then the toolchain library root (Go).
+    // Bare name: package/project first, then the shipped library set.
     if (state.packages.forFile(from) catch null) |pkg| {
         const head = if (std.mem.indexOfScalar(u8, import_path, '/')) |at| import_path[0..at] else import_path;
         if (pkg.findDep(head) == null and std.mem.indexOfScalar(u8, import_path, '/') == null) {
-            const roots = resources.formatSearchRoots(state.allocator) catch {
-                return try std.fmt.allocPrint(
-                    state.allocator,
-                    " (not a dependency of '{s}' and not in the LLTS library root; add `require {s} path …` to {s} or use ./)",
-                    .{ pkg.name, import_path, package_mod.ManifestName },
-                );
-            };
-            defer state.allocator.free(roots);
             return try std.fmt.allocPrint(
                 state.allocator,
-                " (not a dependency of '{s}', not under {s}; add `require {s} path …` to {s} or use ./)",
-                .{ pkg.name, roots, import_path, package_mod.ManifestName },
+                " (not a dependency of '{s}' and not a shipped library; add `require {s} path …` to {s} or use ./)",
+                .{ pkg.name, import_path, package_mod.ManifestName },
             );
         }
         return try std.fmt.allocPrint(state.allocator, " (looked in package '{s}' at {s})", .{ pkg.name, pkg.dir });
@@ -598,36 +616,15 @@ fn unresolvedImportHint(state: *CompilerState, from: []const u8, import_path: []
     return try std.fmt.allocPrint(state.allocator, " (looked under project root {s} and {s})", .{ root, roots });
 }
 
-/// Path under the library root for a toolchain import.
-/// `std` → `std.lls`; `std/mem` → `mem.lls` (legacy prefix); `mem` → `mem.lls`.
-fn toolchainRelative(allocator: std.mem.Allocator, import_path: []const u8) error{OutOfMemory}![]u8 {
-    if (std.mem.eql(u8, import_path, "std") or std.mem.eql(u8, import_path, "std.lls")) {
-        return try allocator.dupe(u8, "std.lls");
-    }
-    var path = import_path;
-    if (std.mem.startsWith(u8, path, "std/")) {
-        path = path["std/".len..];
-    }
-    if (std.mem.endsWith(u8, path, ".lls")) {
-        return try allocator.dupe(u8, path);
-    }
-    return try std.fmt.allocPrint(allocator, "{s}.lls", .{path});
-}
-
-fn resolveToolchain(state: *CompilerState, import_path: []const u8) ModuleError!?[]const u8 {
-    const rel = try toolchainRelative(state.allocator, import_path);
-    defer state.allocator.free(rel);
-    return resources.resolveInHome(state.allocator, rel) catch return error.OutOfMemory;
-}
-
 /// Resolve an `@import` path.
 ///
 /// - `./x` / `../x` — relative to the importing file
 /// - absolute path — as given (optional `.lls` appended)
-/// - `std` / `std/...` — under the LLTS library root (legacy `std/` prefix stripped)
-/// - bare `name` / `name/path` — package dependency or same-package file, else
-///   the toolchain library root (Go: module path under GOROOT/src)
-fn resolvePath(state: *CompilerState, from: []const u8, import_path: []const u8) ModuleError![]const u8 {
+/// - bare `name` / `name/path` — shipped library set first (library always
+///   wins), then declared dependency of the enclosing package, then
+///   package-root probe under the enclosing package, then cwd fallback only
+///   for files outside the toolchain root
+fn resolvePath(state: *CompilerState, from: []const u8, import_path: []const u8) ModuleError!ResolvedImport {
     if (isPathImport(import_path)) {
         const with_ext = if (std.mem.endsWith(u8, import_path, ".lls"))
             try state.allocator.dupe(u8, import_path)
@@ -637,7 +634,8 @@ fn resolvePath(state: *CompilerState, from: []const u8, import_path: []const u8)
         const joined = try std.fs.path.join(state.allocator, &.{ dir, with_ext });
         state.allocator.free(with_ext);
         if (sys.access(joined)) |_| {
-            return try normalizePath(state, joined);
+            const canon = try normalizePath(state, joined);
+            return .{ .path = canon, .base = dir };
         } else |_| {}
         state.allocator.free(joined);
         return error.CompileError;
@@ -652,33 +650,103 @@ fn resolvePath(state: *CompilerState, from: []const u8, import_path: []const u8)
             state.allocator.free(with_ext);
             return error.CompileError;
         };
-        return try normalizePath(state, with_ext);
+        const canon = try normalizePath(state, with_ext);
+        return .{ .path = canon, .base = canon };
     }
 
-    if (isStdImport(import_path)) {
-        return (try resolveToolchain(state, import_path)) orelse error.CompileError;
+    // 1. Shipped library set: first segment matches a library in <home>/llts.mod.
+    const tc = try state.getToolchain() orelse null;
+    if (tc) |toolchain| {
+        const slash = std.mem.indexOfScalar(u8, import_path, '/');
+        const head = if (slash) |at| import_path[0..at] else import_path;
+        const rest = if (slash) |at| import_path[at + 1 ..] else null;
+        if (package_mod.findLibrary(toolchain, head)) |lib_dir| {
+            const rel = if (rest) |r| r else "root";
+            const path = package_mod.resolveUnderRoot(state.allocator, lib_dir, rel) catch |err| switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
+                error.NotFound, error.UndeclaredDependency => return error.CompileError,
+            };
+            return .{ .path = path, .base = lib_dir };
+        }
     }
 
-    // Bare import: package / project first (local shadow), then toolchain.
+    // 2. Enclosing package: declared dependency, then package-root probe.
     if (state.packages.forFile(from) catch null) |pkg| {
         const path = package_mod.resolveBare(state.allocator, pkg, import_path) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
-            error.UndeclaredDependency, error.NotFound => {
-                return (try resolveToolchain(state, import_path)) orelse error.CompileError;
-            },
+            error.UndeclaredDependency, error.NotFound => return error.CompileError,
         };
-        return path;
+        return .{ .path = path, .base = pkg.dir };
     }
 
-    const project = sys.realPathAlloc(state.allocator, ".") catch return error.CompileError;
-    defer state.allocator.free(project);
-    const path = package_mod.resolveBareInDir(state.allocator, project, import_path) catch |err| switch (err) {
-        error.OutOfMemory => return error.OutOfMemory,
-        error.UndeclaredDependency, error.NotFound => {
-            return (try resolveToolchain(state, import_path)) orelse error.CompileError;
-        },
-    };
-    return path;
+    // 3. No package: cwd-relative fallback, but only outside the toolchain root.
+    if (!isUnderToolchainRoot(state, from)) {
+        const project = sys.realPathAlloc(state.allocator, ".") catch return error.CompileError;
+        defer state.allocator.free(project);
+        const path = package_mod.resolveBareInDir(state.allocator, project, import_path) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.NotFound, error.UndeclaredDependency => return error.CompileError,
+        };
+        return .{ .path = path, .base = project };
+    }
+
+    return error.CompileError;
+}
+
+/// `internal` fence check. Walking `resolved` relative to `base`, each
+/// directory component named `internal` requires the importer to be under
+/// `base` + components-so-far. Direct imports are denied; public re-exports
+/// are allowed (the re-exporting module loads the internal file, consumers
+/// use the re-exported symbol without importing the internal path directly).
+fn checkInternalFence(state: *CompilerState, importer: []const u8, resolved: []const u8, base: []const u8) !void {
+    if (resolved.len <= base.len) return;
+    if (!std.mem.startsWith(u8, resolved, base)) return;
+    var rel = resolved[base.len..];
+    if (rel.len > 0 and (rel[0] == '/' or rel[0] == '\\')) rel = rel[1..];
+    var boundary: []u8 = try state.allocator.dupe(u8, base);
+    defer state.allocator.free(boundary);
+    var rel_iter = rel;
+    while (rel_iter.len > 0) {
+        const slash = std.mem.indexOfScalar(u8, rel_iter, '/');
+        const comp = if (slash) |at| rel_iter[0..at] else rel_iter;
+        if (std.mem.eql(u8, comp, "internal")) {
+            if (!pathIsUnder(importer, boundary)) {
+                const hint = try std.fmt.allocPrint(
+                    state.allocator,
+                    " (internal module '{s}' is only importable by code under '{s}')",
+                    .{ resolved, boundary },
+                );
+                defer state.allocator.free(hint);
+                return compile_err.compileFailAt(
+                    state,
+                    importer,
+                    0,
+                    0,
+                    "Cannot import internal module '{s}'{s}",
+                    .{ resolved, hint },
+                );
+            }
+        }
+        const comp_with_sep = try std.fmt.allocPrint(state.allocator, "{s}{s}", .{ boundary, std.fs.path.sep_str });
+        state.allocator.free(boundary);
+        boundary = comp_with_sep;
+        rel_iter = if (slash) |at| rel_iter[at + 1 ..] else "";
+    }
+}
+
+/// True when `path` lives inside the toolchain library root (so it must not
+/// fall through to the cwd fallback).
+fn isUnderToolchainRoot(state: *CompilerState, path: []const u8) bool {
+    const tc = state.getToolchain() catch null orelse return false;
+    return pathIsUnder(path, tc.root);
+}
+
+fn pathIsUnder(path: []const u8, root: []const u8) bool {
+    if (path.len < root.len) return false;
+    if (!std.mem.startsWith(u8, path, root)) return false;
+    if (path.len == root.len) return true;
+    const next = path[root.len];
+    return next == '/' or next == '\\';
 }
 
 /// Collapse `.` / `..` so diagnostics show `dir/leaf.lls` instead of `dir/././leaf.lls`.

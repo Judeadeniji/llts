@@ -176,8 +176,13 @@ A release/install prefix looks like Rust/FHS tooling:
 <prefix>/
   bin/llts
   bin/llts-lsp
-  lib/llts/mem.lls, io/…, std.lls, …
-  lib/llts/runtime/…
+  lib/llts/llts.mod            # module llts; require mem path ./mem; ...
+  lib/llts/core/{llts.mod,root.lls}
+  lib/llts/mem/{llts.mod,root.lls,alloc.lls,pages.lls,...}
+  lib/llts/io/{llts.mod,root.lls,stream.lls,file.lls,...}
+  lib/llts/syscall/{llts.mod,root.lls,core.lls,...}
+  ...
+  lib/llts/runtime/root.zig
 ```
 
 Bare std imports (`@import("mem")`) and the default runtime resolve from that library root (`LLTS_HOME` override, else `<exe>/../lib/llts` including after symlink resolve). No install path is baked into the binary. Project packages use `llts.mod` beside your sources — see [Modules: Packages](modules.md#packages).

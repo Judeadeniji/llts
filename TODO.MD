@@ -39,7 +39,8 @@ Zig implementation. The TypeScript prototype/reference is [`llts-js`](../llts-js
 
 ### Standard Library (`std/`) — in progress, not language core
 
-- Bare imports hit the flat library root (`@import("mem")`, `@import("io/stream")`); `@import("std")` is the barrel. Repo sources still live under `std/`; `zig build` flattens them into `lib/llts/`.
+- Each shipped library is its own package dir with `llts.mod` (`std/<lib>/root.lls`, `std/<lib>/llts.mod`); `std/llts.mod` lists the shipped set. Repo layout matches the installed layout — no flattening step, no `std.lls` barrel.
+- Bare imports hit the shipped library set by name (`@import("mem")`, `@import("io/stream")`); `@import("std")` / `@import("std/mem")` removed.
 - [x] `std/core`: generic `len`.
 - [x] `std/syscall`: raw `call` + typed POSIX wrappers (`read`/`write`/`open`/…) and host `SYS_*` / `O_*` constants. Area modules live under `std/syscall/` and are re-exported by the facade.
 - [x] `std/mem`: unified `Allocator` interface; page primitive; bump; arena; size-class freelist heap. Design note: `docs/design/allocators.md`.
@@ -53,6 +54,7 @@ Zig implementation. The TypeScript prototype/reference is [`llts-js`](../llts-js
 - [x] `std/process`: program `args()` (including `argv[0]`), `arg`/`program`, `env`/`env_or`, and `exit`. `argv` is snapshotted once by the runtime at startup; no language-level I/O intrinsic.
 - [ ] `std/math`: still to rebuild on the syscall/base layer ([#43](https://github.com/Judeadeniji/llts/issues/43)).
 - [x] `std/slog`: structured `Record` builder on the stream `Writer` (logfmt-ish fields; shares `std/log` levels).
+- [ ] `internal` fences: directory-level `internal` privacy boundaries for project, dependency, and shipped-library code (`docs/modules.md`).
 
 ### Tooling
 

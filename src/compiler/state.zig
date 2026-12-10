@@ -6,6 +6,7 @@ const layout = @import("layout.zig");
 const ir = @import("typecheck/ir.zig");
 const reachability = @import("reachability.zig");
 const package_mod = @import("../package/root.zig");
+const resources = @import("../resources.zig");
 const sys = @import("../io/sys.zig");
 
 /// C-compatible type accepted in a native `@extern` signature.
@@ -331,6 +332,8 @@ pub const CompilerState = struct {
     owned: std.ArrayList([]const u8) = .empty,
     /// Loaded `llts.mod` manifests for bare `@import` resolution.
     packages: package_mod.Cache,
+    /// Lazily loaded toolchain library set (`<home>/llts.mod`). Freed in `deinit`.
+    toolchain: ?*package_mod.Toolchain = null,
     /// Module prefix (`std/log.lls`) of the declaration currently being
     /// resolved. Used to disambiguate bare type names that suffix-match
     /// structs from several modules (e.g. `Logger` in both `log` and `slog`).
@@ -517,6 +520,20 @@ pub const CompilerState = struct {
         const ext = self.externs.get(name) orelse return false;
         return ext.kind == .data;
     }
+
+    /// Lazily load the toolchain library set (`<home>/llts.mod`) once per state.
+    pub fn getToolchain(self: *CompilerState) !?*package_mod.Toolchain {
+        if (self.toolchain) |tc| return tc;
+        const home_opt = resources.findHome(self.allocator) catch return null;
+        const home = home_opt orelse return null;
+        defer self.allocator.free(home);
+        const loaded = package_mod.loadToolchain(self.allocator, home) catch return null;
+        const tc = loaded orelse return null;
+        const owned = try self.allocator.create(package_mod.Toolchain);
+        owned.* = tc;
+        self.toolchain = owned;
+        return owned;
+    }
 };
 
 pub fn create(allocator: std.mem.Allocator) !CompilerState {
@@ -661,6 +678,10 @@ pub fn clearLastError(self: *CompilerState) void {
 
 /// Free compiler tables and owned source copies.
 pub fn deinit(self: *CompilerState) void {
+    if (self.toolchain) |tc| {
+        tc.deinit();
+        self.allocator.destroy(tc);
+    }
     self.packages.deinit();
     for (self.module_docs.items) |mod_doc| {
         mod_doc.deinit();

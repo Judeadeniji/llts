@@ -33,17 +33,23 @@ pub @func main() {
 ### Path Resolution Rules
 
 When resolving `@import("path")`:
+
 1. **Extension:** If `.lls` is omitted, it is appended (`@import("./math")` → `./math.lls`).
 2. **`./` and `../`:** Relative to the importing file only.
-3. **Absolute paths:** Used as given (tests and tooling); not rewritten through packages.
-4. **Bare names** (`mem`, `io/stream`, `foo`): Package dependency or same-package file first; otherwise the LLTS library root (Go-style: short path under the sysroot). Local package files shadow the toolchain.
-5. **`std` / legacy `std/...`:** `@import("std")` loads the `std.lls` barrel at the library root; a leftover `std/mem` spelling is accepted and rewritten to `mem.lls` under that root.
+3. **Absolute paths:** Used as given (tests and tooling); not rewritten through packages. Absolute imports bypass `internal` fencing.
+4. **Bare names** (`mem`, `io/stream`, `foo`): Resolved in order:
+   - **Shipped library set** — the first path segment matching a library in the toolchain's `llts.mod` wins. Shipped libraries always win over same-named project files or dependencies.
+   - **Declared dependency** — a `require` entry in the enclosing package's `llts.mod`.
+   - **Package-root probe** — descending path segments that name directories with their own `llts.mod` (`@import("sub")` → `sub/root.lls`, `@import("sub/util")` → `sub/util.lls`). A directory package wins over a sibling `<name>.lls`.
+   - **cwd fallback** — only for files outside the toolchain root and not inside any package (compat for scripts and tests).
+5. **`std` / legacy `std/...`:** Removed. `@import("std")` and `@import("std/mem")` no longer work. Import shipped libraries by name (`@import("mem")`, `@import("io/stream")`).
 6. **Library root discovery:** `LLTS_HOME` (library root or install prefix), else `<exe>/../lib/llts` when `llts` lives in `bin/` (including after resolving symlinks). No build-machine path is baked into the binary.
+7. **`internal` fencing:** A directory named `internal` creates a privacy boundary — only code under that directory may import it. Applies to project code, dependencies, and shipped libraries alike.
 
 If the module cannot be found, the compiler reports where it looked:
 ```text
 Error: Unknown module 'mem' (looked under project root … and …)
-Error: Unknown module 'foo' (not a dependency of 'myapp', not under …; add `require foo path …` to llts.mod or use ./)
+Error: Unknown module 'foo' (not a dependency of 'myapp' and not a shipped library; add `require foo path …` to llts.mod or use ./)
 ```
 
 ---
@@ -72,6 +78,36 @@ require greeter path ../greeter
 | `@import("./util")` | Always relative to the importing file; no manifest required |
 
 Walk up from the importing file to find `llts.mod`. Without one, bare names still resolve under the process working directory (compat for scripts and tests).
+
+### Subpackages
+
+Any directory inside a package that has its own `llts.mod` is a subpackage, importable by path — no `require` entry is needed in the parent:
+
+```text
+app/main.lls        @import("sub")            -> app/sub/root.lls
+                    @import("sub/util")       -> app/sub/util.lls
+                    @import("sub/deep")       -> app/sub/deep/root.lls
+                    @import("sub/deep/util")  -> app/sub/deep/util.lls
+```
+
+Probing is limited to the path segments actually written — there is no directory scanning or tree walking.
+
+Subpackages are independent: they resolve against shipped libraries plus their own `llts.mod` requires. Parent dependencies are not inherited (no upward `node_modules`-style walk). A declared `require` beats an implicit subpackage of the same name; shipped libraries beat both.
+
+### Internal packages
+
+A directory named `internal` creates a privacy boundary:
+
+```text
+app/internal/auth        -> importable only by code under app/
+app/sub/internal/auth    -> importable only by code under app/sub/
+dep/internal/x           -> importable only by code under dep/
+```
+
+- Only directories named `internal` fence; a file named `internal.lls` does not.
+- Nested packages do not reset the fence — `app/internal/llts.mod` is still only visible under `app`.
+- Direct imports of an internal module are denied; public re-exports are allowed (`app/root.lls` may `pub @const $auth = @import("./internal/auth")`, consumers use `app.auth`).
+- Aliases (`require`) do not bypass the fence — the physical target is still checked.
 ### Inline Imports
 
 While top-level `@const` bindings are standard practice, `@import` is an expression and can be evaluated inline where needed:
@@ -287,17 +323,19 @@ A standard LLTS application typically follows this structure:
 
 ```text
 my_project/
-├── build.zig          # Zig build orchestrator (if bundling native tooling)
-├── src/
-│   ├── main.lls       # Application entry point (`pub @func main()`)
-│   ├── config.lls     # Configuration structs and defaults
-│   ├── math/
-│   │   ├── root.lls   # Barrel re-export module for math/
-│   │   ├── vec2.lls   # 2D Vector operations
-│   │   └── vec3.lls   # 3D Vector operations
-│   └── util/
-│       └── string.lls # String helpers
+├── llts.mod          # Package manifest: module name + require deps
+└── src/
+    ├── main.lls      # Application entry point (`pub @func main()`)
+    ├── config.lls    # Configuration structs and defaults
+    ├── math/
+    │   ├── root.lls  # Barrel re-export module for math/
+    │   ├── vec2.lls  # 2D Vector operations
+    │   └── vec3.lls  # 3D Vector operations
+    └── util/
+        └── string.lls # String helpers
 ```
+
+There is no `build.zig` in an LLTS project — `llts.mod` is the only project file. The Zig `build.zig` that compiles the `llts` tool itself is an implementation detail of the toolchain, not part of your project.
 
 ### The Root / Barrel Pattern
 

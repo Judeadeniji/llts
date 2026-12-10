@@ -2,6 +2,7 @@
 const std = @import("std");
 const manifest_mod = @import("manifest.zig");
 const resolve_mod = @import("resolve.zig");
+const toolchain_mod = @import("toolchain.zig");
 
 pub const Manifest = manifest_mod.Manifest;
 pub const ManifestName = manifest_mod.ManifestName;
@@ -10,7 +11,12 @@ pub const findPackageDir = manifest_mod.findPackageDir;
 pub const loadFromDir = manifest_mod.loadFromDir;
 pub const resolveBare = resolve_mod.resolveBare;
 pub const resolveBareInDir = resolve_mod.resolveBareInDir;
+pub const resolveUnderRoot = resolve_mod.resolveUnderRoot;
 pub const ResolveError = resolve_mod.ResolveError;
+pub const Toolchain = toolchain_mod.Toolchain;
+pub const loadToolchain = toolchain_mod.load;
+pub const findLibrary = toolchain_mod.findLibrary;
+pub const libraryForFile = toolchain_mod.libraryForFile;
 
 /// Cache of loaded manifests keyed by absolute package directory.
 pub const Cache = struct {

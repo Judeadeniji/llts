@@ -1,11 +1,10 @@
 const std = @import("std");
 
-/// Install stdlib + runtime next to the tools so `bin/llts` → `../lib/llts`
-/// matches the release tarball layout (rustc-style prefix; Go-style flat
-/// package paths under the library root: `mem.lls`, `io/…`, `std.lls`).
+/// Install stdlib + runtime next to the tools so `bin/llts` → `../lib/llts`.
+/// Repo layout matches the installed layout exactly: `std/` is copied as-is
+/// (each library is a package dir with its own `llts.mod`), no flattening,
+/// no special `std.lls` barrel.
 fn installLibraryRoot(b: *std.Build) void {
-    // Repo keeps sources under `std/`; the sysroot flattens them to `lib/llts/`
-    // so `@import("mem")` resolves like Go's `GOROOT/src/fmt`.
     b.installDirectory(.{
         .source_dir = b.path("std"),
         .install_dir = .prefix,
@@ -16,7 +15,6 @@ fn installLibraryRoot(b: *std.Build) void {
         .install_dir = .prefix,
         .install_subdir = "lib/llts/runtime",
     });
-    b.getInstallStep().dependOn(&b.addInstallFile(b.path("std.lls"), "lib/llts/std.lls").step);
 }
 
 /// In-process tests use a zig-cache test binary (not `bin/llts`), so point
