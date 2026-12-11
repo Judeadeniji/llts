@@ -152,6 +152,33 @@ fn emitFramePrologue(self: *Emitter, func_name: []const u8, file: []const u8) !v
     try self.writer.writeAll("defer ctx.leaveFunction(_mark);\n");
 }
 
+/// Write a fully rendered function, inserting a `@setEvalBranchQuota` right
+/// after its opening brace.
+///
+/// Zig charges the enclosing function's comptime branch quota for every inline
+/// helper it expands. A large generated function (a long `main`, a big closure)
+/// therefore trips the default 1000-branch limit even though the equivalent
+/// hand-written Zig is fine. The fix is Zig's own idiom (see `std.Io.Writer`):
+/// size the quota from the body that was actually produced, so it grows with
+/// the generated code instead of hard-coding a fixed ceiling.
+///
+/// The function is emitted into a scratch buffer first so its final size — and
+/// therefore the quota — is known before the header is written.
+fn emitWithQuota(self: *Emitter, text: []const u8) !void {
+    const brace = std.mem.indexOfScalar(u8, text, '{') orelse {
+        try self.writer.writeAll(text);
+        return;
+    };
+    var lines: usize = 0;
+    for (text) |c| {
+        if (c == '\n') lines += 1;
+    }
+    const quota = 4096 + lines * 8 + text.len / 8;
+    try self.writer.writeAll(text[0 .. brace + 1]);
+    try self.writer.print("\n    @setEvalBranchQuota({d});", .{quota});
+    try self.writer.writeAll(text[brace + 1 ..]);
+}
+
 pub fn emitFunction(self: *Emitter, name: []const u8, def: state_mod.FunctionDef) !void {
     if (def.node.* != .function_decl) {
         return self.failAt(def.node, "native backend cannot emit non-function '{s}'", .{name});
@@ -165,6 +192,12 @@ pub fn emitFunction(self: *Emitter, name: []const u8, def: state_mod.FunctionDef
     try prepareFunction(self, f, params, self.methodStructFor(name));
     const ret = try functionReturnType(self, name, def);
     self.cur_ret = ret;
+
+    var body_buf: std.Io.Writer.Allocating = .init(self.arena.allocator());
+    defer body_buf.deinit();
+    const saved_writer = self.writer;
+    self.writer = &body_buf.writer;
+    errdefer self.writer = saved_writer;
 
     const zig_fn = try self.fnName(name);
     try self.writer.print("fn {s}(ctx: *rt.Context", .{zig_fn});
@@ -229,6 +262,8 @@ pub fn emitFunction(self: *Emitter, name: []const u8, def: state_mod.FunctionDef
     self.popScope();
 
     try self.writer.writeAll("}\n\n");
+    self.writer = saved_writer;
+    try emitWithQuota(self, body_buf.writer.buffer[0..body_buf.writer.end]);
 }
 
 pub fn emitFunctions(self: *Emitter) !void {
@@ -349,6 +384,12 @@ fn emitSingleClosure(self: *Emitter, info: state_mod.ClosureInfo) !void {
     const ret = try self.valTypeOfIR(info.node, info.ret_ir);
     self.cur_ret = ret;
 
+    var body_buf: std.Io.Writer.Allocating = .init(self.arena.allocator());
+    defer body_buf.deinit();
+    const saved_writer = self.writer;
+    self.writer = &body_buf.writer;
+    errdefer self.writer = saved_writer;
+
     try self.writer.print("fn lls_closure_fn_{d}(ctx: *rt.Context, env_raw: ?*anyopaque", .{info.id});
     for (self.params.items) |p| {
         try self.writer.print(", {s}: {s}", .{ p.arg_name, p.zig });
@@ -441,6 +482,8 @@ fn emitSingleClosure(self: *Emitter, info: state_mod.ClosureInfo) !void {
     self.popScope();
 
     try self.writer.writeAll("}\n\n");
+    self.writer = saved_writer;
+    try emitWithQuota(self, body_buf.writer.buffer[0..body_buf.writer.end]);
 }
 
 pub fn emitTrampolines(self: *Emitter) !void {
@@ -693,6 +736,13 @@ pub fn emitTopLevel(self: *Emitter) !void {
     self.cur_ret = .{ .display = "void", .clean = "void", .kind = .void, .zig = "void" };
     self.current_trace_func = null;
     self.current_trace_file = "";
+
+    var body_buf: std.Io.Writer.Allocating = .init(self.arena.allocator());
+    defer body_buf.deinit();
+    const saved_writer = self.writer;
+    self.writer = &body_buf.writer;
+    errdefer self.writer = saved_writer;
+
     try self.writer.writeAll("fn lls_top_level(ctx: *rt.Context) anyerror!void {\n");
     self.indent = 1;
     try self.writeIndent();
@@ -720,6 +770,8 @@ pub fn emitTopLevel(self: *Emitter) !void {
     try self.emitDeferredAtScopeEnd(self.doc.statements);
     self.popScope();
     try self.writer.writeAll("}\n\n");
+    self.writer = saved_writer;
+    try emitWithQuota(self, body_buf.writer.buffer[0..body_buf.writer.end]);
 }
 
 fn emitTopLevelStatement(self: *Emitter, s: *ast_mod.Node) !void {

@@ -2785,6 +2785,31 @@ test "native execution: std/map typed key/value map" {
     );
 }
 
+// Zig charges a function's comptime branch quota for every inlined helper it
+// analyses, so a single large generated function trips the default 1000-branch
+// limit even though the same code written by hand compiles. The emitter must
+// scale `@setEvalBranchQuota` from the body it produced.
+test "native execution: large generated function does not exhaust the branch quota" {
+    const allocator = std.testing.allocator;
+    var src: std.Io.Writer.Allocating = .init(allocator);
+    defer src.deinit();
+    try src.writer.writeAll("pub @func main() {\n    $x: i64 = 0;\n");
+    for (0..160) |i| {
+        try src.writer.print(
+            "    $i{d}: i64 = 0;\n" ++
+                "    @for (true) {{\n" ++
+                "        @if (i{d} >= 4) {{ break; }}\n" ++
+                "        x = x + i{d};\n" ++
+                "        i{d} = i{d} + 1;\n" ++
+                "    }}\n",
+            .{ i, i, i, i, i },
+        );
+    }
+    try src.writer.writeAll("    print(x);\n}\n");
+    // Each loop adds 0 + 1 + 2 + 3 = 6, for 160 loops.
+    try expectNativeStdout(allocator, src.written(), "960\n");
+}
+
 test "native execution: optional .? unwrap after call and index" {
     const allocator = std.testing.allocator;
     const src =
