@@ -560,6 +560,26 @@ pub fn emitCall(self: *Emitter, node: *ast_mod.Node, c: *const ast_mod.Call) any
             const disp = self.state.type_of_results.get(node) orelse "unknown";
             return self.zigString(disp);
         }
+        if (std.mem.eql(u8, intrinsic, "@targetArch")) {
+            if (c.args.len != 0) return self.failAt(node, "@targetArch expects 0 arguments", .{});
+            return std.fmt.allocPrint(a, "@as(i64, {d})", .{self.state.targetArchTag()});
+        }
+        if (std.mem.eql(u8, intrinsic, "@targetOs")) {
+            if (c.args.len != 0) return self.failAt(node, "@targetOs expects 0 arguments", .{});
+            return std.fmt.allocPrint(a, "@as(i64, {d})", .{self.state.targetOsTag()});
+        }
+        if (std.mem.eql(u8, intrinsic, "@targetFamily")) {
+            if (c.args.len != 0) return self.failAt(node, "@targetFamily expects 0 arguments", .{});
+            return std.fmt.allocPrint(a, "@as(i64, {d})", .{self.state.targetFamilyTag()});
+        }
+        if (std.mem.eql(u8, intrinsic, "@targetBits")) {
+            if (c.args.len != 0) return self.failAt(node, "@targetBits expects 0 arguments", .{});
+            return std.fmt.allocPrint(a, "@as(i64, {d})", .{self.state.target_bits});
+        }
+        if (std.mem.eql(u8, intrinsic, "@targetTriple")) {
+            if (c.args.len != 0) return self.failAt(node, "@targetTriple expects 0 arguments", .{});
+            return self.zigString(self.state.target_triple);
+        }
         if (std.mem.eql(u8, intrinsic, "@sizeOf")) {
             if (c.args.len != 1) return self.failAt(node, "@sizeOf expects 1 argument", .{});
             if (self.state.size_of_results.get(node)) |size| {

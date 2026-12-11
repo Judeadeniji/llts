@@ -16,5 +16,5 @@ pub fn execute(ctx: zli.CommandContext) !void {
     const comptime_iters = common.getComptimeMaxLoopIterations(ctx.allocator, ctx);
     llts.collector.setDefaultCap(common.getMaxErrors(ctx.allocator, ctx));
 
-    try pipeline.emitZig(ctx.allocator, file, release, strict, out_path, comptime_iters, runtime_path, common.wantProgress(ctx));
+    try pipeline.emitZig(ctx.allocator, file, release, strict, out_path, comptime_iters, common.getTarget(ctx), runtime_path, common.wantProgress(ctx));
 }

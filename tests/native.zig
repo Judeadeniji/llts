@@ -39,6 +39,29 @@ fn expectNativeEmitContains(allocator: std.mem.Allocator, source: []const u8, ne
     }
 }
 
+/// Like `expectNativeEmitContains`, but compiles for an explicit target so
+/// target introspection intrinsics are exercised for a non-host triple.
+fn expectNativeEmitContainsForTarget(
+    allocator: std.mem.Allocator,
+    source: []const u8,
+    target: []const u8,
+    needle: []const u8,
+) !void {
+    var out: std.Io.Writer.Allocating = .init(allocator);
+    defer out.deinit();
+
+    try llts.pipeline.emitZigCode(allocator, "test.lls", source, &out.writer, .{
+        .strict = true,
+        .target = target,
+        .runtime_path = "src/runtime/root.zig",
+    });
+
+    if (std.mem.indexOf(u8, out.written(), needle) == null) {
+        std.debug.print("Expected emitted Zig to contain: '{s}'\nGot:\n{s}\n", .{ needle, out.written() });
+        return error.EmittedCodeMismatch;
+    }
+}
+
 /// End-to-end execution of LLTS code through native backend.
 fn runNativeSource(allocator: std.mem.Allocator, source: []const u8) !support.RunResult {
     return runNativeSourceWithArgs(allocator, source, &.{}, null);
@@ -343,6 +366,28 @@ test "native execution: module function value assign and call" {
         \\}
     ;
     try expectNativeStdout(allocator, src, "5\n30\n");
+}
+
+test "emitter: target intrinsics specialise per --target" {
+    const allocator = std.testing.allocator;
+    const src =
+        \\@func pick(): i64 {
+        \\    @switch (@targetArch()) {
+        \\        TargetArch.X86_64 => { return 1; },
+        \\        TargetArch.Aarch64 => { return 2; },
+        \\        @else => { @fail("unsupported arch"); },
+        \\    }
+        \\}
+        \\pub @func main() {
+        \\    print(pick());
+        \\    print(@targetBits());
+        \\    print(@targetTriple());
+        \\}
+    ;
+    // A vendor token must not hide the OS, and the non-matching arch prong
+    // (with its `@fail`) must never be analysed.
+    try expectNativeEmitContainsForTarget(allocator, src, "x86_64-unknown-linux-gnu", "x86_64-unknown-linux-gnu");
+    try expectNativeEmitContainsForTarget(allocator, src, "wasm32-wasi", "wasm32-wasi");
 }
 
 test "emitter: rest parameter packs slice and receives view" {

@@ -38,6 +38,11 @@ pub const Intrinsic = enum {
     memcpy,
     memset,
     fail,
+    targetArch,
+    targetOs,
+    targetFamily,
+    targetBits,
+    targetTriple,
 };
 
 const intrinsics = std.StaticStringMap(Intrinsic).initComptime(.{
@@ -68,6 +73,11 @@ const intrinsics = std.StaticStringMap(Intrinsic).initComptime(.{
     .{ "@memcpy", .memcpy },
     .{ "@memset", .memset },
     .{ "@fail", .fail },
+    .{ "@targetArch", .targetArch },
+    .{ "@targetOs", .targetOs },
+    .{ "@targetFamily", .targetFamily },
+    .{ "@targetBits", .targetBits },
+    .{ "@targetTriple", .targetTriple },
 });
 
 pub fn match(callee: []const u8) ?Intrinsic {
@@ -104,6 +114,11 @@ pub fn arity(intr: Intrinsic) Arity {
         .memcpy => .{ .exact = 2 },
         .memset => .{ .exact = 2 },
         .fail => .{ .exact = 1 },
+        .targetArch => .{ .exact = 0 },
+        .targetOs => .{ .exact = 0 },
+        .targetFamily => .{ .exact = 0 },
+        .targetBits => .{ .exact = 0 },
+        .targetTriple => .{ .exact = 0 },
     };
 }
 
@@ -372,6 +387,11 @@ pub fn typecheck(state: *CompilerState, env: *typecheck_root.Env, ta: ir.TypeAll
                 .{},
             );
         },
+        .targetArch => return .{ .enum_ = "TargetArch" },
+        .targetOs => return .{ .enum_ = "TargetOs" },
+        .targetFamily => return .{ .enum_ = "TargetFamily" },
+        .targetBits => return ir.TInt,
+        .targetTriple => return ir.TString,
         .fail => {
             const arg = c.args[0];
             if (arg.* != .literal or arg.literal.literal_type != .string) {

@@ -4921,6 +4921,15 @@ const TypeFnEval = struct {
                     return if (std.mem.eql(u8, op, "==")) l == r else if (std.mem.eql(u8, op, "!=")) l != r else if (std.mem.eql(u8, op, "<")) l < r else if (std.mem.eql(u8, op, "<=")) l <= r else if (std.mem.eql(u8, op, ">")) l > r else l >= r;
                 }
                 if (!std.mem.eql(u8, op, "==") and !std.mem.eql(u8, op, "!=")) return null;
+                // Enum comparisons known at compile time (`@targetArch() == …`).
+                if (const_eval.evalExpr(self.state, null, b.left) catch null) |l| {
+                    if (const_eval.evalExpr(self.state, null, b.right) catch null) |r| {
+                        if (l == .enum_variant and r == .enum_variant) {
+                            const eq = const_eval.constValueEql(l, r);
+                            return if (std.mem.eql(u8, op, "==")) eq else !eq;
+                        }
+                    }
+                }
                 if (!intrinsics.isTypeValueNode(self.state, self.env, b.left) or !intrinsics.isTypeValueNode(self.state, self.env, b.right)) return null;
                 try checkTypeComparison(self.state, self.env, self.ta, b);
                 return self.state.type_eq_folds.get(b.left);

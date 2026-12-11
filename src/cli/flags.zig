@@ -165,6 +165,7 @@ pub fn addEmitZigFlags(cmd: *zli.Command) !void {
     // lowering, so the flag must exist even though emit-zig does not compile.
     try cmd.addFlag(optimize);
     try cmd.addFlag(strict);
+    try cmd.addFlag(target);
     try cmd.addFlag(runtime_path);
     try cmd.addFlag(comptime_max_loop_iterations);
     try cmd.addFlag(max_errors);

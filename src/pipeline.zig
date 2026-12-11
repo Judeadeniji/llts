@@ -120,6 +120,7 @@ pub fn emitZigCode(
         .debug = options.debug,
         .strict = options.strict,
         .comptime_max_loop_iterations = options.comptime_max_loop_iterations,
+        .target = options.target,
     }) catch |err| {
         progressEnd(options);
         if (coll.hasErrors()) coll.reportAll();

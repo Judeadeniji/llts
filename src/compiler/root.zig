@@ -27,6 +27,9 @@ pub const CompileOptions = struct {
     debug: bool = true,
     strict: bool = false,
     comptime_max_loop_iterations: ?usize = null,
+    /// Target triple (`aarch64-linux-gnu`, `x86_64-macos`, …) the code is
+    /// compiled for. Drives `@targetArch()` / `@targetOs()`; `null` = host.
+    target: ?[]const u8 = null,
 };
 
 pub const CompileError = error{
@@ -51,6 +54,7 @@ pub fn analyze(
     if (opts.comptime_max_loop_iterations) |lim| {
         state.comptime_max_loop_iterations = lim;
     }
+    if (opts.target) |triple| state.setTargetTriple(triple);
     state.file = doc.path;
     state.source = doc.source;
     state.diag_path = doc.path;

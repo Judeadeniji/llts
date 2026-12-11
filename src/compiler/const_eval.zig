@@ -720,6 +720,26 @@ fn evalExprInner(state: *CompilerState, scope: ?*ComptimeScope, n: *ast.Node) an
                         else => return null,
                     }
                 }
+                if (std.mem.eql(u8, callee_name, "@targetArch")) {
+                    if (c.args.len != 0) return null;
+                    return .{ .enum_variant = .{ .enum_name = "TargetArch", .variant_name = state.target_arch, .tag = state.targetArchTag() } };
+                }
+                if (std.mem.eql(u8, callee_name, "@targetOs")) {
+                    if (c.args.len != 0) return null;
+                    return .{ .enum_variant = .{ .enum_name = "TargetOs", .variant_name = state.target_os, .tag = state.targetOsTag() } };
+                }
+                if (std.mem.eql(u8, callee_name, "@targetFamily")) {
+                    if (c.args.len != 0) return null;
+                    return .{ .enum_variant = .{ .enum_name = "TargetFamily", .variant_name = state.target_family, .tag = state.targetFamilyTag() } };
+                }
+                if (std.mem.eql(u8, callee_name, "@targetBits")) {
+                    if (c.args.len != 0) return null;
+                    return .{ .i64 = state.target_bits };
+                }
+                if (std.mem.eql(u8, callee_name, "@targetTriple")) {
+                    if (c.args.len != 0) return null;
+                    return .{ .string = state.target_triple };
+                }
                 // `@interpolate(a, b, …)` — fold when every piece is
                 // const-foldable (templates lower to this).
                 if (std.mem.eql(u8, callee_name, "@interpolate")) {

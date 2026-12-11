@@ -492,6 +492,18 @@ pub const CompilerState = struct {
     import_from: std.StringHashMap(ImportFrame),
     /// Max loop iterations allowed during constant evaluation.
     comptime_max_loop_iterations: usize = const_eval.DEFAULT_COMPTIME_MAX_LOOP_ITERATIONS,
+    /// Variant of the builtin `TargetArch` enum for the target being compiled
+    /// (from `--target`, else the host). `@targetArch()` yields it.
+    target_arch: []const u8 = "Unknown",
+    /// Variant of the builtin `TargetOs` enum for the target being compiled.
+    target_os: []const u8 = "Unknown",
+    /// Variant of the builtin `TargetFamily` enum (`Unix`, `Windows`, `Wasm`).
+    target_family: []const u8 = "Unknown",
+    /// Pointer width of the target in bits: `32` or `64`.
+    target_bits: i64 = 64,
+    /// Normalized target triple (`aarch64-linux`, `x86_64-windows`, …) or the
+    /// host triple when `--target` is absent.
+    target_triple: []const u8 = "",
 
     /// Register a source file; returns its index. Dedupes by path.
     /// Owns copies of path and text so they survive after imports are freed.
@@ -544,6 +556,44 @@ pub const CompilerState = struct {
         const id: StructId = @fromBackingInt(@intCast(@as(u32, @intCast(self.struct_ids.count()))));
         try self.struct_ids.put(self.allocator, name, id);
         return id;
+    }
+
+    /// Set the target description from a target triple (`aarch64-linux-gnu`,
+    /// `x86_64-unknown-linux-gnu`, `wasm32-wasi`, …). Every token is scanned so
+    /// a vendor component does not hide the OS; unrecognized parts map to
+    /// `Unknown`.
+    pub fn setTargetTriple(self: *CompilerState, triple: []const u8) void {
+        self.target_triple = triple;
+
+        var arch: ?[]const u8 = null;
+        var os: ?[]const u8 = null;
+        var it = std.mem.splitScalar(u8, triple, '-');
+        while (it.next()) |tok| {
+            if (tok.len == 0) continue;
+            if (arch == null) {
+                if (archVariantForToken(tok)) |v| arch = v;
+            }
+            if (os == null) {
+                const base = if (std.mem.indexOfScalar(u8, tok, '.')) |dot| tok[0..dot] else tok;
+                if (osVariantForToken(base)) |v| os = v;
+            }
+        }
+        self.target_arch = arch orelse "Unknown";
+        self.target_os = os orelse "Unknown";
+        self.target_family = familyVariantForOs(self.target_os);
+        self.target_bits = bitsForArch(self.target_arch);
+    }
+
+    pub fn targetArchTag(self: *const CompilerState) i32 {
+        return enumTag(self, "TargetArch", self.target_arch, target_arch_variants);
+    }
+
+    pub fn targetOsTag(self: *const CompilerState) i32 {
+        return enumTag(self, "TargetOs", self.target_os, target_os_variants);
+    }
+
+    pub fn targetFamilyTag(self: *const CompilerState) i32 {
+        return enumTag(self, "TargetFamily", self.target_family, target_family_variants);
     }
 
     /// Lazily load the toolchain library set (`<home>/llts.mod`) once per state.
@@ -662,7 +712,114 @@ pub fn create(allocator: std.mem.Allocator) !CompilerState {
     try state.native_globals.put("__fprintln", {});
     try putStruct(&state, "string", &.{ .{ "ptr", "int" }, .{ "len", "int" } });
     try putStruct(&state, "error", &.{.{ "message", "string" }});
+    try putEnum(&state, "TargetArch", target_arch_variants);
+    try putEnum(&state, "TargetOs", target_os_variants);
+    try putEnum(&state, "TargetFamily", target_family_variants);
+    // Default to the host target; `compiler.analyze` overrides this from
+    // `--target` when one is given.
+    const builtin = @import("builtin");
+    const host_arch = @tagName(builtin.target.cpu.arch);
+    const host_os = @tagName(builtin.os.tag);
+    state.target_arch = archVariantForToken(host_arch) orelse "Unknown";
+    state.target_os = osVariantForToken(host_os) orelse "Unknown";
+    state.target_family = familyVariantForOs(state.target_os);
+    state.target_bits = @intCast(@sizeOf(usize) * 8);
+    state.target_triple = try std.fmt.allocPrint(state.allocator, "{s}-{s}", .{ host_arch, host_os });
     return state;
+}
+
+/// Variants of the builtin `TargetArch` enum (see `@targetArch`).
+pub const target_arch_variants: []const []const u8 = &.{
+    "X86_64", "Aarch64", "X86", "Arm", "Riscv64", "Riscv32",
+    "Wasm32", "Wasm64", "PowerPc64", "PowerPc32", "S390x", "Unknown",
+};
+
+/// Variants of the builtin `TargetOs` enum (see `@targetOs`).
+pub const target_os_variants: []const []const u8 = &.{
+    "Linux", "Macos", "Windows", "Freebsd", "Openbsd", "Netbsd",
+    "Dragonfly", "Solaris", "Android", "Ios", "Wasi", "Emscripten",
+    "Uefi", "Plan9", "Unknown",
+};
+
+/// Variants of the builtin `TargetFamily` enum (see `@targetFamily`).
+pub const target_family_variants: []const []const u8 = &.{
+    "Unix", "Windows", "Wasm", "Unknown",
+};
+
+/// `TargetFamily` variant implied by a `TargetOs` variant name.
+pub fn familyVariantForOs(os_variant: []const u8) []const u8 {
+    if (std.mem.eql(u8, os_variant, "Windows")) return "Windows";
+    if (std.mem.eql(u8, os_variant, "Wasi") or std.mem.eql(u8, os_variant, "Emscripten")) return "Wasm";
+    if (std.mem.eql(u8, os_variant, "Linux") or std.mem.eql(u8, os_variant, "Macos") or
+        std.mem.eql(u8, os_variant, "Freebsd") or std.mem.eql(u8, os_variant, "Openbsd") or
+        std.mem.eql(u8, os_variant, "Netbsd") or std.mem.eql(u8, os_variant, "Dragonfly") or
+        std.mem.eql(u8, os_variant, "Solaris") or std.mem.eql(u8, os_variant, "Android") or
+        std.mem.eql(u8, os_variant, "Ios") or std.mem.eql(u8, os_variant, "Plan9")) return "Unix";
+    return "Unknown";
+}
+
+/// Pointer width in bits implied by a `TargetArch` variant name.
+pub fn bitsForArch(arch_variant: []const u8) i64 {
+    if (std.mem.eql(u8, arch_variant, "X86") or std.mem.eql(u8, arch_variant, "Arm") or
+        std.mem.eql(u8, arch_variant, "Riscv32") or std.mem.eql(u8, arch_variant, "Wasm32") or
+        std.mem.eql(u8, arch_variant, "PowerPc32")) return 32;
+    return 64;
+}
+
+fn putEnum(state: *CompilerState, name: []const u8, variants: []const []const u8) !void {
+    var map = std.StringHashMap(i32).init(state.allocator);
+    errdefer map.deinit();
+    for (variants, 0..) |variant, i| try map.put(variant, @intCast(i));
+    try state.enums.put(name, .{ .name = name, .variants = map });
+}
+
+fn enumTag(state: *const CompilerState, enum_name: []const u8, variant: []const u8, variants: []const []const u8) i32 {
+    if (state.enums.get(enum_name)) |def| {
+        if (def.variants.get(variant)) |tag| return tag;
+    }
+    for (variants, 0..) |v, i| {
+        if (std.mem.eql(u8, v, variant)) return @intCast(i);
+    }
+    return 0;
+}
+
+/// Map a target-triple arch token (or a host `Cpu.Arch` tag name) to a
+/// `TargetArch` variant.
+pub fn archVariantForToken(tok: []const u8) ?[]const u8 {
+    if (std.mem.eql(u8, tok, "x86_64")) return "X86_64";
+    if (std.mem.startsWith(u8, tok, "aarch64")) return "Aarch64";
+    if (std.mem.eql(u8, tok, "x86") or std.mem.eql(u8, tok, "i386") or
+        std.mem.eql(u8, tok, "i486") or std.mem.eql(u8, tok, "i586") or
+        std.mem.eql(u8, tok, "i686")) return "X86";
+    if (std.mem.startsWith(u8, tok, "arm") or std.mem.startsWith(u8, tok, "thumb")) return "Arm";
+    if (std.mem.startsWith(u8, tok, "riscv64")) return "Riscv64";
+    if (std.mem.startsWith(u8, tok, "riscv32")) return "Riscv32";
+    if (std.mem.startsWith(u8, tok, "wasm64")) return "Wasm64";
+    if (std.mem.startsWith(u8, tok, "wasm32")) return "Wasm32";
+    if (std.mem.startsWith(u8, tok, "powerpc64") or std.mem.startsWith(u8, tok, "ppc64")) return "PowerPc64";
+    if (std.mem.startsWith(u8, tok, "powerpc") or std.mem.startsWith(u8, tok, "ppc")) return "PowerPc32";
+    if (std.mem.eql(u8, tok, "s390x")) return "S390x";
+    return null;
+}
+
+/// Map a target-triple OS token (or a host `Os.Tag` tag name) to a
+/// `TargetOs` variant. Any version/ABI suffix is already stripped by callers.
+pub fn osVariantForToken(tok: []const u8) ?[]const u8 {
+    if (std.mem.eql(u8, tok, "linux")) return "Linux";
+    if (std.mem.eql(u8, tok, "macos") or std.mem.eql(u8, tok, "darwin")) return "Macos";
+    if (std.mem.eql(u8, tok, "windows")) return "Windows";
+    if (std.mem.eql(u8, tok, "freebsd")) return "Freebsd";
+    if (std.mem.eql(u8, tok, "openbsd")) return "Openbsd";
+    if (std.mem.eql(u8, tok, "netbsd")) return "Netbsd";
+    if (std.mem.eql(u8, tok, "dragonfly")) return "Dragonfly";
+    if (std.mem.eql(u8, tok, "solaris")) return "Solaris";
+    if (std.mem.eql(u8, tok, "android")) return "Android";
+    if (std.mem.eql(u8, tok, "ios")) return "Ios";
+    if (std.mem.eql(u8, tok, "wasi")) return "Wasi";
+    if (std.mem.eql(u8, tok, "emscripten")) return "Emscripten";
+    if (std.mem.eql(u8, tok, "uefi")) return "Uefi";
+    if (std.mem.eql(u8, tok, "plan9")) return "Plan9";
+    return null;
 }
 
 fn putStruct(state: *CompilerState, name: []const u8, fields: []const struct { []const u8, []const u8 }) !void {

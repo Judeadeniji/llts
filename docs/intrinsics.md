@@ -26,6 +26,11 @@ Compiler intrinsics are built-in hooks recognized directly by the LLTS compiler 
 | [`@fromBytes`](#frombytes) | 2 | Native | View a byte slice as a slice of records |
 | [`@memcpy`](#memcpy) | 2 | Native | Copy a buffer into another, wholesale |
 | [`@memset`](#memset) | 2 | Native | Fill a buffer with one element value |
+| [`@targetArch`](#targetarch) | 0 | Compile-time | Target architecture as `TargetArch` |
+| [`@targetOs`](#targetos) | 0 | Compile-time | Target operating system as `TargetOs` |
+| [`@targetFamily`](#targetfamily) | 0 | Compile-time | OS family as `TargetFamily` (`Unix`, `Windows`, `Wasm`) |
+| [`@targetBits`](#targetbits) | 0 | Compile-time | Pointer width in bits (`32` or `64`) |
+| [`@targetTriple`](#targettriple) | 0 | Compile-time | Target triple string |
 | [`@fail`](#fail) | 1 | Compile-time | Fail compilation with a message |
 | [`@extern`](#extern) | — | Native | External C symbol binding declaration |
 | [`@new`](#new) | — | Removed | Use `std/mem` (`alloc.create` / `alloc_slice`) |
@@ -444,3 +449,56 @@ $bytes = mem.alloc.alloc_slice(a, u8, n)?;
 branch with `@if`). `.?` is only for optionals (`?T`).
 
 See `docs/design/allocators.md` and `std/mem`.
+
+---
+
+## 8. Target Introspection
+
+These intrinsics describe the target the code is being compiled for: the
+`--target` triple when one is passed, otherwise the host.
+
+```lls
+@func fence() {
+    @if (@targetArch() == TargetArch.X86_64) {
+        @asm("mfence");
+    } @else @if (@targetArch() == TargetArch.Aarch64) {
+        @asm("dmb ish");
+    } @else {
+        @fail("no fence for this target");
+    }
+}
+```
+
+| Intrinsic | Returns | Notes |
+| :--- | :--- | :--- |
+| `@targetArch()` | `TargetArch` | `X86_64`, `Aarch64`, `X86`, `Arm`, `Riscv64`, `Riscv32`, `Wasm32`, `Wasm64`, `PowerPc64`, `PowerPc32`, `S390x`, `Unknown` |
+| `@targetOs()` | `TargetOs` | `Linux`, `Macos`, `Windows`, `Freebsd`, `Openbsd`, `Netbsd`, `Dragonfly`, `Solaris`, `Android`, `Ios`, `Wasi`, `Emscripten`, `Uefi`, `Plan9`, `Unknown` |
+| `@targetFamily()` | `TargetFamily` | `Unix`, `Windows`, `Wasm`, `Unknown` |
+| `@targetBits()` | `i64` | Pointer width: `32` or `64` |
+| `@targetTriple()` | `string` | The triple as given to `--target`; the host triple otherwise |
+
+`TargetArch`, `TargetOs`, and `TargetFamily` are built-in enums: you cannot
+redeclare them, and their variants are the values above.
+
+Because the results are compile-time constants, `@if` and `@switch` over them
+specialise the program: only the matching arm is typechecked and emitted, so a
+dead arm may contain inline assembly or names that do not exist on the current
+target.
+
+```lls
+@switch (@targetArch()) {
+    TargetArch.X86_64 => { print("x86_64"); },
+    TargetArch.Aarch64 => { print("aarch64"); },
+    @else => { print("other"); },
+}
+```
+
+Comparing against the OS family is usually the most portable test:
+
+```lls
+@if (@targetFamily() == TargetFamily.Unix) { ... }
+```
+
+> [!NOTE]
+> A vendor component in the triple is ignored: `x86_64-unknown-linux-gnu` and
+> `x86_64-linux` both report `TargetArch.X86_64` with `TargetOs.Linux`.
