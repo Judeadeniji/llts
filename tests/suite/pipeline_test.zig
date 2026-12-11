@@ -6,7 +6,7 @@ const support = @import("support");
 test "pipeline native execution: @const folds every literal type" {
     const allocator = std.testing.allocator;
     const src =
-        \\@struct P { x: int; y: int; }
+        \\@struct P { pub x: int; pub y: int; }
         \\@const $f: f64 = 1.5;
         \\@const $s = "hi";
         \\@const $b: bool = true;
@@ -79,7 +79,7 @@ test "pipeline native execution: control flow and defer LIFO" {
 test "pipeline native execution: structs formatted as Node.js objects" {
     const allocator = std.testing.allocator;
     const src =
-        \\@struct Point { x: int; y: int; }
+        \\@struct Point { pub x: int; pub y: int; }
         \\pub @func main() {
         \\    $p = Point { x: 10, y: 20 };
         \\    print(p);
@@ -310,9 +310,9 @@ test "emitter: generic method calls its bound closure trampoline directly" {
     const src =
         \\@type Fn = @func(int): int;
         \\@struct Runner {
-        \\    tag: int;
+        \\    pub tag: int;
         \\
-        \\    @func apply(self, F: type, f: F, x: int): int {
+        \\    pub @func apply(self, F: type, f: F, x: int): int {
         \\        return f(x);
         \\    }
         \\}
@@ -333,9 +333,9 @@ test "pipeline native execution: generic method higher-order function with a clo
     const src =
         \\@type Fn = @func(int): int;
         \\@struct Runner {
-        \\    tag: int;
+        \\    pub tag: int;
         \\
-        \\    @func apply(self, F: type, f: F, x: int): int {
+        \\    pub @func apply(self, F: type, f: F, x: int): int {
         \\        return f(x);
         \\    }
         \\}
@@ -620,8 +620,8 @@ test "pipeline native execution: compound assignments through struct fields" {
     const allocator = std.testing.allocator;
     const src =
         \\@struct P {
-        \\    x: i64;
-        \\    y: f64;
+        \\    pub x: i64;
+        \\    pub y: f64;
         \\}
         \\pub @func main() {
         \\    $p: P = P { x: 10, y: 1.5 };
@@ -833,8 +833,8 @@ test "pipeline native execution: ordinary aggregates pad to field alignment" {
 test "pipeline native execution: arrays of small aggregates carry no blanket padding" {
     const allocator = std.testing.allocator;
     const src =
-        \\@struct Tiny { a: u8; b: u8; }
-        \\@struct Outer { t: Tiny; k: u32; }
+        \\@struct Tiny { pub a: u8; pub b: u8; }
+        \\@struct Outer { pub t: Tiny; pub k: u32; }
         \\pub @func main() {
         \\    print(@sizeOf(Tiny), @sizeOf([100]Tiny), @alignOf([100]Tiny));
         \\    print(@sizeOf(Outer), @alignOf(Outer));

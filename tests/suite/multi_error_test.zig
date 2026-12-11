@@ -303,8 +303,8 @@ test "diagnostics: return mismatch notes the declared return type" {
 test "diagnostics: struct field mismatch notes the field type and its declaration" {
     const allocator = std.testing.allocator;
     const src =
-        \\pub @struct Point { x: int; y: int; }
-        \\pub @struct Line { a: Point; b: Point; }
+        \\pub @struct Point { pub x: int; pub y: int; }
+        \\pub @struct Line { pub a: Point; pub b: Point; }
         \\pub @func main() {
         \\    $l: Line = { a: 5, b: { x: 1, y: 2 } };
         \\    print(l);
@@ -322,7 +322,7 @@ test "diagnostics: struct field mismatch notes the field type and its declaratio
 test "diagnostics: field assignment mismatch notes the field's declared type" {
     const allocator = std.testing.allocator;
     const src =
-        \\pub @struct S { n: int; }
+        \\pub @struct S { pub n: int; }
         \\pub @func main() {
         \\    $s: S = { n: 1 };
         \\    s.n = "x";
@@ -388,8 +388,8 @@ test "diagnostics: too many method arguments exclude the receiver" {
     const allocator = std.testing.allocator;
     const src =
         \\@struct Counter {
-        \\    val: int;
-        \\    @func add(self: *Counter, by: int) {
+        \\    pub val: int;
+        \\    pub @func add(self: *Counter, by: int) {
         \\        self.val = self.val + by;
         \\    }
         \\}

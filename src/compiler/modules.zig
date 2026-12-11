@@ -640,7 +640,10 @@ fn resolvePath(state: *CompilerState, from: []const u8, import_path: []const u8)
         }
         state.allocator.free(joined_dir);
 
-        const with_ext = try std.fmt.allocPrint(state.allocator, "{s}.lls", .{import_path});
+        const with_ext = if (std.mem.endsWith(u8, import_path, ".lls"))
+            try state.allocator.dupe(u8, import_path)
+        else
+            try std.fmt.allocPrint(state.allocator, "{s}.lls", .{import_path});
         const joined_file = try std.fs.path.join(state.allocator, &.{ dir, with_ext });
         state.allocator.free(with_ext);
         if (pathExists(joined_file)) {

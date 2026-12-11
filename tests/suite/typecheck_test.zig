@@ -652,8 +652,8 @@ test "typecheck: closure with optional params" {
 test "typecheck: @zeroed accepts zeroable scalars and aggregates" {
     const allocator = std.testing.allocator;
     const src =
-        \\@struct Inner { a: i32; b: bool; }
-        \\@struct Node { next: ?*Node; value: i64; inner: Inner; }
+        \\@struct Inner { pub a: i32; pub b: bool; }
+        \\@struct Node { pub next: ?*Node; pub value: i64; pub inner: Inner; }
         \\@enum Color { Red, Green, Blue }
         \\@type Pair = [i64, bool];
         \\pub @func main() {
@@ -755,7 +755,7 @@ test "typecheck: @zeroed rejects a function value" {
 test "typecheck: address-of a pointer binding yields **T and *?*T" {
     const allocator = std.testing.allocator;
     const src =
-        \\@struct Point { x: i64; }
+        \\@struct Point { pub x: i64; }
         \\pub @func main() {
         \\    $v: Point = Point { x: 1 };
         \\    $p: *Point = &v;

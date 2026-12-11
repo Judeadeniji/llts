@@ -79,7 +79,7 @@ test "package: nested package root import without require" {
     defer res.deinit(allocator);
 
     try std.testing.expectEqual(@as(u8, 0), res.code);
-    try expectContains(res.stdout, "nested:from subfrom deep");
+    try expectContains(res.stdout, "nested: from sub from deep");
 }
 
 test "package: subpackage does not see parent deps" {
@@ -88,7 +88,7 @@ test "package: subpackage does not see parent deps" {
     defer res.deinit(allocator);
 
     try std.testing.expectEqual(@as(u8, 0), res.code);
-    try expectContains(res.stdout, "sub:from parent_depdep:from parent_dep");
+    try expectContains(res.stdout, "sub: from parent_dep dep: from parent_dep");
 }
 
 test "package: internal fence allows same-package import" {
@@ -97,12 +97,12 @@ test "package: internal fence allows same-package import" {
     defer res.deinit(allocator);
 
     try std.testing.expectEqual(@as(u8, 0), res.code);
-    try expectContains(res.stdout, "allowed:internal secret");
+    try expectContains(res.stdout, "allowed: internal secret");
 }
 
 test "package: internal fence denies external package import" {
     const allocator = std.testing.allocator;
-    var res = try runCliOnFile(allocator, "tests/fixtures/packages/internal_app/external.lls", &.{"run"});
+    var res = try runCliOnFile(allocator, "tests/fixtures/packages/external_app/main.lls", &.{"run"});
     defer res.deinit(allocator);
 
     try std.testing.expectEqual(@as(u8, 1), res.code);
