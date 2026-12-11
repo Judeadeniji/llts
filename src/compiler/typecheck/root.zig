@@ -2535,10 +2535,23 @@ fn inferPrimaryExpr(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAlloc
         // module's nested import.
         if (env.isLocalBinding(p.name)) {
             if (env.lookup(p.name)) |t| return t;
-        } else if (path.aliasModuleType(state, p.name)) |mod| {
-            return .{ .struct_ = mod };
-        } else if (env.lookup(p.name)) |t| {
-            return t;
+        } else {
+            // A concrete global value shadows a leaked bare alias from another
+            // module's nested import (`$c = 5` vs `std/syscall`'s `$c`). Module
+            // aliases still win over module-typed or unresolved globals so the
+            // scoped binding for the file being checked is preferred.
+            const global_ty = env.lookup(p.name);
+            const global_is_module = if (global_ty) |t| blk: {
+                const peeled = ir.peelDefined(t);
+                break :blk peeled == .struct_ and std.mem.startsWith(u8, peeled.struct_, "module:");
+            } else false;
+            if (global_ty) |t| {
+                if (!global_is_module and !ir.involvesUnknown(t)) return t;
+            }
+            if (path.aliasModuleType(state, p.name)) |mod| {
+                return .{ .struct_ = mod };
+            }
+            if (global_ty) |t| return t;
         }
         if (state.externs.get(p.name)) |ext| {
             return switch (ext.kind) {
@@ -4209,10 +4222,19 @@ fn inferCall(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAlloc, call_
     if (resolveCalleeName(state, c)) |callee_name| {
         if (c.callee.* == .member and c.callee.member.property.* == .primary) {
             const mem = &c.callee.member;
-            if (path.tryResolveStaticPath(state, mem.object) catch null) |mod_path| {
-                if (!path.moduleMemberIsExported(state, mod_path, mem.property.primary.name)) {
-                    const mod_display = if (mem.object.* == .primary) mem.object.primary.name else mod_path;
-                    return compiler_errors.compileFailFmt(state, "'{s}' has no export '{s}'", .{ mod_display, mem.property.primary.name });
+            // A method call on a local/parameter must not be read as a module
+            // path. `tryResolveStaticPath` only rejects a shadowing value when
+            // its IR type was recorded on the identifier node, which is not the
+            // case for a parameter reference before its receiver is inferred.
+            // Without this guard a nested module's private alias (`$c` from
+            // `std/syscall`) makes `c.ping()` fail with "'c' has no export".
+            const receiver_is_local = mem.object.* == .primary and env.isLocalBinding(mem.object.primary.name);
+            if (!receiver_is_local) {
+                if (path.tryResolveStaticPath(state, mem.object) catch null) |mod_path| {
+                    if (!path.moduleMemberIsExported(state, mod_path, mem.property.primary.name)) {
+                        const mod_display = if (mem.object.* == .primary) mem.object.primary.name else mod_path;
+                        return compiler_errors.compileFailFmt(state, "'{s}' has no export '{s}'", .{ mod_display, mem.property.primary.name });
+                    }
                 }
             }
         }
@@ -6595,6 +6617,15 @@ fn seedGlobalValueTypes(state: *state_mod.CompilerState, ta: ir.TypeAlloc, doc: 
     var git = decl_env.globals.iterator();
     while (git.next()) |e| try env.globals.put(e.key_ptr.*, e.value_ptr.*);
 
+    // A value this document declares under a bare name owns that name: a
+    // nested module's `$alias` must not shadow it (`$c = 5` vs `$c` inside an
+    // imported module).
+    var declared: std.StringHashMap(void) = .init(ta.allocator);
+    defer declared.deinit();
+    for (doc.statements) |s| {
+        if (s.* == .declaration) try declared.put(s.declaration.name, {});
+    }
+
     // `$lib = @import(...)` declarations are removed from the statement list by
     // import resolution; the alias lives in `global_type_irs` under a `$` key.
     var mit = state.global_type_irs.iterator();
@@ -6603,6 +6634,7 @@ fn seedGlobalValueTypes(state: *state_mod.CompilerState, ta: ir.TypeAlloc, doc: 
         if (key.len < 2 or key[0] != '$') continue;
         if (e.value_ptr.* != .struct_) continue;
         if (!std.mem.startsWith(u8, e.value_ptr.struct_, "module:")) continue;
+        if (declared.contains(key[1..])) continue;
         try decl_env.globals.put(key[1..], e.value_ptr.*);
         try env.globals.put(key[1..], e.value_ptr.*);
     }

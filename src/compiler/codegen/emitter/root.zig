@@ -990,9 +990,29 @@ pub const Emitter = struct {
         return null;
     }
 
+    /// True when the outermost name in a static path is a runtime value
+    /// binding (local or global), which therefore shadows any module alias a
+    /// different module registered under the same bare key.
+    pub fn staticPathRootIsValue(self: *Emitter, node: *ast_mod.Node) bool {
+        var cur = node;
+        while (true) {
+            switch (cur.*) {
+                .primary => |p| {
+                    if (p.kind != .identifier and p.kind != .register) return false;
+                    if (self.lookupBindingOptional(p.name)) |b| return b.module_path == null;
+                    if (self.globals.get(p.name)) |g| return g.module_path == null;
+                    return false;
+                },
+                .member => |m| cur = m.object,
+                else => return false,
+            }
+        }
+    }
+
     /// Module namespace value (`std.fmt`, `lib.sub`) or null.
     pub fn resolveModuleValue(self: *Emitter, node: *ast_mod.Node) ?[]const u8 {
         const a = self.arena.allocator();
+        if (self.staticPathRootIsValue(node)) return null;
         switch (node.*) {
             .primary => |p| {
                 if (p.kind != .identifier and p.kind != .register) return null;
