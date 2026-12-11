@@ -472,6 +472,9 @@ pub fn evalBinaryOp(state: *CompilerState, op: []const u8, left_val: ConstValue,
     }
     if (std.mem.eql(u8, op, "==")) {
         if (left_val == .i64 and right_val == .i64) return .{ .bool = left_val.i64 == right_val.i64 };
+        // Enum variants compare by (enum name, tag): the `@switch` / `@if`
+        // specialisation of `Arch.aarch64 == ...` depends on this folding.
+        if (left_val == .enum_variant and right_val == .enum_variant) return .{ .bool = constValueEql(left_val, right_val) };
         if (left_val == .f64 and right_val == .f64) return .{ .bool = left_val.f64 == right_val.f64 };
         // Mixed numeric comparisons stay unfolded: folding them here would
         // ignore the runtime conversion.
@@ -483,6 +486,7 @@ pub fn evalBinaryOp(state: *CompilerState, op: []const u8, left_val: ConstValue,
     }
     if (std.mem.eql(u8, op, "!=")) {
         if (left_val == .i64 and right_val == .i64) return .{ .bool = left_val.i64 != right_val.i64 };
+        if (left_val == .enum_variant and right_val == .enum_variant) return .{ .bool = !constValueEql(left_val, right_val) };
         if (left_val == .f64 and right_val == .f64) return .{ .bool = left_val.f64 != right_val.f64 };
         if ((left_val == .f64 and right_val == .i64) or (left_val == .i64 and right_val == .f64)) return null;
         if (left_val == .bool and right_val == .bool) return .{ .bool = left_val.bool != right_val.bool };
@@ -669,6 +673,13 @@ fn evalExprInner(state: *CompilerState, scope: ?*ComptimeScope, n: *ast.Node) an
                         } };
                     }
                 }
+            }
+
+            // Imported `@const` (`lib.ANSWER`, `os.arch`): the declaration is
+            // stored under its module-qualified key, which is exactly what the
+            // static-path resolver reconstructs here.
+            if (try path.tryResolveStaticPath(state, n)) |static_path| {
+                if (state.const_values.get(static_path)) |v| return v;
             }
 
             const obj_val = (try evalExpr(state, scope, m.object)) orelse return null;

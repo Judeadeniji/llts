@@ -88,6 +88,8 @@ const Context = struct {
     doc_path: []const u8,
     /// Optional folds from typecheck; when set, dead `@if` arms are skipped.
     comptime_if_folds: ?*const std.AutoHashMap(*ast.Node, bool) = null,
+    /// Optional folds from typecheck; when set, dead `@switch` prongs are skipped.
+    comptime_switch_folds: ?*const std.AutoHashMap(*ast.Node, usize) = null,
     top_decls: std.ArrayList(TopDecl) = .empty,
     top_map: std.StringHashMap(usize),
     scopes: std.ArrayList(Scope) = .empty,
@@ -95,11 +97,17 @@ const Context = struct {
     shadow_list: std.ArrayList(ShadowDecl) = .empty,
     collect_unused: bool = false,
 
-    fn init(allocator: std.mem.Allocator, doc_path: []const u8, folds: ?*const std.AutoHashMap(*ast.Node, bool)) Context {
+    fn init(
+        allocator: std.mem.Allocator,
+        doc_path: []const u8,
+        folds: ?*const std.AutoHashMap(*ast.Node, bool),
+        switch_folds: ?*const std.AutoHashMap(*ast.Node, usize),
+    ) Context {
         return .{
             .allocator = allocator,
             .doc_path = doc_path,
             .comptime_if_folds = folds,
+            .comptime_switch_folds = switch_folds,
             .top_decls = .empty,
             .top_map = std.StringHashMap(usize).init(allocator),
             .scopes = .empty,
@@ -328,7 +336,8 @@ fn walkNode(ctx: *Context, node: *ast.Node, worklist: ?*std.ArrayList(usize)) vo
                         continue;
                     }
                     if (std.mem.eql(u8, intr, "@as") or std.mem.eql(u8, intr, "@sizeOf") or std.mem.eql(u8, intr, "@alignOf") or std.mem.eql(u8, intr, "@zeroed") or std.mem.eql(u8, intr, "@new") or
-                        std.mem.eql(u8, intr, "@fieldCount") or std.mem.eql(u8, intr, "@fieldName") or std.mem.eql(u8, intr, "@fieldType") or std.mem.eql(u8, intr, "@fieldOffset")) {
+                        std.mem.eql(u8, intr, "@fieldCount") or std.mem.eql(u8, intr, "@fieldName") or std.mem.eql(u8, intr, "@fieldType") or std.mem.eql(u8, intr, "@fieldOffset"))
+                    {
                         walkTypeNode(ctx, arg, worklist);
                         continue;
                     }
@@ -397,6 +406,13 @@ fn walkNode(ctx: *Context, node: *ast.Node, worklist: ?*std.ArrayList(usize)) vo
         },
         .switch_expr => |sw| {
             walkNode(ctx, sw.condition, worklist);
+            // Comptime-specialized `@switch`: only the live prong can use bindings.
+            if (ctx.comptime_switch_folds) |folds| {
+                if (folds.get(node)) |live| {
+                    if (live < sw.prongs.len) walkNode(ctx, sw.prongs[live].body, worklist);
+                    return;
+                }
+            }
             for (sw.prongs) |prong| {
                 for (prong.patterns) |pat| walkNode(ctx, pat, worklist);
                 walkNode(ctx, prong.body, worklist);
@@ -478,15 +494,16 @@ pub const DetectResult = struct {
 };
 
 pub fn detect(allocator: std.mem.Allocator, doc: *const ast.Document) !DetectResult {
-    return detectWithFolds(allocator, doc, null);
+    return detectWithFolds(allocator, doc, null, null);
 }
 
 pub fn detectWithFolds(
     allocator: std.mem.Allocator,
     doc: *const ast.Document,
     folds: ?*const std.AutoHashMap(*ast.Node, bool),
+    switch_folds: ?*const std.AutoHashMap(*ast.Node, usize),
 ) !DetectResult {
-    var ctx = Context.init(allocator, doc.path, folds);
+    var ctx = Context.init(allocator, doc.path, folds, switch_folds);
     defer ctx.deinit();
 
     // 1. Collect all top-level declarations that belong to this document
@@ -621,7 +638,7 @@ pub fn detectWithFolds(
 }
 
 pub fn detectAndWarn(state: *state_mod.CompilerState, doc: *const ast.Document) void {
-    const result = detectWithFolds(state.allocator, doc, &state.comptime_if_folds) catch return;
+    const result = detectWithFolds(state.allocator, doc, &state.comptime_if_folds, &state.comptime_switch_folds) catch return;
     defer state.allocator.free(result.unused);
     defer state.allocator.free(result.shadows);
 

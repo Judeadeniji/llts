@@ -1,0 +1,29 @@
+# Compile-time constants specialise `@if` and `@switch`: only the live arm is
+# typechecked and emitted, so a dead arm may name things that do not exist.
+@const $lib = @import("./comptime_fold_lib.lls");
+
+@enum Arch { X86_64, Aarch64 }
+@const $ARCH: Arch = Arch.Aarch64;
+
+@func pick(): i64 {
+    @switch (ARCH) {
+        Arch.Aarch64 => { return 1; },
+        Arch.X86_64 => { return missingFunction(); },
+    }
+}
+
+@func flag(): i64 {
+    @if (lib.ANSWER == 42) { return 2; }
+    @else { return alsoMissing(); }
+}
+
+@func nested(): i64 {
+    @if (!(lib.ANSWER != 42) && ARCH == Arch.Aarch64) { return 3; }
+    @else { return impossible(); }
+}
+
+pub @func main() {
+    print(pick());
+    print(flag());
+    print(nested());
+}

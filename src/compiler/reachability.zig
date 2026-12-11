@@ -232,6 +232,13 @@ fn collectRefs(
         },
         .switch_expr => |sw| {
             try collectRefs(state, func_name, sw.condition, result, work);
+            // Comptime-specialized `@switch`: only the live prong is reachable.
+            if (state.comptime_switch_folds.get(node)) |live| {
+                if (live < sw.prongs.len) {
+                    try collectRefs(state, func_name, sw.prongs[live].body, result, work);
+                }
+                return;
+            }
             for (sw.prongs) |prong| {
                 for (prong.patterns) |pat| try collectRefs(state, func_name, pat, result, work);
                 try collectRefs(state, func_name, prong.body, result, work);

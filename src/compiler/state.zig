@@ -374,9 +374,15 @@ pub const CompilerState = struct {
     /// binary's left operand node.
     type_eq_folds: std.AutoHashMap(*ast.Node, bool),
     /// `@if` whose condition folded to a compile-time bool (type comparisons,
-    /// boolean literals, and `!`/`&&`/`||` over those). Keyed by the `if_expr`
-    /// node. Live arm only is typechecked and emitted.
+    /// boolean literals, `!`/`&&`/`||` over those, and any condition that
+    /// constant-evaluates). Keyed by the `if_expr` node. Live arm only is
+    /// typechecked and emitted.
     comptime_if_folds: std.AutoHashMap(*ast.Node, bool),
+    /// `@switch` whose scrutinee and patterns are all compile-time constants,
+    /// mapped to the index (into `Switch.prongs`) of the selected prong. Only
+    /// that prong's body is typechecked and emitted; the others are still
+    /// parsed and their patterns checked.
+    comptime_switch_folds: std.AutoHashMap(*ast.Node, usize),
     /// `@sizeOf(...)` resolved statically at typecheck (call node → bytes).
     size_of_results: std.AutoHashMap(*ast.Node, i32),
     /// `@alignOf(...)` resolved statically at typecheck (call node → alignment).
@@ -535,7 +541,7 @@ pub const CompilerState = struct {
     /// out of a type spelling: the declaration sites are the only callers.
     pub fn structId(self: *CompilerState, name: []const u8) std.mem.Allocator.Error!StructId {
         if (self.struct_ids.get(name)) |id| return id;
-        const id: StructId = @enumFromInt(@as(u32, @intCast(self.struct_ids.count())));
+        const id: StructId = @fromBackingInt(@intCast(@as(u32, @intCast(self.struct_ids.count()))));
         try self.struct_ids.put(self.allocator, name, id);
         return id;
     }
@@ -616,6 +622,7 @@ pub fn create(allocator: std.mem.Allocator) !CompilerState {
         .type_call_ir_results = std.AutoHashMap(*ast.Node, ir.Type).init(allocator),
         .type_eq_folds = std.AutoHashMap(*ast.Node, bool).init(allocator),
         .comptime_if_folds = std.AutoHashMap(*ast.Node, bool).init(allocator),
+        .comptime_switch_folds = std.AutoHashMap(*ast.Node, usize).init(allocator),
         .size_of_results = std.AutoHashMap(*ast.Node, i32).init(allocator),
         .align_of_results = std.AutoHashMap(*ast.Node, i32).init(allocator),
         .name_of_plans = std.AutoHashMap(*ast.Node, NameOfPlan).init(allocator),
@@ -783,6 +790,7 @@ pub fn deinit(self: *CompilerState) void {
     self.type_call_ir_results.deinit();
     self.type_eq_folds.deinit();
     self.comptime_if_folds.deinit();
+    self.comptime_switch_folds.deinit();
     self.size_of_results.deinit();
     self.align_of_results.deinit();
     self.name_of_plans.deinit();

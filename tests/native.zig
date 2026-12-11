@@ -1590,6 +1590,10 @@ test "native execution: module-qualified constants in comparisons" {
     try expectNativeFileStdout(std.testing.allocator, "tests/fixtures/const_compare_main.lls", "1\n1\n1\n");
 }
 
+test "native execution: comptime constants specialise @if and @switch" {
+    try expectNativeFileStdout(std.testing.allocator, "tests/fixtures/comptime_fold_main.lls", "1\n2\n3\n");
+}
+
 test "native execution: nominal scalar aliases in extern signatures" {
     try expectNativeFileStdout(std.testing.allocator, "tests/fixtures/extern_nominal_scalar_main.lls", "1\n");
 }

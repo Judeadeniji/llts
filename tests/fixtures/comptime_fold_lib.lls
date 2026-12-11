@@ -1,0 +1,2 @@
+# Module constant used to check that imported constants fold in `@if`/`@switch`.
+pub @const $ANSWER: i32 = 42;

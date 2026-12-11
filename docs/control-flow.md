@@ -84,6 +84,7 @@ $role = "admin";
 
 - **Multiple patterns per arm:** Separate patterns with commas (`"editor", "author" =>`).
 - **Default fallback:** `@else => { ... }` handles all unmatched values.
+- **Compile-time specialisation:** when the scrutinee and every pattern are compile-time constants (a `@const`, an imported constant, an enum variant, or a constant arithmetic expression), the switch is resolved during compilation and only the matching prong is typechecked and emitted. The dead prongs still have their patterns checked, so a misspelled variant is still an error.
 
 ### Matching on Enums and Error Sets
 `@switch` works with enum and error variants, narrowing types within prongs:

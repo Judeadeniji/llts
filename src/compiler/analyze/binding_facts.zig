@@ -1058,6 +1058,12 @@ const Ctx = struct {
             },
             .switch_expr => |sw| {
                 try ctx.walkExpr(sw.condition);
+                // Comptime-specialized `@switch`: only the live prong has
+                // binding facts.
+                if (ctx.state.comptime_switch_folds.get(node)) |live| {
+                    if (live < sw.prongs.len) try ctx.walkStmt(sw.prongs[live].body);
+                    return;
+                }
                 for (sw.prongs) |prong| {
                     for (prong.patterns) |p| try ctx.walkExpr(p);
                     try ctx.walkStmt(prong.body);

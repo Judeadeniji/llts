@@ -187,6 +187,21 @@ Inside the function body:
 }
 ```
 
+Any condition whose value is a compile-time constant folds the same way: a module-level `@const`, a constant imported from another module (`lib.ANSWER`), an enum comparison (`ARCH == Arch.Aarch64`), or constant arithmetic over them. Only the live arm is typechecked, so a dead arm may reference functions or types that do not exist for this build:
+
+```lls
+@const $USE_FAST_PATH = false;
+
+@func encode(x: i64): i64 {
+    @if (USE_FAST_PATH) {
+        return fastEncoder(x);
+    }
+    return genericEncoder(x);
+}
+```
+
+Local bindings are never treated as constants here, even when a same-named module `@const` exists: a local shadows it, so the condition stays a runtime branch.
+
 ---
 
 ## 5. Constant Evaluation with `@comptime`

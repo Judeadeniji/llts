@@ -1316,7 +1316,19 @@ pub fn emitStmt(self: *Emitter, node: *ast_mod.Node) anyerror!void {
     }
 }
 
-pub fn emitSwitchChain(self: *Emitter, sw: *const ast_mod.Switch, scrut: []const u8, scrut_t: ValType, first: bool, is_value: bool) !void {
+pub fn emitSwitchChain(self: *Emitter, sw: *const ast_mod.Switch, scrut: []const u8, scrut_t: ValType, first: bool, is_value: bool, folded: ?usize) !void {
+    // Comptime-specialized `@switch`: emit only the selected prong.
+    if (folded) |live| {
+        if (first) try self.writeIndent();
+        try self.writer.writeAll("{\n");
+        self.indent += 1;
+        if (live < sw.prongs.len) try emitProngBody(self, sw.prongs[live].body);
+        self.indent -= 1;
+        try self.writeIndent();
+        try self.writer.writeAll("}\n");
+        return;
+    }
+
     var wrote_any = false;
     var else_prong: ?ast_mod.SwitchProng = null;
     for (sw.prongs) |prong| {
@@ -1390,12 +1402,18 @@ pub fn emitSwitchStmt(self: *Emitter, node: *ast_mod.Node, sw: *const ast_mod.Sw
     const scrut_name = try std.fmt.allocPrint(a, "lls_scrut_{d}", .{id});
     const scrut_code = if (vt.kind == .error_value) try expr_mod.errorOperandCode(self, sw.condition) else try expr_mod.emitExpr(self, sw.condition);
     const wraps = switchContinueUsed(self, sw);
+    const folded = self.state.comptime_switch_folds.get(node);
     try self.writeIndent();
     try self.writer.print("{s} {s}: {s} = {s};\n", .{
         if (wraps) "var" else "const", scrut_name, vt.zig, scrut_code,
     });
+    // A folded switch reads its scrutinee only from the live prong's body.
+    if (folded != null) {
+        try self.writeIndent();
+        try self.writer.print("_ = {s};\n", .{scrut_name});
+    }
     if (!wraps) {
-        try emitSwitchChain(self, sw, scrut_name, vt, true, false);
+        try emitSwitchChain(self, sw, scrut_name, vt, true, false, folded);
         return;
     }
     const loop_label = try std.fmt.allocPrint(a, "lls_sw_loop_{d}", .{id});
@@ -1410,7 +1428,7 @@ pub fn emitSwitchStmt(self: *Emitter, node: *ast_mod.Node, sw: *const ast_mod.Sw
     try self.writeIndent();
     try self.writer.print("{s}: while (true) {{\n", .{loop_label});
     self.indent += 1;
-    try emitSwitchChain(self, sw, scrut_name, vt, true, false);
+    try emitSwitchChain(self, sw, scrut_name, vt, true, false, folded);
     try self.writeIndent();
     try self.writer.writeAll("break;\n");
     self.indent -= 1;
@@ -1476,12 +1494,18 @@ pub fn emitSwitchValue(self: *Emitter, node: *ast_mod.Node, sw: *const ast_mod.S
     defer self.writer = old_writer;
 
     const wraps = switchContinueUsed(self, sw);
+    const folded = self.state.comptime_switch_folds.get(node);
     self.indent += 1;
     const scrut_code = if (vt.kind == .error_value) try expr_mod.errorOperandCode(self, sw.condition) else try expr_mod.emitExpr(self, sw.condition);
     try self.writeIndent();
     try self.writer.print("{s} {s}: {s} = {s};\n", .{
         if (wraps) "var" else "const", scrut_name, vt.zig, scrut_code,
     });
+    // A folded switch reads its scrutinee only from the live prong's body.
+    if (folded != null) {
+        try self.writeIndent();
+        try self.writer.print("_ = {s};\n", .{scrut_name});
+    }
     if (wraps) {
         const loop_label = try std.fmt.allocPrint(a, "lls_sw_loop_{d}", .{id});
         try self.switch_targets.append(a, .{
@@ -1495,14 +1519,14 @@ pub fn emitSwitchValue(self: *Emitter, node: *ast_mod.Node, sw: *const ast_mod.S
         try self.writeIndent();
         try self.writer.print("{s}: while (true) {{\n", .{loop_label});
         self.indent += 1;
-        try emitSwitchChain(self, sw, scrut_name, vt, true, true);
+        try emitSwitchChain(self, sw, scrut_name, vt, true, true, folded);
         try self.writeIndent();
         try self.writer.writeAll("break;\n");
         self.indent -= 1;
         try self.writeIndent();
         try self.writer.writeAll("}\n");
     } else {
-        try emitSwitchChain(self, sw, scrut_name, vt, true, true);
+        try emitSwitchChain(self, sw, scrut_name, vt, true, true, folded);
     }
     self.indent -= 1;
     try self.writeIndent();

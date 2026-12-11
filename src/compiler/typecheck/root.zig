@@ -2519,7 +2519,7 @@ fn inferExprInner(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAlloc, 
         .assignment => |a| try inferAssignmentExpr(state, env, ta, a),
         .block => |b| try inferBlockExprType(state, env, ta, node, b),
         .if_expr => |i| try inferIfExprType(state, env, ta, node, i),
-        .switch_expr => |sw| try inferSwitchExprType(state, env, ta, sw),
+        .switch_expr => |sw| try inferSwitchExprType(state, env, ta, node, sw),
         .for_expr => |f| try inferForExprType(state, env, ta, node, f),
         .break_expr => |br| try inferBreakExprType(state, env, ta, br),
         .comptime_expr => |ce| try inferComptimeExprType(state, env, ta, node, ce),
@@ -3282,9 +3282,11 @@ fn inferBlockExprType(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAll
 }
 
 /// Fold an `@if` condition that is known at compile time: boolean literals,
-/// `!` / `&&` / `||`, and type comparisons already recorded in `type_eq_folds`.
+/// `!` / `&&` / `||`, type comparisons already recorded in `type_eq_folds`, and
+/// any condition whose value constant-evaluates (`@const` globals, imported
+/// constants, enum variants, constant arithmetic).
 /// Returns null when the condition still depends on runtime values.
-fn foldComptimeIfCond(state: *state_mod.CompilerState, node: *ast.Node) ?bool {
+fn foldComptimeIfCond(state: *state_mod.CompilerState, env: *const Env, node: *ast.Node) ?bool {
     switch (node.*) {
         .literal => |l| {
             if (l.literal_type != .boolean) return null;
@@ -3292,22 +3294,87 @@ fn foldComptimeIfCond(state: *state_mod.CompilerState, node: *ast.Node) ?bool {
         },
         .unary => |u| {
             if (!std.mem.eql(u8, u.operator, "!")) return null;
-            const v = foldComptimeIfCond(state, u.arg) orelse return null;
+            const v = foldComptimeIfCond(state, env, u.arg) orelse return null;
             return !v;
         },
         .binary => |b| {
             if (std.mem.eql(u8, b.operator, "||") or std.mem.eql(u8, b.operator, "&&")) {
-                const l = foldComptimeIfCond(state, b.left) orelse return null;
-                const r = foldComptimeIfCond(state, b.right) orelse return null;
+                const l = foldComptimeIfCond(state, env, b.left) orelse return null;
+                const r = foldComptimeIfCond(state, env, b.right) orelse return null;
                 return if (std.mem.eql(u8, b.operator, "||")) (l or r) else (l and r);
             }
             if (std.mem.eql(u8, b.operator, "==") or std.mem.eql(u8, b.operator, "!=")) {
-                return state.type_eq_folds.get(b.left);
+                if (state.type_eq_folds.get(b.left)) |eq| return eq;
             }
-            return null;
         },
+        else => {},
+    }
+    return constTruthy(state, env, node);
+}
+
+/// Fold a condition whose value is a compile-time constant.
+///
+/// `const_values` is keyed by module-level declaration name, so a local binding
+/// that shadows a module constant would fold to the wrong value. Bail out
+/// whenever the expression mentions one; expressions that are merely runtime
+/// values evaluate to null and stay dynamic.
+fn constTruthy(state: *state_mod.CompilerState, env: *const Env, node: *ast.Node) ?bool {
+    if (exprRefsLocalBinding(env, node)) return null;
+    const value = (const_eval.evalExpr(state, null, node) catch return null) orelse return null;
+    return value.isTruthy();
+}
+
+/// Conservative "no compile-time fold" walk: true when `node` mentions a local
+/// binding (which shadows same-named module constants) or uses a shape the
+/// constant evaluator does not model.
+fn exprRefsLocalBinding(env: *const Env, node: *const ast.Node) bool {
+    return switch (node.*) {
+        .literal => false,
+        .primary => |p| (p.kind == .identifier or p.kind == .register) and env.isLocalBinding(p.name),
+        .binary => |b| exprRefsLocalBinding(env, b.left) or exprRefsLocalBinding(env, b.right),
+        .unary => |u| exprRefsLocalBinding(env, u.arg),
+        .member => |m| exprRefsLocalBinding(env, m.object),
+        .index => |ix| exprRefsLocalBinding(env, ix.object) or
+            (if (ix.index) |i| exprRefsLocalBinding(env, i) else false) or
+            (if (ix.end) |e| exprRefsLocalBinding(env, e) else false),
+        .call => |c| blk: {
+            if (exprRefsLocalBinding(env, c.callee)) break :blk true;
+            for (c.args) |arg| if (exprRefsLocalBinding(env, arg)) break :blk true;
+            break :blk false;
+        },
+        .array_literal => |al| blk: {
+            for (al.elements) |e| if (exprRefsLocalBinding(env, e)) break :blk true;
+            break :blk false;
+        },
+        .struct_init => |si| blk: {
+            for (si.fields) |f| if (exprRefsLocalBinding(env, f.value)) break :blk true;
+            break :blk false;
+        },
+        .comptime_expr => |ce| exprRefsLocalBinding(env, ce.expr),
+        else => true,
+    };
+}
+
+/// Select the `@switch` prong that a compile-time constant scrutinee takes.
+/// Returns null (leave the switch dynamic) when the scrutinee or any pattern is
+/// not constant, when a local shadows a module constant, or when no prong
+/// matches.
+fn foldComptimeSwitch(state: *state_mod.CompilerState, env: *const Env, sw: ast.Switch) ?usize {
+    if (exprRefsLocalBinding(env, sw.condition)) return null;
+    const cond = (const_eval.evalExpr(state, null, sw.condition) catch return null) orelse return null;
+    switch (cond) {
+        .null, .bool, .i64, .string, .enum_variant => {},
         else => return null,
     }
+    for (sw.prongs, 0..) |prong, i| {
+        if (prong.is_else) return i;
+        for (prong.patterns) |pat| {
+            if (exprRefsLocalBinding(env, pat)) return null;
+            const pv = (const_eval.evalExpr(state, null, pat) catch return null) orelse return null;
+            if (const_eval.constValueEql(cond, pv)) return i;
+        }
+    }
+    return null;
 }
 
 fn inferIfExprType(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAlloc, node: *ast.Node, i: ast.If) TypecheckError!ir.Type {
@@ -3362,7 +3429,7 @@ fn inferIfExprType(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAlloc,
 
     // Specialize on compile-time conditions (`K == i64`, etc.): only the live
     // arm is typechecked, matching type-function `@if` folding.
-    const folded = if (i.pipe_value == null) foldComptimeIfCond(state, i.condition) else null;
+    const folded = if (i.pipe_value == null) foldComptimeIfCond(state, env, i.condition) else null;
     if (folded) |go| {
         try state.comptime_if_folds.put(node, go);
         if (go) {
@@ -3399,7 +3466,7 @@ fn inferIfExprType(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAlloc,
     return ir.TUnknown;
 }
 
-fn inferSwitchExprType(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAlloc, sw: ast.Switch) TypecheckError!ir.Type {
+fn inferSwitchExprType(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAlloc, node: *ast.Node, sw: ast.Switch) TypecheckError!ir.Type {
     const cond_t = try inferExpr(state, env, ta, sw.condition);
     if (sw.label) |lab| try env.pushLabel(.{ .name = lab, .kind = .switch_, .cond_type = cond_t });
     defer {
@@ -3408,6 +3475,12 @@ fn inferSwitchExprType(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAl
     // Narrow subject when switching on `e.kind` for a discrim struct union.
     var narrow = try kindSwitchNarrowing(state, ta, env, sw.condition);
     defer if (narrow) |*n| n.map.deinit();
+
+    // Comptime-specialized `@switch`: only the matching prong is typechecked.
+    // Discriminated-union `kind` switches keep their narrowing pass, so those
+    // stay dynamic.
+    const folded: ?usize = if (narrow == null) foldComptimeSwitch(state, env, sw) else null;
+    if (folded) |idx| try state.comptime_switch_folds.put(node, idx);
 
     var covered = std.StringHashMap(void).init(ta.allocator);
     defer covered.deinit();
@@ -3424,8 +3497,13 @@ fn inferSwitchExprType(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAl
 
     // Join break payloads while still narrowed (do not re-walk after scopes pop).
     var acc: ?ir.Type = null;
-    for (sw.prongs) |prong| {
+    for (sw.prongs, 0..) |prong, pi| {
         for (prong.patterns) |pat| _ = try inferExpr(state, env, ta, pat);
+        // Dead prongs of a folded switch still have their patterns checked
+        // (typos must not hide), but their bodies are never analysed.
+        if (folded) |live| {
+            if (live != pi) continue;
+        }
         try env.pushScope();
         defer env.popScope();
         if (narrow) |n| {
@@ -3945,7 +4023,12 @@ fn walkBreakValues(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAlloc,
             }
         },
         .switch_expr => |sw| {
-            for (sw.prongs) |p| try walkBreakValues(state, env, ta, p.body, acc, include_returns);
+            // Comptime-specialized `@switch`: only the live prong contributes.
+            if (state.comptime_switch_folds.get(node)) |live| {
+                if (live < sw.prongs.len) {
+                    try walkBreakValues(state, env, ta, sw.prongs[live].body, acc, include_returns);
+                }
+            } else for (sw.prongs) |p| try walkBreakValues(state, env, ta, p.body, acc, include_returns);
         },
         .for_expr => |f| try walkBreakValues(state, env, ta, f.body, acc, include_returns),
         .declaration => |d| try walkBreakValues(state, env, ta, d.value, acc, include_returns),
@@ -5714,7 +5797,7 @@ fn checkStmt(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAlloc, node:
             if (r.return_value) |v| {
                 if (try inferReturnInit(state, env, ta, v)) |t| {
                     try rejectTypeValue(state, t, "a return value");
-    return t;
+                    return t;
                 }
             }
             const t = if (r.return_value) |v| try inferExpr(state, env, ta, v) else ir.TVoid;
@@ -5740,7 +5823,7 @@ fn checkStmt(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAlloc, node:
                     };
                 }
             }
-    return t;
+            return t;
         },
         // `break value` / `continue` feed the enclosing `@switch`/`@for` — not a discard.
         .break_expr => |br| {
@@ -6196,6 +6279,11 @@ fn nodeAlwaysReturns(state: *state_mod.CompilerState, node: *ast.Node) bool {
             break :blk false;
         },
         .switch_expr => |sw| blk: {
+            // Comptime-specialized `@switch`: only the live prong runs.
+            if (state.comptime_switch_folds.get(node)) |live| {
+                if (live >= sw.prongs.len) break :blk false;
+                break :blk nodeAlwaysReturns(state, sw.prongs[live].body);
+            }
             if (sw.prongs.len == 0) break :blk false;
             for (sw.prongs) |p| {
                 if (!nodeAlwaysReturns(state, p.body)) break :blk false;
@@ -6298,6 +6386,11 @@ pub fn computeNodeTermination(state: *state_mod.CompilerState, node: *ast.Node) 
         },
         .switch_expr => |sw| blk: {
             _ = try computeNodeTermination(state, sw.condition);
+            // Comptime-specialized `@switch`: the live prong decides.
+            if (state.comptime_switch_folds.get(node)) |live| {
+                if (live >= sw.prongs.len) break :blk false;
+                break :blk try computeNodeTermination(state, sw.prongs[live].body);
+            }
             var has_else = false;
             var all_term = sw.prongs.len > 0;
             for (sw.prongs) |p| {
