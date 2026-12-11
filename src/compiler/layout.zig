@@ -30,6 +30,31 @@ pub fn alignUp(offset: i32, alignment: i32) i32 {
     return (offset + a) & ~a;
 }
 
+const FixedArray = struct { len: usize, elem: []const u8 };
+
+/// `[N]T` when the first `[...]` holds digits. Checking the bracket prefix
+/// (rather than "no comma anywhere") keeps generic element types such as
+/// `[8]Entry(i64, i64)` from being mistaken for tuples.
+fn fixedArrayInfo(bare: []const u8) ?FixedArray {
+    if (bare.len < 3 or bare[0] != '[') return null;
+    const rb = std.mem.indexOfScalar(u8, bare, ']') orelse return null;
+    if (rb <= 1) return null;
+    for (bare[1..rb]) |c| {
+        if (!std.ascii.isDigit(c)) return null;
+    }
+    const n = std.fmt.parseInt(usize, bare[1..rb], 10) catch return null;
+    return .{ .len = n, .elem = bare[rb + 1 ..] };
+}
+
+/// `[]T` / `[]byte` / `string`-shaped slice name.
+fn isSliceName(bare: []const u8) bool {
+    return bare.len >= 2 and bare[0] == '[' and bare[1] == ']';
+}
+
+fn isTupleName(bare: []const u8) bool {
+    return bare.len > 0 and bare[0] == '[' and fixedArrayInfo(bare) == null and !isSliceName(bare);
+}
+
 /// Packed optional fields (`?T` / `T | null`) are stored as handles so `null`
 /// has a representation; value-level `@sizeOf(?T)` still uses the payload size.
 pub fn isOptionalTypeName(type_name: []const u8) bool {
@@ -45,24 +70,20 @@ pub fn sizeOfTypeName(type_name: []const u8) i32 {
     if (bare.len > 0 and bare[0] == '*') return 8; // pointer / heap handle
     if (std.mem.startsWith(u8, bare, "@func(")) return 8; // function value / handle
     if (bare.len > 0 and bare[0] == '{') return 8; // shape / object handle
-    if (bare.len > 0 and bare[0] == '[' and std.mem.indexOfScalar(u8, bare, ',') != null) return 8; // tuple
+    if (isTupleName(bare)) return 8; // tuple
     if (widths.fromName(bare)) |w| return w.size();
     if (std.mem.eql(u8, bare, "null") or std.mem.eql(u8, bare, "void"))
         return 0;
+    // A string and a slice are fat pointers (`{ ptr, len }`) in the native
+    // backend, so they occupy two machine words.
     if (std.mem.eql(u8, bare, "string") or std.mem.eql(u8, bare, "[]byte"))
-        return 8;
+        return 16;
     // Fixed array `[N]T`: size is N * sizeOf(T)
-    if (bare.len > 0 and bare[0] == '[' and std.mem.indexOfScalar(u8, bare, ',') == null) {
-        if (std.mem.indexOfScalar(u8, bare, ']')) |rb| {
-            if (rb > 1) {
-                const num_str = bare[1..rb];
-                if (std.fmt.parseInt(usize, num_str, 10)) |n| {
-                    const elem_ty = bare[rb + 1 ..];
-                    return @as(i32, @intCast(n)) * sizeOfTypeName(elem_ty);
-                } else |_| {}
-            }
-        }
+    if (fixedArrayInfo(bare)) |fa| {
+        return @as(i32, @intCast(fa.len)) * sizeOfTypeName(fa.elem);
     }
+    // Slice `[]T` has no length prefix: a fat pointer.
+    if (isSliceName(bare)) return 16;
     return 8;
 }
 
@@ -79,17 +100,10 @@ pub fn sizeOfNamedType(state: *state_mod.CompilerState, type_name: []const u8) i
     if (from_ast.lookupStruct(state, bare)) |sd| return sd.size;
     if (state.structs.get(bare)) |sd| return sd.size;
     // Fixed array `[N]T` with named/nested element type
-    if (bare.len > 0 and bare[0] == '[' and std.mem.indexOfScalar(u8, bare, ',') == null) {
-        if (std.mem.indexOfScalar(u8, bare, ']')) |rb| {
-            if (rb > 1) {
-                const num_str = bare[1..rb];
-                if (std.fmt.parseInt(usize, num_str, 10)) |n| {
-                    const elem_ty = bare[rb + 1 ..];
-                    return @as(i32, @intCast(n)) * sizeOfNamedType(state, elem_ty);
-                } else |_| {}
-            }
-        }
+    if (fixedArrayInfo(bare)) |fa| {
+        return @as(i32, @intCast(fa.len)) * sizeOfNamedType(state, fa.elem);
     }
+    if (isSliceName(bare)) return 16;
     return sizeOfTypeName(type_name);
 }
 
@@ -120,9 +134,11 @@ pub fn sizeOfType(state: *state_mod.CompilerState, t: ir.Type) !?i32 {
                 const elem_sz = (try sizeOfType(state, arr.elem.*)) orelse return null;
                 break :blk @as(i32, @intCast(len)) * elem_sz;
             }
-            break :blk 8;
+            // Unbounded array / slice / string: emitted as `[]T`, a fat pointer.
+            break :blk 16;
         },
-        .enum_, .enum_lit, .str_lit, .c_str, .tuple, .ptr, .func, .error_, .error_set, .error_lit => 8,
+        .str_lit => 16,
+        .enum_, .enum_lit, .c_str, .tuple, .ptr, .func, .error_, .error_set, .error_lit => 8,
         .unknown, .never, .type_ => null,
     };
 }
@@ -135,14 +151,7 @@ pub fn alignOfTypeName(type_name: []const u8) i32 {
     if (std.mem.eql(u8, bare, "null") or std.mem.eql(u8, bare, "void"))
         return 1;
     // Fixed array `[N]T` has alignment of element type T.
-    if (bare.len > 0 and bare[0] == '[' and std.mem.indexOfScalar(u8, bare, ',') == null) {
-        if (std.mem.indexOfScalar(u8, bare, ']')) |rb| {
-            if (rb > 1) {
-                const elem_ty = bare[rb + 1 ..];
-                return alignOfTypeName(elem_ty);
-            }
-        }
-    }
+    if (fixedArrayInfo(bare)) |fa| return alignOfTypeName(fa.elem);
     return 8;
 }
 
@@ -158,14 +167,7 @@ pub fn alignOfNamedType(state: *state_mod.CompilerState, type_name: []const u8) 
     if (state.enums.contains(bare)) return 8;
     if (from_ast.lookupStruct(state, bare)) |sd| return sd.alignment;
     if (state.structs.get(bare)) |sd| return sd.alignment;
-    if (bare.len > 0 and bare[0] == '[' and std.mem.indexOfScalar(u8, bare, ',') == null) {
-        if (std.mem.indexOfScalar(u8, bare, ']')) |rb| {
-            if (rb > 1) {
-                const elem_ty = bare[rb + 1 ..];
-                return alignOfNamedType(state, elem_ty);
-            }
-        }
-    }
+    if (fixedArrayInfo(bare)) |fa| return alignOfNamedType(state, fa.elem);
     return alignOfTypeName(type_name);
 }
 
@@ -204,7 +206,7 @@ pub fn fieldKind(state: ?*state_mod.CompilerState, type_name: []const u8) FieldK
     if (bare.len > 0 and bare[0] == '*') return .handle;
     if (std.mem.startsWith(u8, bare, "@func(")) return .handle;
     if (bare.len > 0 and bare[0] == '{') return .handle;
-    if (bare.len > 0 and bare[0] == '[' and std.mem.indexOfScalar(u8, bare, ',') != null) return .handle;
+    if (isTupleName(bare)) return .handle;
     if (widths.fromName(bare)) |w| return fieldKindFromWidth(w);
     if (std.mem.eql(u8, bare, "ptr"))
         return .ptr;
@@ -260,7 +262,8 @@ pub fn widthFromFieldKind(kind: FieldKind) ?widths.Width {
 }
 
 pub fn unwrapTypeName(type_name: []const u8) []const u8 {
-    var s = type_name;
+    var s = std.mem.trim(u8, type_name, " \t");
+    if (std.mem.startsWith(u8, s, "const ")) s = std.mem.trim(u8, s[6..], " \t");
     while (s.len > 0 and s[0] == '?') s = s[1..];
     if (std.mem.indexOf(u8, s, " | ")) |idx| {
         s = std.mem.trim(u8, s[0..idx], " ");

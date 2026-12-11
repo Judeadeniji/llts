@@ -4913,11 +4913,16 @@ fn inferGenericCall(
     // needed right here (`$r = f(x)` with `f(): Name(T)`). Resolve a type-call
     // return now instead of reporting `unknown`.
     if (state.functions.getPtr(inst)) |def| {
-        if (def.return_ir == null and def.node.* == .function_decl) {
+        const needs_ret = def.return_ir == null or ir.isUnknown(def.return_ir.?);
+        if (needs_ret and def.node.* == .function_decl) {
             if (def.node.function_decl.return_type) |rt| {
                 if (from_ast.typeNodeHasCall(rt)) {
+                    // Resolving the return type can instantiate new functions and
+                    // rehash `state.functions`, so `def` must be re-fetched.
                     intrinsics.resolveTypeExprs(state, env, ta, rt) catch {};
-                    def.return_ir = from_ast.typeFromAst(rt, state, ta) catch null;
+                    if (state.functions.getPtr(inst)) |def_after| {
+                        def_after.return_ir = from_ast.typeFromAst(rt, state, ta) catch null;
+                    }
                 }
             }
         }
@@ -5979,11 +5984,11 @@ fn checkFunction(
                     def.return_ir = final;
                 } else {
                     def.return_type = disp;
-                    def.return_ir = a;
+                    if (!ir.isUnknown(a) or def.return_ir == null) def.return_ir = a;
                 }
             } else {
                 def.return_type = disp;
-                def.return_ir = a;
+                if (!ir.isUnknown(a) or def.return_ir == null) def.return_ir = a;
             }
         }
     } else if (state.functions.getPtr(f.name)) |def| {

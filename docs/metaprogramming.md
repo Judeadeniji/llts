@@ -36,7 +36,7 @@ print(@sizeOf(i64));     # 8
 print(@sizeOf(u8));      # 1
 print(@sizeOf(f32));     # 4
 print(@sizeOf(bool));    # 1
-print(@sizeOf(string));  # 8 (one handle word; the data is stored out of line)
+print(@sizeOf(string));  # 16 ({ ptr, len }, matching the native representation)
 print(@alignOf(string)); # 8
 
 @struct Vec3 { x: f64; y: f64; z: f64; }

@@ -418,7 +418,7 @@ fn layoutStructInstance(
         try specs.append(state.allocator, .{ .name = field.name, .type_name = disp });
     }
 
-    const laid = try layout.layoutFields(state.allocator, specs.items);
+    const laid = try layout.layoutFieldsWithState(state, state.allocator, specs.items);
     const def = state.structs.getPtr(name) orelse return error.CompileError;
     def.id = try state.structId(name);
     def.size = laid.size;

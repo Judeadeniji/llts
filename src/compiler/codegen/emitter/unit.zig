@@ -517,9 +517,18 @@ fn emitCCallbackThunk(self: *Emitter, fn_name: []const u8) !void {
     var arg_names: std.ArrayList([]const u8) = .empty;
     for (params, 0..) |p, i| {
         var p_vt: ?ValType = null;
-        if (p.type_annotation) |ann| {
-            const p_ir = from_ast.typeFromAst(ann, self.state, self.state.typeAlloc()) catch null;
-            if (p_ir) |pir| p_vt = try self.valTypeOfIR(def.node, pir);
+        if (def.param_irs) |pirs| {
+            if (i < pirs.len and !ir.isUnknown(pirs[i])) {
+                p_vt = self.valTypeFor(def.node, pirs[i], "") catch null;
+            }
+        }
+        if (p_vt == null) {
+            if (p.type_annotation) |ann| {
+                const p_ir = from_ast.typeFromAst(ann, self.state, self.state.typeAlloc()) catch null;
+                const disp = (try from_ast.typeAstToDisplay(ann, self.state)) orelse "unknown";
+                const vt = try self.valTypeFor(def.node, p_ir, disp);
+                if (vt.kind != .other) p_vt = vt;
+            }
         }
         const p_zig = if (p_vt) |pv| pv.zig else "i64";
         const arg_name = try std.fmt.allocPrint(a, "arg_{d}", .{i});
@@ -567,9 +576,18 @@ fn emitTrampoline(self: *Emitter, fn_name: []const u8) !void {
     var arg_names: std.ArrayList([]const u8) = .empty;
     for (params, 0..) |p, i| {
         var p_vt: ?ValType = null;
-        if (p.type_annotation) |ann| {
-            const p_ir = from_ast.typeFromAst(ann, self.state, self.state.typeAlloc()) catch null;
-            if (p_ir) |pir| p_vt = try self.valTypeOfIR(def.node, pir);
+        if (def.param_irs) |pirs| {
+            if (i < pirs.len and !ir.isUnknown(pirs[i])) {
+                p_vt = self.valTypeFor(def.node, pirs[i], "") catch null;
+            }
+        }
+        if (p_vt == null) {
+            if (p.type_annotation) |ann| {
+                const p_ir = from_ast.typeFromAst(ann, self.state, self.state.typeAlloc()) catch null;
+                const disp = (try from_ast.typeAstToDisplay(ann, self.state)) orelse "unknown";
+                const vt = try self.valTypeFor(def.node, p_ir, disp);
+                if (vt.kind != .other) p_vt = vt;
+            }
         }
         const p_zig = if (p_vt) |pv| pv.zig else "i64";
         const arg_name = try std.fmt.allocPrint(a, "arg_{d}", .{i});

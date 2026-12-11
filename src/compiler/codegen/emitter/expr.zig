@@ -128,10 +128,9 @@ fn emitNullCoalesce(self: *Emitter, node: *ast_mod.Node, b: *const ast_mod.Binar
 fn calleeParamValType(self: *Emitter, func_name: []const u8, arg_idx: usize) ?ValType {
     const def = self.state.functions.get(func_name) orelse return null;
     if (def.param_irs) |pirs| {
-        if (arg_idx < pirs.len) {
-            return self.valTypeOfIR(def.node, pirs[arg_idx]) catch null;
+        if (arg_idx < pirs.len and !ir.isUnknown(pirs[arg_idx])) {
+            if (self.valTypeFromIR(def.node, pirs[arg_idx]) catch null) |vt| return vt;
         }
-        return null;
     }
     if (def.node.* != .function_decl) return null;
     const f = &def.node.function_decl;
@@ -143,8 +142,11 @@ fn calleeParamValType(self: *Emitter, func_name: []const u8, arg_idx: usize) ?Va
     const p = params[arg_idx];
     const p_ann = p.type_annotation orelse return null;
     const ta = self.state.typeAlloc();
-    const tir = from_ast.typeFromAst(p_ann, self.state, ta) catch return null;
-    return self.valTypeFromIR(p_ann, tir) catch null;
+    const tir = from_ast.typeFromAst(p_ann, self.state, ta) catch null;
+    const disp = (from_ast.typeAstToDisplay(p_ann, self.state) catch null) orelse "unknown";
+    const vt = self.valTypeFor(p_ann, tir, disp) catch return null;
+    if (vt.kind != .other) return vt;
+    return null;
 }
 
 fn emitCallArguments(

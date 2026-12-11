@@ -213,7 +213,7 @@ test "layout contract: aggregate sizes and alignments" {
     defer allocator.free(native.stderr);
     try std.testing.expectEqual(@as(u8, 0), native.code);
 
-    const expected = "1 1\n2 1\n12 4\n24 8\n200 1\n8 8\n";
+    const expected = "1 1\n2 1\n12 4\n24 8\n200 1\n16 8\n";
     try std.testing.expectEqualStrings(expected, native.stdout);
 }
 
