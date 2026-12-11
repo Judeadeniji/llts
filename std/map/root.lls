@@ -1,67 +1,63 @@
-# std/map — growable hashed key/value map over an `Allocator`.
+# std/map — Swiss Tables hash map over an `Allocator`.
 #
 #   $m = map.Map(i64, string).init(a);
 #   _ = m.put(1, "one");
 #   @if (m.get(1)) |v| { print(v); }
 #   m.deinit();
 #
-# Open addressing with linear probing over a power-of-2 bucket array.
-# Lookups are expected O(1). Built-in key types (i64, u64, bool, string)
-# get default equality/hashing; custom key types supply their own via
-# `KeyOps(K)` passed to `init_with`.
+# Scalar port of the bucket in https://github.com/cockroachdb/swiss (which
+# follows Google's Abseil Swiss Tables). A `Group` holds 8 slots and 8 control
+# bytes packed into one u64:
+#   - empty:   0x80
+#   - deleted: 0xFE (tombstone)
+#   - full:    0x00..0x7F (low 7 bits of the key hash, "h2")
+# Groups are probed quadratically; a group with an empty slot ends the probe.
+# Put finds an existing key first, then inserts into the first empty-or-deleted
+# slot in the key's probe sequence. When there is no room, the bucket rehashes
+# in place if tombstones are worth reclaiming, otherwise it doubles.
 #
-#   @func eq_point(a: Point, b: Point): bool { ... }
-#   @func hash_point(p: Point): u64 { ... }
-#   $ops = map.KeyOps(Point){ eq: eq_point, hash: hash_point };
-#   $m = map.init_with(Point, string, a, ops);
-#
-# Tombstones mark deleted slots; the table grows (and rehashes, shedding
-# tombstones) before the live load passes 0.75. OOM leaves the map unchanged
-# and returns `false` from mutating helpers.
+# This port keeps a single bucket (no extendible hashing / bucket splits): the
+# map grows by doubling, and `deinit` releases the group array. Built-in key
+# types (i64, u64, bool, string) get default eq/hash via `init`; custom key
+# types supply `KeyOps(K)` to `init_with`.
 
 @const $alloc = @import("mem/alloc");
-
-# Initial bucket count (power of two).
-@const $INITIAL_CAP: usize = 8;
-# Grow when len * LOAD_NUM >= cap * LOAD_DEN (load factor 0.75).
-@const $LOAD_NUM: usize = 3;
-@const $LOAD_DEN: usize = 4;
-
-# Bucket states.
-@const $EMPTY: u8 = 0;
-@const $OCCUPIED: u8 = 1;
-@const $TOMBSTONE: u8 = 2;
+@const $table = @import("map/table");
 
 # Equality + hash dictionary for a key type `K`.
-#
-# Construct one and pass it to `Map(K, V).init_with(a, ops)` for custom key
-# types. Built-in key types (i64, u64, bool, string) get defaults via `init`.
 pub @struct KeyOps(K: type) {
     pub eq: @func(K, K): bool;
     pub hash: @func(K): u64;
 }
 
-# One bucket. `state` is EMPTY/OCCUPIED/TOMBSTONE; the other fields are only
-# meaningful when state is OCCUPIED.
+# One slot (`slot[K, V]` in swiss).
 @struct Entry(K: type, V: type) {
-    hash: u64;
-    key: K;
-    val: V;
-    state: u8;
+    pub key: K;
+    pub val: V;
+}
+
+# One probe group: `groupSize` control bytes and `groupSize` slots.
+@struct Group(K: type, V: type) {
+    pub ctrls: u64;
+    pub slots: [8]Entry(K, V);
 }
 
 # Associative map from `K` to `V`.
 pub @struct Map(K: type, V: type) {
-    # Bucket array, or `null` before the first growth. Length is `cap`.
-    buckets: ?[]Entry(K, V) = null;
-    # Live occupied entries.
-    len: usize = 0;
-    # Allocated bucket count (power of two; 0 when `buckets` is null).
-    cap: usize = 0;
+    # Group array (`group_mask + 1` groups), or null before the first insert.
+    pub groups: ?[]Group(K, V) = null;
+    # Number of groups minus 1 (always a power of two, minus one).
+    pub group_mask: usize = 0;
+    # Slot capacity (`(group_mask + 1) * groupSize`).
+    pub capability: usize = 0;
+    # Filled slots (tombstones do not count).
+    pub used: usize = 0;
+    # Slots that can still be filled before a rehash.
+    pub growth_left: usize = 0;
     # Key equality/hash dictionary.
-    ops: KeyOps(K);
-    # Allocator that owns `buckets`. Must outlive the map.
-    allocator: alloc.Allocator;
+    pub ops: KeyOps(K);
+    # Allocator that owns `groups`. Must outlive the map.
+    pub allocator: alloc.Allocator;
 
     # `Map(i64, string).init(a)` — default ops for built-in key types.
     static @func init(a: alloc.Allocator): Map(K, V) {
@@ -71,252 +67,404 @@ pub @struct Map(K: type, V: type) {
         };
     }
 
-    # Free the bucket array. The map is empty afterward.
+    # Free the group array. The map is empty afterward.
     pub @func deinit(self: *Map(K, V)) {
-        @if (self.buckets) |buf| {
-            _ = alloc.free_slice(self.allocator, Entry(K, V), buf);
+        @if (self.groups) |gs| {
+            _ = alloc.free_slice(self.allocator, Group(K, V), gs);
         }
-        self.buckets = null;
-        self.len = 0;
-        self.cap = 0;
+        self.groups = null;
+        self.group_mask = 0;
+        self.capability = 0;
+        self.used = 0;
+        self.growth_left = 0;
     }
 
     # Drop every entry without freeing capacity.
     pub @func clear(self: *Map(K, V)) {
-        @if (self.buckets) |buf| {
+        @if (self.groups) |gs| {
             $i: usize = 0;
             @for (true) {
-                @if (i >= self.cap) { break; }
-                buf[@as(i64, i)].state = $EMPTY;
+                @if (i > self.group_mask) {
+                    break;
+                }
+                gs[@as(i64, i)].ctrls = table.bitsetEmpty;
                 i = i + 1;
             }
         }
-        self.len = 0;
+        self.used = 0;
+        self.reset_growth_left();
     }
 
     # Number of live key/value pairs.
     pub @func len(self: *Map(K, V)): usize {
-        return self.len;
+        return self.used;
     }
 
-    # Allocated bucket count.
+    # Allocated slot count.
     pub @func cap(self: *Map(K, V)): usize {
-        return self.cap;
+        return self.capability;
     }
 
-    # Whether `key` is present (`ops.eq` comparison).
+    # Whether `key` is present.
     pub @func has(self: *Map(K, V), key: K): bool {
-        @if (self.cap == 0) {
-            return false;
-        }
-        @if (self.locate(key)) |_| {
+        @if (self.get(key)) |_| {
             return true;
         }
         return false;
     }
 
-    # Value for `key`, or `null` when missing.
+    # Value for `key`, or `null` when missing (`Map.Get`).
     pub @func get(self: *Map(K, V), key: K): ?V {
-        @if (self.cap == 0) {
+        @if (self.capability == 0) {
             return null;
         }
-        @if (self.locate(key)) |i| {
-            @if (self.buckets) |buf| {
-                return buf[@as(i64, i)].val;
+        $h = self.ops.hash(key);
+        $h2v = table.h2(h);
+        $seq = table.make_probe_seq(table.h1(h), self.group_mask);
+        @if (self.groups) |gs| {
+            @for (true) {
+                $g = gs[@as(i64, seq.offset)];
+                $match = table.match_h2(g.ctrls, h2v);
+                @for (true) {
+                    @if (match == 0) {
+                        break;
+                    }
+                    $i = table.first(match);
+                    @if (self.ops.eq(g.slots[@as(i64, i)].key, key)) {
+                        return g.slots[@as(i64, i)].val;
+                    }
+                    match = table.remove_first(match);
+                }
+                @if (table.match_empty(g.ctrls) != 0) {
+                    return null;
+                }
+                seq = table.probe_next(seq);
             }
         }
         return null;
+    }
+
+    # --- bucket internals (mirrors swiss map.go) -------------------------
+
+    @func reset_growth_left(self: *Map(K, V)) {
+        @if (self.capability == 0) {
+            self.growth_left = 0;
+        } @else @if (self.capability <= table.groupSize) {
+            self.growth_left = self.capability - 1;
+        } @else {
+            self.growth_left = (self.capability * 7) / 8;
+        }
+    }
+
+    # `bucket.tombstones`: deleted slots not counted as growth capacity.
+    @func tombstones(self: *Map(K, V)): usize {
+        @if (self.capability == 0) {
+            return 0;
+        }
+        return ((self.capability * 7) / 8) - self.used - self.growth_left;
     }
 
     # Insert or replace. Returns `false` only on allocation failure.
-    # Replacing an existing key never grows.
+    # `Map.Put`: find the key, then uncheckedPut when it is absent.
     pub @func put(self: *Map(K, V), key: K, value: V): bool {
-        # Keep the table from filling up: grow before inserting when the live
-        # load would pass 0.75. Growing also sheds tombstones.
-        @if (self.cap != 0 and self.len * $LOAD_DEN >= self.cap * $LOAD_NUM) {
-            @if (!self.grow()) {
+        @if (self.capability == 0) {
+            @if (!self.rehash()) {
                 return false;
             }
         }
-        @if (self.cap == 0) {
-            @if (!self.ensure_cap($INITIAL_CAP)) {
-                return false;
-            }
-        }
+
         $h = self.ops.hash(key);
-        $mask: u64 = @as(u64, self.cap - 1);
-        $attempt: usize = 0;
-        @for (true) {
-            @if (attempt >= 2) {
-                return false;
-            }
-            $i: usize = @as(usize, h & mask);
-            $tombstone: ?usize = null;
-            $j: usize = 0;
-            $insert_slot: ?usize = null;
+        $h2v = table.h2(h);
+        $seq = table.make_probe_seq(table.h1(h), self.group_mask);
+        $start_offset = seq.offset;
+
+        @if (self.groups) |gs| {
             @for (true) {
-                @if (j >= self.cap) {
-                    break;
-                }
-                @if (self.buckets) |buf| {
-                    $e = buf[@as(i64, i)];
-                    @if (e.state == $OCCUPIED) {
-                        @if (self.ops.eq(e.key, key)) {
-                            buf[@as(i64, i)].val = value;
-                            return true;
-                        }
-                    } @else @if (e.state == $EMPTY) {
-                        $insert_slot = if (tombstone) |t| t else i;
+                $g = gs[@as(i64, seq.offset)];
+                $match = table.match_h2(g.ctrls, h2v);
+                @for (true) {
+                    @if (match == 0) {
                         break;
-                    } @else {
-                        # tombstone: remember the first one as a candidate slot
-                        @if (tombstone == null) {
-                            tombstone = i;
-                        }
                     }
+                    $i = table.first(match);
+                    @if (self.ops.eq(g.slots[@as(i64, i)].key, key)) {
+                        gs[@as(i64, seq.offset)].slots[@as(i64, i)].val = value;
+                        return true;
+                    }
+                    match = table.remove_first(match);
                 }
-                i = @as(usize, (@as(u64, i) +% 1) & mask);
-                j = j + 1;
-            }
-            @if (insert_slot) |slot| {
-                @if (self.buckets) |buf| {
-                    buf[@as(i64, slot)].hash = h;
-                    buf[@as(i64, slot)].key = key;
-                    buf[@as(i64, slot)].val = value;
-                    buf[@as(i64, slot)].state = $OCCUPIED;
-                    self.len = self.len + 1;
+
+                $empty = table.match_empty(g.ctrls);
+                @if (empty != 0) {
+                    # Fast path: first probed group has room.
+                    @if (self.growth_left > 0 && seq.offset == start_offset) {
+                        $i = table.first(empty);
+                        gs[@as(i64, seq.offset)].slots[@as(i64, i)].key = key;
+                        gs[@as(i64, seq.offset)].slots[@as(i64, i)].val = value;
+                        gs[@as(i64, seq.offset)].ctrls = table.ctrl_set(g.ctrls, i, table.ctrl_byte(h2v));
+                        self.growth_left = self.growth_left - 1;
+                        self.used = self.used + 1;
+                        return true;
+                    }
+
+                    # First empty-or-deleted slot along the probe sequence.
+                    $scan = table.make_probe_seq(table.h1(h), self.group_mask);
+                    @for (true) {
+                        $gg = gs[@as(i64, scan.offset)];
+                        $m = table.match_empty_or_deleted(gg.ctrls);
+                        @if (m != 0) {
+                            $j = table.first(m);
+                            $cur = table.ctrl_get(gg.ctrls, j);
+                            @if (self.growth_left > 0 || cur == table.ctrlDeleted) {
+                                gs[@as(i64, scan.offset)].slots[@as(i64, j)].key = key;
+                                gs[@as(i64, scan.offset)].slots[@as(i64, j)].val = value;
+                                @if (cur == table.ctrlEmpty) {
+                                    self.growth_left = self.growth_left - 1;
+                                }
+                                gs[@as(i64, scan.offset)].ctrls = table.ctrl_set(gg.ctrls, j, table.ctrl_byte(h2v));
+                                self.used = self.used + 1;
+                                return true;
+                            }
+                            break;
+                        }
+                        scan = table.probe_next(scan);
+                    }
+
+                    # No reusable slot: rehash (shedding tombstones) and retry.
+                    @if (!self.rehash()) {
+                        return false;
+                    }
+                    self.unchecked_put(h, key, value);
+                    self.used = self.used + 1;
+                    return true;
                 }
-                return true;
+
+                seq = table.probe_next(seq);
             }
-            # No empty slot found (table full of occupied + tombstones).
-            # Grow (shedding tombstones) and retry.
-            @if (!self.grow()) {
-                return false;
-            }
-            attempt = attempt + 1;
         }
+        return false;
     }
 
-    # Remove `key` and return its value, or `null` when missing.
-    # The slot becomes a tombstone; lookups skip past it.
+    # Remove `key` and return its value, or `null` when missing (`Map.Delete`).
     pub @func delete(self: *Map(K, V), key: K): ?V {
-        @if (self.cap == 0) {
+        @if (self.capability == 0) {
             return null;
         }
-        @if (self.locate(key)) |i| {
-            @if (self.buckets) |buf| {
-                $v = buf[@as(i64, i)].val;
-                buf[@as(i64, i)].state = $TOMBSTONE;
-                self.len = self.len - 1;
-                return v;
-            }
-        }
-        return null;
-    }
 
-    # Index of the occupied entry matching `key`, or `null` when absent.
-    # Probing stops at the first EMPTY slot (standard linear probing).
-    @func locate(self: *Map(K, V), key: K): ?usize {
         $h = self.ops.hash(key);
-        $mask: u64 = @as(u64, self.cap - 1);
-        $i: usize = @as(usize, h & mask);
-        $j: usize = 0;
-        @for (true) {
-            @if (j >= self.cap) {
-                break;
-            }
-            @if (self.buckets) |buf| {
-                $e = buf[@as(i64, i)];
-                @if (e.state == $OCCUPIED and self.ops.eq(e.key, key)) {
-                    return i;
+        $h2v = table.h2(h);
+        $seq = table.make_probe_seq(table.h1(h), self.group_mask);
+
+        @if (self.groups) |gs| {
+            @for (true) {
+                $g = gs[@as(i64, seq.offset)];
+                $match = table.match_h2(g.ctrls, h2v);
+                @for (true) {
+                    @if (match == 0) {
+                        break;
+                    }
+                    $i = table.first(match);
+                    @if (self.ops.eq(g.slots[@as(i64, i)].key, key)) {
+                        $v = g.slots[@as(i64, i)].val;
+                        self.used = self.used - 1;
+                        # A group that is not full can never be in the middle
+                        # of a probe sequence, so this slot may become empty.
+                        @if (table.match_empty(g.ctrls) != 0) {
+                            gs[@as(i64, seq.offset)].ctrls = table.ctrl_set(g.ctrls, i, table.ctrlEmpty);
+                            self.growth_left = self.growth_left + 1;
+                        } @else {
+                            gs[@as(i64, seq.offset)].ctrls = table.ctrl_set(g.ctrls, i, table.ctrlDeleted);
+                        }
+                        return v;
+                    }
+                    match = table.remove_first(match);
                 }
-                @if (e.state == $EMPTY) {
+                @if (table.match_empty(g.ctrls) != 0) {
                     return null;
                 }
+                seq = table.probe_next(seq);
             }
-            i = @as(usize, (@as(u64, i) +% 1) & mask);
-            j = j + 1;
         }
         return null;
     }
 
-    # Double the bucket array (or allocate `INITIAL_CAP` when empty),
-    # rehashing every occupied entry and shedding tombstones.
-    @func grow(self: *Map(K, V)): bool {
-        $new_cap = if (self.cap == 0) {
-            $INITIAL_CAP
-        } else {
-            self.cap * 2
-        };
-        return self.rehash(new_cap);
+    # `bucket.rehash`: in-place when tombstones are worth reclaiming, else
+    # double the capacity.
+    @func rehash(self: *Map(K, V)): bool {
+        @if (self.capability > table.groupSize && self.tombstones() >= self.capability / 3) {
+            self.rehash_in_place();
+            return true;
+        }
+        return self.resize(self.capability * 2);
     }
 
-    # Allocate space for `n` buckets without rehashing (used for the first
-    # allocation). Returns `false` on OOM.
-    @func ensure_cap(self: *Map(K, V), n: usize): bool {
-        return self.rehash(n);
-    }
+    # `bucket.resize`: allocate fresh groups and re-insert every live slot.
+    @func resize(self: *Map(K, V), new_capacity: usize): bool {
+        $old_groups = self.groups;
+        $old_mask = self.group_mask;
+        $old_capacity = self.capability;
 
-    # Allocate a fresh bucket array of `new_cap` slots, rehash all occupied
-    # entries from the old array into it, then release the old array.
-    @func rehash(self: *Map(K, V), new_cap: usize): bool {
-        $old = self.buckets;
-        $old_cap = self.cap;
-        $fresh = alloc.alloc_slice(self.allocator, Entry(K, V), new_cap);
-        @if (!fresh) |_| {
+        @if (!self.init_bucket(new_capacity)) {
             return false;
         }
-        $buf = fresh.?;
-        # Mark every slot empty before filling it.
-        $i: usize = 0;
-        @for (true) {
-            @if (i >= new_cap) {
-                break;
+
+        @if (old_capacity > 0) {
+            @if (old_groups) |ogs| {
+                $i: usize = 0;
+                @for (true) {
+                    @if (i > old_mask) {
+                        break;
+                    }
+                    $j: usize = 0;
+                    @for (true) {
+                        @if (j >= table.groupSize) {
+                            break;
+                        }
+                        $c = table.ctrl_get(ogs[@as(i64, i)].ctrls, j);
+                        @if ((c & table.ctrlEmpty) != table.ctrlEmpty) {
+                            $k = ogs[@as(i64, i)].slots[@as(i64, j)].key;
+                            $v = ogs[@as(i64, i)].slots[@as(i64, j)].val;
+                            self.unchecked_put(self.ops.hash(k), k, v);
+                        }
+                        j = j + 1;
+                    }
+                    i = i + 1;
+                }
+                _ = alloc.free_slice(self.allocator, Group(K, V), ogs);
             }
-            buf[@as(i64, i)].state = $EMPTY;
-            i = i + 1;
         }
-        # Rehash occupied entries from the old table.
-        @if (old) |old_buf| {
-            $j: usize = 0;
+        return true;
+    }
+
+    # `bucket.init`: allocate `new_capacity` slots (minimum one group) and mark
+    # every group empty.
+    @func init_bucket(self: *Map(K, V), new_capacity: usize): bool {
+        $cap = new_capacity;
+        @if (cap < table.groupSize) {
+            cap = table.groupSize;
+        }
+        $count = cap / table.groupSize;
+        $fresh = alloc.alloc_slice(self.allocator, Group(K, V), count);
+        @if (fresh) |gs| {
+            $i: usize = 0;
             @for (true) {
-                @if (j >= old_cap) {
+                @if (i >= count) {
                     break;
                 }
-                $e = old_buf[@as(i64, j)];
-                @if (e.state == $OCCUPIED) {
-                    $h = e.hash;
-                    $mask: u64 = @as(u64, new_cap - 1);
-                    $pos: usize = @as(usize, h & mask);
-                    $k: usize = 0;
-                    @for (true) {
-                        @if (k >= new_cap) {
-                            break;
+                gs[@as(i64, i)].ctrls = table.bitsetEmpty;
+                i = i + 1;
+            }
+            self.groups = gs;
+            self.group_mask = count - 1;
+            self.capability = cap;
+            self.reset_growth_left();
+            return true;
+        }
+        return false;
+    }
+
+    # `bucket.uncheckedPut`: insert a key known to be absent.
+    @func unchecked_put(self: *Map(K, V), h: u64, key: K, value: V) {
+        $h2v = table.h2(h);
+        $seq = table.make_probe_seq(table.h1(h), self.group_mask);
+        @if (self.groups) |gs| {
+            @for (true) {
+                $g = gs[@as(i64, seq.offset)];
+                $m = table.match_empty_or_deleted(g.ctrls);
+                @if (m != 0) {
+                    $i = table.first(m);
+                    $cur = table.ctrl_get(g.ctrls, i);
+                    gs[@as(i64, seq.offset)].slots[@as(i64, i)].key = key;
+                    gs[@as(i64, seq.offset)].slots[@as(i64, i)].val = value;
+                    @if (cur == table.ctrlEmpty) {
+                        self.growth_left = self.growth_left - 1;
+                    }
+                    gs[@as(i64, seq.offset)].ctrls = table.ctrl_set(g.ctrls, i, table.ctrl_byte(h2v));
+                    return;
+                }
+                seq = table.probe_next(seq);
+            }
+        }
+    }
+
+    # `bucket.rehashInPlace`: drop every tombstone and re-place all live slots
+    # without allocating.
+    @func rehash_in_place(self: *Map(K, V)) {
+        @if (self.capability == 0) {
+            return;
+        }
+        @if (self.groups) |gs| {
+            $i: usize = 0;
+            @for (true) {
+                @if (i > self.group_mask) {
+                    break;
+                }
+                gs[@as(i64, i)].ctrls = table.convert_non_full_to_empty_and_full_to_deleted(gs[@as(i64, i)].ctrls);
+                i = i + 1;
+            }
+
+            i = 0;
+            @for (true) {
+                @if (i > self.group_mask) {
+                    break;
+                }
+                $j: usize = 0;
+                @for (true) {
+                    @if (j >= table.groupSize) {
+                        break;
+                    }
+                    @if (table.ctrl_get(gs[@as(i64, i)].ctrls, j) != table.ctrlDeleted) {
+                        j = j + 1;
+                    } @else {
+                        $k = gs[@as(i64, i)].slots[@as(i64, j)].key;
+                        $v = gs[@as(i64, i)].slots[@as(i64, j)].val;
+                        $h = self.ops.hash(k);
+                        $h2v = table.h2(h);
+                        $seq = table.make_probe_seq(table.h1(h), self.group_mask);
+                        $desired = seq.offset;
+                        $tgi: usize = 0;
+                        $tj: usize = 0;
+                        @for (true) {
+                            $m = table.match_empty_or_deleted(gs[@as(i64, seq.offset)].ctrls);
+                            @if (m != 0) {
+                                tgi = seq.offset;
+                                tj = table.first(m);
+                                break;
+                            }
+                            seq = table.probe_next(seq);
                         }
-                        @if (buf[@as(i64, pos)].state == $EMPTY) {
-                            buf[@as(i64, pos)] = e;
-                            break;
+
+                        @if (i == desired) {
+                            # Already in its best group.
+                            gs[@as(i64, i)].ctrls = table.ctrl_set(gs[@as(i64, i)].ctrls, j, table.ctrl_byte(h2v));
+                            j = j + 1;
+                        } @else @if (table.ctrl_get(gs[@as(i64, tgi)].ctrls, tj) == table.ctrlEmpty) {
+                            gs[@as(i64, tgi)].ctrls = table.ctrl_set(gs[@as(i64, tgi)].ctrls, tj, table.ctrl_byte(h2v));
+                            gs[@as(i64, tgi)].slots[@as(i64, tj)].key = k;
+                            gs[@as(i64, tgi)].slots[@as(i64, tj)].val = v;
+                            gs[@as(i64, i)].ctrls = table.ctrl_set(gs[@as(i64, i)].ctrls, j, table.ctrlEmpty);
+                            j = j + 1;
+                        } @else {
+                            # Target holds a displaced slot: swap and retry `j`.
+                            gs[@as(i64, tgi)].ctrls = table.ctrl_set(gs[@as(i64, tgi)].ctrls, tj, table.ctrl_byte(h2v));
+                            $tk = gs[@as(i64, tgi)].slots[@as(i64, tj)].key;
+                            $tv = gs[@as(i64, tgi)].slots[@as(i64, tj)].val;
+                            gs[@as(i64, tgi)].slots[@as(i64, tj)].key = k;
+                            gs[@as(i64, tgi)].slots[@as(i64, tj)].val = v;
+                            gs[@as(i64, i)].slots[@as(i64, j)].key = tk;
+                            gs[@as(i64, i)].slots[@as(i64, j)].val = tv;
                         }
-                        pos = @as(usize, (@as(u64, pos) +% 1) & mask);
-                        k = k + 1;
                     }
                 }
-                j = j + 1;
+                i = i + 1;
             }
-            _ = alloc.free_slice(self.allocator, Entry(K, V), old_buf);
         }
-        self.buckets = buf;
-        self.cap = new_cap;
-        return true;
+        self.reset_growth_left();
+        self.growth_left = self.growth_left - self.used;
     }
 }
 
 # `map.init_with(Point, string, a, ops)` — supply custom eq/hash for `K`.
-# Used when `init` has no default for the key type (e.g. user structs).
-#
-#   $ops = map.KeyOps(Point){ eq: eq_point, hash: hash_point };
-#   $m = map.init_with(Point, string, a, ops);
-#
 pub @func init_with(K: type, V: type, a: alloc.Allocator, ops: KeyOps(K)): Map(K, V) {
     return Map(K, V){
         allocator: a,
@@ -330,14 +478,14 @@ pub @func init_with(K: type, V: type, a: alloc.Allocator, ops: KeyOps(K)): Map(K
     return a == b;
 }
 @func hash_i64(a: i64): u64 {
-    return @as(u64, a);
+    return table.splitmix64(@as(u64, a));
 }
 
 @func eq_u64(a: u64, b: u64): bool {
     return a == b;
 }
 @func hash_u64(a: u64): u64 {
-    return a;
+    return table.splitmix64(a);
 }
 
 @func eq_bool(a: bool, b: bool): bool {
@@ -354,8 +502,10 @@ pub @func init_with(K: type, V: type, a: alloc.Allocator, ops: KeyOps(K)): Map(K
     return a == b;
 }
 @func hash_string(a: string): u64 {
-    # FNV-1a 64-bit over the byte contents.
-    $h: u64 = 1469598103934665603;
+    # FNV-1a 64-bit over the byte contents, then splitmix64 finalize.
+    # Offset basis 0xcbf29ce484222325, spelled as two 32-bit halves because
+    # LLTS integer literals are i64 and the value exceeds 2^63-1.
+    $h: u64 = (@as(u64, 0xcbf29ce4) << 32) | @as(u64, 0x84222325);
     $i: usize = 0;
     @for (true) {
         @if (i >= @as(usize, a.len)) {
@@ -364,7 +514,7 @@ pub @func init_with(K: type, V: type, a: alloc.Allocator, ops: KeyOps(K)): Map(K
         h = (h ^ @as(u64, a[@as(i64, i)])) *% 1099511628211;
         i = i + 1;
     }
-    return h;
+    return table.splitmix64(h);
 }
 
 # Default dictionary for `K`, or a compile-time failure telling the caller to

@@ -46,7 +46,7 @@ Zig implementation. The TypeScript prototype/reference is [`llts-js`](../llts-js
 - [x] `std/mem`: unified `Allocator` interface; page primitive; bump; arena; size-class freelist heap. Design note: `docs/design/allocators.md`.
 - [x] `std/list`: growable typed `List(T)` over any `Allocator`.
 - [x] `std/buffer`: thin `List(u8)` wrapper with string helpers.
-- [x] `std/map`: growable `Map(K, V)` over parallel `List`s; linear `==` lookup (hashed map later).
+- [x] `std/map`: Swiss Tables `Map(K, V)` over the allocator API (`std/map/root.lls` + `std/map/table.lls`): packed control bytes, 8-slot group probing, tombstones, rehash-in-place, and default hashes for `i64`/`u64`/`bool`/`string` (custom keys via `init_with`).
 - [x] `std/string`, `std/fmt`, `std/io`: rebuilt on syscall + alloc with short APIs.
 - [x] `std/io` stream shapes (`Reader`/`Writer`/`Flusher`/`Seeker`/`Closer`) + `IoError`; design note `docs/design/streams.md`.
 - [x] `std/io` path open/create, buffered Reader/Writer adapters, print helpers on `IoError`.
@@ -192,7 +192,7 @@ Discrepancies where current documentation in `docs/` differs from compiler capab
 
 - [x] **`std/string`, `std/fmt`, `std/io`** — rebuilt on syscall + alloc; stream shapes + path open + buffered adapters landed.
 - [x] **`std/io` thin helpers** — `read_all` / `read_line` on `Reader`, `FixedWriter`, noop `discard_flusher` (shape-first; see `docs/design/streams.md`).
-- [ ] **Hashed `std/map`** — [`#42`](https://github.com/Judeadeniji/llts/issues/42); upgrade from O(n) linear `==` scan to a typed open-addressing hash map on the allocator API.
+- [x] **Hashed `std/map`** — [`#42`](https://github.com/Judeadeniji/llts/issues/42); scalar Swiss Tables port (`std/map/table.lls` control-byte SWAR helpers + `std/map/root.lls` map) replacing the O(n) linear `==` scan. Includes tombstones, rehash-in-place, doubling growth, built-in key hashes, and `init_with` for custom keys.
 - [ ] **`std/math`** — [`#43`](https://github.com/Judeadeniji/llts/issues/43); `min`, `max`, `abs`, `floor`, `ceil`, etc. as library code.
 - [x] **`std/log`** — leveled text logging onto a `Writer`.
 - [x] **`std/slog`** — structured fields on the same `Writer` surface (`std/slog.lls`: `Logger` / `Record`, logfmt-ish attrs, swallow I/O errors).
@@ -282,7 +282,7 @@ Forcing function: keep writing the self-hosted compiler. Whatever that parser ca
 - [x] **Reader / Writer without generics** — `std/io/stream` shapes (`Reader`/`Writer`/`Flusher`/`Seeker`/`Closer`) with `IoError` through the vtable; see `docs/design/streams.md`.
 - [x] **`std/list`** — growable `List(T)` over the unified `Allocator` (`std/list.lls`).
 - [x] **`std/buffer`** — thin `List(u8)` wrapper (`std/buffer.lls`).
-- [x] **`std/map`** — growable `Map(K, V)` via parallel `List`s and `==` lookup (`std/map.lls`); hashed open addressing can follow once module function values are easier to pass.
+- [x] **`std/map`** — Swiss Tables `Map(K, V)` (`std/map/root.lls`, `std/map/table.lls`): open addressing over packed control bytes, quadratic group probing, tombstones, and function-valued `KeyOps` supplied through `init`/`init_with`.
 
 #### Tagged data (done — enums + struct unions)
 

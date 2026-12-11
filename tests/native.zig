@@ -2736,6 +2736,30 @@ test "native execution: std/map typed key/value map" {
         \\        print("nine", v);
         \\    }
         \\
+        \\    # Delete churn: exercises tombstones and rehash-in-place. The
+        \\    # unrelated keys already in `m` must survive untouched.
+        \\    $r: i64 = 0;
+        \\    @for (true) {
+        \\        @if (r >= 100) {
+        \\            break;
+        \\        }
+        \\        $k: i64 = 0;
+        \\        @for (true) {
+        \\            @if (k >= 16) {
+        \\                break;
+        \\            }
+        \\            _ = m.put(100 + k, r);
+        \\            _ = m.delete(100 + k);
+        \\            k = k + 1;
+        \\        }
+        \\        r = r + 1;
+        \\    }
+        \\    print("churn", m.len(), m.has(9), m.has(100));
+        \\    _ = m.put(100, 1000);
+        \\    @if (m.get(100)) |v| {
+        \\        print("churn-put", v);
+        \\    }
+        \\
         \\    $s = map.Map(string, i64).init(a);
         \\    print(s.put("a", 1));
         \\    print(s.put("b", 2));
@@ -2757,7 +2781,7 @@ test "native execution: std/map typed key/value map" {
     try expectNativeStdout(
         allocator,
         src,
-        "empty 0 0 0\n1\n1\n1\nlen 2 1 0\n11 20\ndel 20 1 0\n1\n1\n1\n1\n1\n1\n1\ngrown 8 1\nnine 90\n1\n1\n1\nsa 3 2\nsb 2 0\nclear 0 0\n",
+        "empty 0 0 0\n1\n1\n1\nlen 2 1 0\n11 20\ndel 20 1 0\n1\n1\n1\n1\n1\n1\n1\ngrown 8 1\nnine 90\nchurn 8 1 0\nchurn-put 1000\n1\n1\n1\nsa 3 2\nsb 2 0\nclear 0 0\n",
     );
 }
 

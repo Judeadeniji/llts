@@ -1,0 +1,137 @@
+# std/map/table — Swiss Tables metadata primitives.
+#
+# Scalar port of https://github.com/cockroachdb/swiss (which follows Google's
+# Abseil Swiss Tables). A group is 8 slots; its control bytes are packed into
+# one u64, one byte per slot. No SIMD is required: the SWAR masks below test
+# all 8 control bytes with a handful of u64 operations.
+#
+# Control-byte states:
+#   empty:   1000 0000
+#   deleted: 1111 1110
+#   full:    0hhh hhhh   (7 low bits of hash(key), the "h2")
+
+# Slots per group (`groupSize` in swiss).
+pub @const $groupSize: usize = 8;
+
+pub @const $ctrlEmpty: u8 = 0x80;
+pub @const $ctrlDeleted: u8 = 0xFE;
+
+# SWAR masks: one bit per slot, packed into a u64.
+pub @const $bitsetLSB: u64 = 0x0101010101010101;
+pub @const $bitsetMSB: u64 = 0x8080808080808080;
+# All control bytes empty.
+pub @const $bitsetEmpty: u64 = 0x8080808080808080;
+
+# `ctrlGroup.Get(i)`: the i-th control byte of the packed word.
+pub @func ctrl_get(group: u64, i: usize): u8 {
+    $shift: u64 = @as(u64, i) * 8;
+    return @as(u8, (group >> shift) & 0xFF);
+}
+
+# `ctrlGroup.Set(i, c)`: return `group` with the i-th control byte replaced.
+pub @func ctrl_set(group: u64, i: usize, c: u8): u64 {
+    $shift: u64 = @as(u64, i) * 8;
+    $mask: u64 = @as(u64, 0xFF) << shift;
+    return (group & ~mask) | (@as(u64, c) << shift);
+}
+
+# Control byte for a full slot carrying `h2` (0..0x7F).
+pub @func ctrl_byte(h2: u64): u8 {
+    return @as(u8, h2 & 0x7F);
+}
+
+# H1: upper 57 bits of the hash — selects the starting group.
+pub @func h1(hash: u64): u64 {
+    return hash >> 7;
+}
+
+# H2: lower 7 bits of the hash — stored in the control byte.
+pub @func h2(hash: u64): u64 {
+    return hash & 0x7F;
+}
+
+# `bitset.first`: index of the first set slot (0..7), or groupSize if none.
+pub @func first(bs: u64): usize {
+    $i: usize = 0;
+    @for (true) {
+        @if (i >= groupSize) {
+            break;
+        }
+        $mask: u64 = @as(u64, 0x80) << (@as(u64, i) * 8);
+        @if ((bs & mask) != 0) {
+            return i;
+        }
+        i = i + 1;
+    }
+    return groupSize;
+}
+
+# `bitset.removeFirst`: clear the lowest set slot bit.
+pub @func remove_first(bs: u64): u64 {
+    return bs & (bs -% 1);
+}
+
+# `ctrlGroup.matchH2`: slots whose control byte equals `h2`. May produce rare
+# false positives (resolved by the full key comparison), never on empty or
+# deleted bytes.
+pub @func match_h2(group: u64, h2_val: u64): u64 {
+    $v: u64 = group ~ (bitsetLSB *% h2_val);
+    return (v -% bitsetLSB) & (~v) & bitsetMSB;
+}
+
+# `ctrlGroup.matchEmpty`: slots whose control byte is empty.
+pub @func match_empty(group: u64): u64 {
+    $v: u64 = group;
+    return (v & (~(v << 6))) & bitsetMSB;
+}
+
+# `ctrlGroup.matchEmptyOrDeleted`: slots that can be reused.
+pub @func match_empty_or_deleted(group: u64): u64 {
+    $v: u64 = group;
+    return (v & (~(v << 7))) & bitsetMSB;
+}
+
+# `ctrlGroup.convertNonFullToEmptyAndFullToDeleted`: used by rehash-in-place.
+# Deleted becomes empty; full becomes deleted; empty stays empty.
+pub @func convert_non_full_to_empty_and_full_to_deleted(group: u64): u64 {
+    $v: u64 = group & bitsetMSB;
+    return (~v +% (v >> 7)) & (~bitsetLSB);
+}
+
+# Quadratic probe sequence over group indexes:
+#   p(i) := (i^2 + i)/2 + h1 (mod groups)
+# Visits every group exactly once when the group count is a power of two.
+pub @struct ProbeSeq {
+    pub mask: usize;
+    pub offset: usize;
+    pub index: usize;
+}
+
+pub @func make_probe_seq(h1_val: u64, mask: usize): ProbeSeq {
+    return ProbeSeq{
+        mask: mask,
+        offset: @as(usize, h1_val) & mask,
+        index: 0,
+    };
+}
+
+pub @func probe_next(seq: ProbeSeq): ProbeSeq {
+    $index: usize = seq.index + 1;
+    $offset: usize = (seq.offset + index) & seq.mask;
+    return ProbeSeq{
+        mask: seq.mask,
+        offset: offset,
+        index: index,
+    };
+}
+
+# splitmix64 finalizer. Swiss hashes through Go's runtime hasher; LLTS supplies
+# its own default key hashes, so mix low-entropy keys before taking h1/h2.
+pub @func splitmix64(x: u64): u64 {
+    # 64-bit constants are spelled as two 32-bit halves: LLTS integer
+    # literals are i64, so a bare value above 2^63 would not type-check.
+    $y = x +% ((@as(u64, 0x9e3779b9) << 32) | @as(u64, 0x7f4a7c15));
+    y = (y ~ (y >> 30)) *% ((@as(u64, 0xbf58476d) << 32) | @as(u64, 0x1ce4e5b9));
+    y = (y ~ (y >> 27)) *% ((@as(u64, 0x94d049bb) << 32) | @as(u64, 0x133111eb));
+    return y ~ (y >> 31);
+}
