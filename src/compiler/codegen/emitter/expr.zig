@@ -2544,12 +2544,29 @@ pub fn emitMemberAccess(self: *Emitter, node: *ast_mod.Node, m: *const ast_mod.M
     const access = try std.fmt.allocPrint(self.arena.allocator(), "({s}){s}.{s}", .{
         try emitExpr(self, m.object), deref, target.zigName(),
     });
+    // A flow-narrowed optional field (`@if (h.u != null) { h.u.name }`)
+    // records the payload type for this member node while the storage
+    // still holds a Zig optional. Project like the primary case in
+    // `emitExpr`: unwrap the payload, which the guard proved non-null.
+    // The null/never recorded types (the other guard arm) keep the raw
+    // optional value, so whole-value uses there still work.
+    const projected: []const u8 = blk: {
+        if (target == .field and target.valueType().kind == .optional) {
+            if (self.recordedType(node)) |rec_t| {
+                const rec_peeled = ir.peelDefined(rec_t);
+                if (rec_peeled != .union_ and rec_peeled != .null and rec_peeled != .never) {
+                    break :blk try std.fmt.allocPrint(self.arena.allocator(), "({s} orelse unreachable)", .{access});
+                }
+            }
+        }
+        break :blk access;
+    };
     return switch (target) {
         .builtin => |b| if (b.needs_int_cast)
-            std.fmt.allocPrint(self.arena.allocator(), "@as({s}, @intCast({s}))", .{ b.vt.zig, access })
+            std.fmt.allocPrint(self.arena.allocator(), "@as({s}, @intCast({s}))", .{ b.vt.zig, projected })
         else
-            access,
-        .field => access,
+            projected,
+        .field => projected,
     };
 }
 
@@ -2668,6 +2685,14 @@ pub fn emitIndex(self: *Emitter, node: *ast_mod.Node, ix: *const ast_mod.Index) 
     const a = self.arena.allocator();
     var obj_t = try self.valueType(ix.object);
     var object_expr = try emitExpr(self, ix.object);
+    // Indexing an optional place the checker accepted (flow-narrowed, or
+    // recorded with its declared optional type after a write invalidated
+    // the path fact): unwrap the payload the index operates on.
+    if (obj_t.kind == .optional) {
+        const payload = obj_t.payload orelse return self.failAt(node, "native backend cannot determine the payload type of '{s}'", .{obj_t.display});
+        obj_t = payload.*;
+        object_expr = try std.fmt.allocPrint(a, "({s} orelse unreachable)", .{object_expr});
+    }
     if (obj_t.kind == .pointer) {
         const payload = obj_t.payload orelse return self.failAt(node, "native backend cannot determine the pointee type of '{s}'", .{obj_t.display});
         obj_t = payload.*;
@@ -2755,8 +2780,16 @@ pub fn emitSlice(self: *Emitter, node: *ast_mod.Node, ix: *const ast_mod.Index) 
     const a = self.arena.allocator();
     const src_t = try self.valueType(ix.object);
     var obj_t = src_t;
-    if (src_t.kind == .pointer) {
-        const payload = src_t.payload orelse return self.failAt(node, "native backend cannot determine the pointee type of '{s}'", .{src_t.display});
+    var eff_src_t = src_t;
+    var opt_wrapped = false;
+    if (src_t.kind == .optional) {
+        const payload = src_t.payload orelse return self.failAt(node, "native backend cannot determine the payload type of '{s}'", .{src_t.display});
+        eff_src_t = payload.*;
+        obj_t = eff_src_t;
+        opt_wrapped = true;
+    }
+    if (eff_src_t.kind == .pointer) {
+        const payload = eff_src_t.payload orelse return self.failAt(node, "native backend cannot determine the pointee type of '{s}'", .{eff_src_t.display});
         obj_t = payload.*;
     }
     if (obj_t.kind != .string and obj_t.kind != .slice and obj_t.kind != .array) {
@@ -2767,25 +2800,35 @@ pub fn emitSlice(self: *Emitter, node: *ast_mod.Node, ix: *const ast_mod.Index) 
     // address of the original storage; for a `*[N]T`, slice the pointer
     // directly. Only temporary array values (literals/call results) need a
     // local copy.
-    const aliases_array = if (src_t.kind == .pointer)
+    const aliases_array = if (eff_src_t.kind == .pointer)
         obj_t.kind == .array
     else
-        obj_t.kind == .array and Emitter.isPlaceNode(ix.object);
+        obj_t.kind == .array and !opt_wrapped and Emitter.isPlaceNode(ix.object);
 
     var object_expr: []const u8 = undefined;
     var object_zig = obj_t.zig;
     if (aliases_array) {
-        if (src_t.kind == .pointer) {
+        if (eff_src_t.kind == .pointer) {
             object_expr = try emitExpr(self, ix.object);
-            object_zig = src_t.zig;
+            if (opt_wrapped) {
+                object_expr = try std.fmt.allocPrint(a, "({s} orelse unreachable)", .{object_expr});
+            }
+            object_zig = eff_src_t.zig;
         } else {
             object_expr = try emitAddressOf(self, node, ix.object);
             object_zig = try std.fmt.allocPrint(a, "*{s}", .{obj_t.zig});
         }
-    } else if (src_t.kind == .pointer) {
-        object_expr = try std.fmt.allocPrint(a, "({s}).*", .{try emitExpr(self, ix.object)});
+    } else if (eff_src_t.kind == .pointer) {
+        var ptr_expr = try emitExpr(self, ix.object);
+        if (opt_wrapped) {
+            ptr_expr = try std.fmt.allocPrint(a, "({s} orelse unreachable)", .{ptr_expr});
+        }
+        object_expr = try std.fmt.allocPrint(a, "({s}).*", .{ptr_expr});
     } else {
         object_expr = try emitExpr(self, ix.object);
+        if (opt_wrapped) {
+            object_expr = try std.fmt.allocPrint(a, "({s} orelse unreachable)", .{object_expr});
+        }
     }
 
     self.counter += 1;

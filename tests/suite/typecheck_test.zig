@@ -1200,6 +1200,81 @@ test "typecheck: calls invalidate mutable module globals" {
     defer analyzed.deinit();
 }
 
+test "typecheck: narrowed member places emit optional unwraps" {
+    const allocator = std.testing.allocator;
+    // Pointer receiver: `h.u` is stored as a Zig optional, so accessing
+    // `.name` after the guard must unwrap the payload at emit time.
+    const ptr_receiver =
+        \\pub @struct User { pub name: string; }
+        \\pub @struct Holder { pub u: ?User; }
+        \\@func show(h: *Holder) {
+        \\    @if (h.u != null) {
+        \\        print(h.u.name);
+        \\    }
+        \\}
+        \\pub @func main() {
+        \\    $h = Holder { u: User { name: "a" } };
+        \\    show(&h);
+        \\    $n = Holder { u: null };
+        \\    show(&n);
+        \\}
+    ;
+    try helpers.expectEmitContains(allocator, ptr_receiver, "orelse unreachable");
+    try helpers.expectNativeStdout(allocator, ptr_receiver, "a\n");
+
+    // Value receiver, a deeper member chain, and `.len` on a narrowed
+    // optional string field go through the same projection.
+    const chains =
+        \\pub @struct User { pub name: string; }
+        \\@struct Inner { pub u: ?User; }
+        \\pub @struct Outer { pub inner: Inner; pub s: ?string; }
+        \\@func showValue(h: Outer) {
+        \\    @if (h.inner.u != null) {
+        \\        print(h.inner.u.name);
+        \\    }
+        \\}
+        \\@func showLen(o: *Outer) {
+        \\    @if (o.s != null) {
+        \\        print(o.s.len);
+        \\    }
+        \\}
+        \\pub @func main() {
+        \\    showValue(Outer { inner: Inner { u: User { name: "deep" } }, s: null });
+        \\    $o = Outer { inner: Inner { u: null }, s: "hello" };
+        \\    showLen(&o);
+        \\}
+    ;
+    try helpers.expectNativeStdout(allocator, chains, "deep\n5\n");
+
+    // Writes through a narrowed place unwrap as places (`h.u.?.name`,
+    // `h.items.?[0]`), and the write is visible to later reads.
+    const writes =
+        \\pub @struct User { pub name: string; }
+        \\pub @struct Holder { pub u: ?User; pub items: ?[]i64; }
+        \\@func mutate(h: *Holder) {
+        \\    @if (h.u != null) {
+        \\        h.u.name = "changed";
+        \\    }
+        \\    @if (h.items != null) {
+        \\        h.items[0] = 9;
+        \\        print(h.items[0]);
+        \\    }
+        \\}
+        \\@func show(h: *Holder) {
+        \\    @if (h.u != null) {
+        \\        print(h.u.name);
+        \\    }
+        \\}
+        \\pub @func main() {
+        \\    $arr: []i64 = [1, 2];
+        \\    $h = Holder { u: User { name: "a" }, items: arr };
+        \\    mutate(&h);
+        \\    show(&h);
+        \\}
+    ;
+    try helpers.expectNativeStdout(allocator, writes, "9\nchanged\n");
+}
+
 test "typecheck: @memcpy and @memset take writable buffers of one element type" {
     const allocator = std.testing.allocator;
     const ok_src =

@@ -191,8 +191,17 @@ pub fn emitIndexAssignment(
     const a = self.arena.allocator();
     var obj_t = try self.valueType(ix.object);
     var obj_code = try emitPlaceBase(self, ix.object);
-    const was_pointer = obj_t.kind == .pointer;
-    if (was_pointer) {
+    var opt_suffix: []const u8 = "";
+    if (obj_t.kind == .optional) {
+        const payload = obj_t.payload orelse return self.failAt(node, "native backend cannot determine the payload type of '{s}'", .{obj_t.display});
+        obj_t = payload.*;
+        opt_suffix = ".?";
+    }
+    if (opt_suffix.len == 0) opt_suffix = try placeOptionalSuffix(self, ix.object);
+    if (opt_suffix.len > 0) {
+        obj_code = try std.fmt.allocPrint(a, "{s}{s}", .{ obj_code, opt_suffix });
+    }
+    if (obj_t.kind == .pointer) {
         const payload = obj_t.payload orelse return self.failAt(node, "native backend cannot determine the pointee type of '{s}'", .{obj_t.display});
         obj_t = payload.*;
         obj_code = try std.fmt.allocPrint(a, "({s}).*", .{obj_code});
@@ -248,6 +257,38 @@ pub fn emitIndexAssignment(
     try storePlace(self, node, lvalue, asn.right, compound, elem_t.*);
 }
 
+/// `.?` when `object`'s storage is optional but the checker narrowed this
+/// use to the payload (`@if (h.u != null) { h.u.name = ... }`). Lvalue
+/// emission bypasses `emitExpr`'s primary projection, so places need the
+/// same unwrap spelled as a place access. Member objects also accept a
+/// recorded optional here: assignment targets are recorded with the
+/// declared field type on some paths, and in strict mode the checker only
+/// reaches this emitter for a narrowed (or `.?`-unwrapped) place.
+fn placeOptionalSuffix(self: *Emitter, object: *ast_mod.Node) ![]const u8 {
+    switch (object.*) {
+        .member => |om| {
+            const target = (try expr_mod.resolveMemberField(self, object, &om)) orelse return "";
+            if (target != .field or target.valueType().kind != .optional) return "";
+            const rec = self.recordedType(object) orelse return "";
+            const peeled = ir.peelDefined(rec);
+            if (peeled == .null or peeled == .never) return "";
+            return ".?";
+        },
+        .primary => |p| {
+            if (p.kind != .identifier and p.kind != .register) return "";
+            const b = self.lookupBindingOptional(p.name) orelse return "";
+            const bind_ir = b.ir_type orelse return "";
+            const payload = ir.optionalPayload(ir.peelDefined(bind_ir)) orelse return "";
+            const rec = self.recordedType(object) orelse return "";
+            const rec_peeled = ir.peelDefined(rec);
+            if (rec_peeled == .union_ or rec_peeled == .null or rec_peeled == .never) return "";
+            if (!ir.isSubtype(rec_peeled, ir.peelDefined(payload))) return "";
+            return ".?";
+        },
+        else => return "",
+    }
+}
+
 pub fn emitPlaceLvalue(self: *Emitter, node: *ast_mod.Node) ![]const u8 {
     const a = self.arena.allocator();
     switch (node.*) {
@@ -272,8 +313,9 @@ pub fn emitPlaceLvalue(self: *Emitter, node: *ast_mod.Node) ![]const u8 {
             }
             const base = try emitPlaceBase(self, m.object);
             const obj_t = try self.valueType(m.object);
+            const suffix = try placeOptionalSuffix(self, m.object);
             const deref: []const u8 = if (obj_t.kind == .pointer) ".*" else "";
-            return std.fmt.allocPrint(a, "({s}){s}.{s}", .{ base, deref, target.zigName() });
+            return std.fmt.allocPrint(a, "({s}){s}{s}.{s}", .{ base, suffix, deref, target.zigName() });
         },
         .unary => |u| {
             if (!std.mem.eql(u8, u.operator, "*")) {
@@ -290,9 +332,17 @@ pub fn emitPlaceLvalue(self: *Emitter, node: *ast_mod.Node) ![]const u8 {
                 return self.failAt(node, "Cannot assign to a slice view", .{});
             }
             var obj_t = try self.valueType(ix.object);
+            var opt_suffix: []const u8 = "";
+            var need_deref = false;
+            if (obj_t.kind == .optional) {
+                const payload = obj_t.payload orelse return self.failAt(node, "native backend cannot determine the payload type of '{s}'", .{obj_t.display});
+                obj_t = payload.*;
+                opt_suffix = ".?";
+            }
             if (obj_t.kind == .pointer) {
                 const payload = obj_t.payload orelse return self.failAt(node, "native backend cannot determine the pointee type of '{s}'", .{obj_t.display});
                 obj_t = payload.*;
+                need_deref = true;
             }
             const word: []const u8 = switch (obj_t.kind) {
                 .array => "Array",
@@ -303,9 +353,12 @@ pub fn emitPlaceLvalue(self: *Emitter, node: *ast_mod.Node) ![]const u8 {
             const use: []const u8 = if (obj_t.kind == .array) "arr" else "slice";
             const index_node = ix.index orelse return self.failAt(node, "expected index expression", .{});
             const index_code = try expr_mod.emitI64Operand(self, index_node);
-            const obj_t_full = try self.valueType(ix.object);
             var base = try emitPlaceBase(self, ix.object);
-            if (obj_t_full.kind == .pointer) {
+            if (opt_suffix.len == 0) opt_suffix = try placeOptionalSuffix(self, ix.object);
+            if (opt_suffix.len > 0) {
+                base = try std.fmt.allocPrint(a, "{s}{s}", .{ base, opt_suffix });
+            }
+            if (need_deref) {
                 base = try std.fmt.allocPrint(a, "({s}).*", .{base});
             }
             self.counter += 1;

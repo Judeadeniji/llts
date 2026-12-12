@@ -217,6 +217,25 @@ The rule is deliberately coarse:
 
 Immutable `@const` bindings are never invalidated, because nothing can rebind them.
 
+### 3.6 Path-Sensitive Member Narrowing
+
+Guards on member chains narrow the place they mention, not just variables:
+
+```llts
+@func show(h: *Holder) {
+    @if (h.u != null) {
+        print(h.u.name); # OK: 'h.u' is narrowed to 'User' on this path
+    }
+}
+```
+
+The same facts come from `assert`, and discriminant guards (`s.kind == ...`) narrow the guarded variable. Because another binding can alias the same storage, the narrowing ends sooner for places than for locals:
+
+- Rebinding the root (`h = ...`), writing any field (`h.u = ...`), or writing through a pointer drops every fact about the affected place.
+- A call drops field facts for pointer-typed roots, since the callee may write through them.
+
+At code generation, a narrowed place still stores the declared optional value, so the emitter unwraps the payload when the guarded path accesses it (`h.u.name` emits an `orelse unreachable` projection; writes emit the place form `h.u.?.name`).
+
 ---
 
 ## 4. Control-Flow Branch Joins
