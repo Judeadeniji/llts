@@ -1002,3 +1002,99 @@ test "io: silence_stderr suppresses trap output" {
     try testing.expect(io.failMsg("quiet") == error.RuntimeError);
     try testing.expectEqualStrings("", cap.buf.items);
 }
+
+// --- Phase 1: per-thread Context foundation --------------------------------
+
+const Thread = std.Thread;
+
+fn workerBody(allocator: std.mem.Allocator, index: usize, result: *usize) void {
+    var ctx = Context.init(.{ .allocator = allocator, .frame_capacity = 4 * 1024 }) catch return;
+    defer ctx.deinit();
+    ctx.activate();
+    defer ctx.deactivate();
+
+    // Each thread records its own trace stack pointer via the threadlocal
+    // `trace.active`, so it must observe itself and not another worker.
+    const self_stack = &ctx.trace_stack;
+    if (trace.active != self_stack) {
+        result.* = 1;
+        return;
+    }
+
+    // Frame + immortal allocations on a private context must not corrupt each
+    // other across threads.
+    var i: usize = 0;
+    while (i < 64) : (i += 1) {
+        const frame = ctx.allocFrame(128, 8) catch {
+            result.* = 2;
+            return;
+        };
+        const imm = ctx.allocImmortal(64, 8) catch {
+            result.* = 3;
+            return;
+        };
+        frame[0] = @intCast(index);
+        imm[0] = @intCast(index);
+        if (frame[0] != @as(u8, @intCast(index)) or imm[0] != @as(u8, @intCast(index))) {
+            result.* = 4;
+            return;
+        }
+    }
+
+    // Leave frame / immortal watermarks should rewind cleanly.
+    const before = ctx.stats();
+    {
+        const mark = ctx.enterFrame();
+        _ = ctx.allocFrame(256, 8) catch {
+            result.* = 5;
+            return;
+        };
+        ctx.leaveFrame(mark);
+    }
+    const after = ctx.stats();
+    if (after.frame_committed > before.frame_committed + 4096) {
+        result.* = 6;
+        return;
+    }
+
+    result.* = 0;
+}
+
+test "runtime: per-thread contexts do not share state" {
+    const n = 8;
+    var threads: [n]Thread = undefined;
+    var results: [n]usize = @splat(99);
+    var spawned: usize = 0;
+    defer for (threads[0..spawned]) |t| t.join();
+    for (0..n) |i| {
+        threads[i] = try Thread.spawn(.{}, workerBody, .{ testing.allocator, i, &results[i] });
+        spawned += 1;
+    }
+    for (threads[0..n]) |t| t.join();
+    spawned = 0;
+    for (results) |r| {
+        try testing.expectEqual(@as(usize, 0), r);
+    }
+}
+
+test "runtime: trace.active is threadlocal" {
+    // Each thread must see its own active stack, never another's.
+    const S = struct {
+        fn run(out: *?*trace.ShadowStack) void {
+            var ctx = Context.init(.{ .allocator = std.heap.page_allocator }) catch return;
+            defer ctx.deinit();
+            ctx.activate();
+            defer ctx.deactivate();
+            out.* = trace.active;
+        }
+    };
+    var a: ?*trace.ShadowStack = null;
+    var b: ?*trace.ShadowStack = null;
+    const ta = try Thread.spawn(.{}, S.run, .{&a});
+    const tb = try Thread.spawn(.{}, S.run, .{&b});
+    ta.join();
+    tb.join();
+    try testing.expect(a != null);
+    try testing.expect(b != null);
+    try testing.expect(a != b);
+}
