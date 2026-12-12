@@ -27,6 +27,7 @@
 @const $match = @import("test/match");
 @const $process = @import("process");
 @const $str = @import("string");
+@const $sio = @import("syscall/io");
 
 @extern "c" @func llts_test_note_failure(): void;
 @extern "c" @func llts_test_has_failure(): i64;
@@ -84,6 +85,7 @@ pub @struct T {
     pub depth: i64;
     pub logs: [4096]u8;
     pub log_len: i64;
+    pub cleanup: @func(): void;
 
     pub @func Error(self: *T, msg: string) {
         self.Fail();
@@ -134,6 +136,24 @@ pub @struct T {
         _ = self;
     }
 
+    pub @func Cleanup(self: *T, f: @func(): void) {
+        $prev = self.cleanup;
+        self.cleanup = @func(): void {
+            prev();
+            f();
+        };
+    }
+
+    pub @func TempDir(self: *T): string {
+        $dir = sio.mkdtemp("/tmp/llts-test-XXXXXX");
+        @if (@isError(dir)) {
+            self.Error("TempDir: failed to create temp dir");
+            return "";
+        }
+        $d = @as(string, dir);
+        return d;
+    }
+
     pub @func Run(self: *T, name: string, body: @func(*T): void): bool {
         $full = ```
 ${self.name}/${name}
@@ -153,8 +173,10 @@ ${self.name}/${name}
             depth: self.depth + 1,
             logs: @zeroed([4096]u8),
             log_len: 0,
+            cleanup: @func(): void { },
         };
         body(&child);
+        child.cleanup();
         $elapsed = format.nowNs() - start;
         @if (child.failed) {
             self.failed = true;
@@ -261,6 +283,7 @@ pub @struct B {
     pub depth: i64;
     pub timer_start: i64;
     pub loop_i: i64;
+    pub cleanup: @func(): void;
 
     pub @func Error(self: *B, msg: string) {
         self.Fail();
@@ -303,6 +326,24 @@ pub @struct B {
 
     pub @func Name(self: *B): string {
         return self.name;
+    }
+
+    pub @func Cleanup(self: *B, f: @func(): void) {
+        $prev = self.cleanup;
+        self.cleanup = @func(): void {
+            prev();
+            f();
+        };
+    }
+
+    pub @func TempDir(self: *B): string {
+        $dir = sio.mkdtemp("/tmp/llts-bench-XXXXXX");
+        @if (@isError(dir)) {
+            self.Fail();
+            return "";
+        }
+        $d = @as(string, dir);
+        return d;
     }
 
     # One iteration per call, up to `N`; use as `@for (b.Loop()) { … }`.
@@ -364,8 +405,10 @@ pub @func Exit(code: i64): never {
         depth: 0,
         logs: @zeroed([4096]u8),
         log_len: 0,
+        cleanup: @func(): void { },
     };
     c.run(&t);
+    t.cleanup();
     $elapsed = format.nowNs() - start;
     llts_test_lock_output();
     @if (t.failed) {
@@ -422,6 +465,7 @@ pub @func RunBench(c: BenchCase) {
         depth: 0,
         timer_start: format.nowNs(),
         loop_i: 0,
+        cleanup: @func(): void { },
     };
     $target = bench_ns;
     @if (target <= 0) {

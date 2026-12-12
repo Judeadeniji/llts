@@ -12,6 +12,7 @@ pub @func TestFakeTError(t: *tt.T) {
         depth: 0,
         logs: @zeroed([4096]u8),
         log_len: 0,
+        cleanup: @func(): void { },
     };
     fake.Error("boom");
     @if (!fake.Failed()) {
@@ -34,6 +35,7 @@ pub @func TestFakeTFatal(t: *tt.T) {
         depth: 0,
         logs: @zeroed([4096]u8),
         log_len: 0,
+        cleanup: @func(): void { },
     };
     fake.Fatal("stop");
     @if (!fake.Failed()) {
@@ -53,6 +55,7 @@ pub @func TestFakeTLog(t: *tt.T) {
         depth: 0,
         logs: @zeroed([4096]u8),
         log_len: 0,
+        cleanup: @func(): void { },
     };
     fake.Log("note");
     @if (fake.Failed()) {
@@ -71,6 +74,7 @@ pub @func TestFakeTSkip(t: *tt.T) {
         depth: 0,
         logs: @zeroed([4096]u8),
         log_len: 0,
+        cleanup: @func(): void { },
     };
     fake.Skip("not today");
     @if (!fake.Skipped()) {
@@ -93,6 +97,7 @@ pub @func TestSubtestName(t: *tt.T) {
         depth: 0,
         logs: @zeroed([4096]u8),
         log_len: 0,
+        cleanup: @func(): void { },
     };
     $ok = parent.Run("child", @func(c: *tt.T) {
         @if (c.Name() != "parent/child") {
@@ -116,6 +121,7 @@ pub @func TestBLoopCount(t: *tt.T) {
         depth: 0,
         timer_start: 0,
         loop_i: 0,
+        cleanup: @func(): void { },
     };
     $count: i64 = 0;
     @for (b.Loop()) {
