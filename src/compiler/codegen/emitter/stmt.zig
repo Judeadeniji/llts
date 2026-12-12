@@ -681,6 +681,13 @@ pub fn emitReturnValue(self: *Emitter, node: *ast_mod.Node, value: *ast_mod.Node
     try self.writer.print("return {s};\n", .{tmp});
 }
 
+/// `assert(cond, ...)` lowers to a complete `if (!cond) return ...;` statement,
+/// so it is printed as-is (no `_ = ` wrapper, no extra semicolon).
+fn isAssertStmt(node: *ast_mod.Node) bool {
+    return node.* == .call and node.call.callee.* == .primary and
+        std.mem.eql(u8, node.call.callee.primary.name, "assert");
+}
+
 pub fn emitExprStatement(self: *Emitter, node: *ast_mod.Node) !void {
     const t = try self.valueType(node);
     const code = try expr_mod.emitExpr(self, node);
@@ -690,6 +697,8 @@ pub fn emitExprStatement(self: *Emitter, node: *ast_mod.Node) !void {
         // must not be followed by a semicolon in Zig.
         if (node.* == .try_expr) {
             try self.writer.print("_ = {s};\n", .{code});
+        } else if (isAssertStmt(node)) {
+            try self.writer.print("{s}\n", .{code});
         } else {
             try self.writer.print("{s};\n", .{code});
         }

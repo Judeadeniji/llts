@@ -1534,6 +1534,91 @@ test "native execution: panic satisfies : never" {
     }
 }
 
+test "native execution: assert passes when condition holds" {
+    const allocator = std.testing.allocator;
+    const res = try runNativeSource(allocator,
+        \\pub @func main() {
+        \\    assert(1 > 0);
+        \\    assert(true);
+        \\    print("ok");
+        \\}
+    );
+    defer allocator.free(res.stdout);
+    defer allocator.free(res.stderr);
+    try std.testing.expectEqual(@as(u8, 0), res.code);
+    if (std.mem.indexOf(u8, res.stdout, "ok") == null) {
+        std.debug.print("Expected stdout to contain 'ok', got:\n{s}\n", .{res.stdout});
+        return error.UnexpectedDiagnostic;
+    }
+}
+
+test "native execution: assert aborts when condition fails" {
+    const allocator = std.testing.allocator;
+    const res = try runNativeSource(allocator,
+        \\pub @func main() {
+        \\    assert(false);
+        \\    print("unreachable");
+        \\}
+    );
+    defer allocator.free(res.stdout);
+    defer allocator.free(res.stderr);
+    try std.testing.expect(res.code != 0);
+    if (std.mem.indexOf(u8, res.stderr, "Panic: assertion failed") == null) {
+        std.debug.print("Expected stderr to contain 'Panic: assertion failed', got:\n{s}\n", .{res.stderr});
+        return error.UnexpectedDiagnostic;
+    }
+    if (std.mem.indexOf(u8, res.stdout, "unreachable") != null) {
+        std.debug.print("Expected stdout to NOT contain 'unreachable', got:\n{s}\n", .{res.stdout});
+        return error.UnexpectedDiagnostic;
+    }
+}
+
+test "native execution: assert reports a custom message" {
+    const allocator = std.testing.allocator;
+    const res = try runNativeSource(allocator,
+        \\pub @func main() {
+        \\    $x = 5;
+        \\    assert(x == 3, "x must be 3");
+        \\}
+    );
+    defer allocator.free(res.stdout);
+    defer allocator.free(res.stderr);
+    try std.testing.expect(res.code != 0);
+    if (std.mem.indexOf(u8, res.stderr, "Panic: assertion failed: x must be 3") == null) {
+        std.debug.print("Expected stderr to contain 'Panic: assertion failed: x must be 3', got:\n{s}\n", .{res.stderr});
+        return error.UnexpectedDiagnostic;
+    }
+}
+
+test "compile_fails: assert rejects non-boolean condition" {
+    try expectCompileFail(std.testing.allocator,
+        \\pub @func main() {
+        \\    assert(1);
+        \\}
+    , "assert condition must be boolean");
+}
+
+test "compile_fails: assert rejects wrong argument count" {
+    try expectCompileFail(std.testing.allocator,
+        \\pub @func main() {
+        \\    assert();
+        \\}
+    , "assert expects 1 or 2 arguments");
+    try expectCompileFail(std.testing.allocator,
+        \\pub @func main() {
+        \\    assert(true, false, true);
+        \\}
+    , "assert expects 1 or 2 arguments");
+}
+
+test "compile_fails: assert rejects non-string message" {
+    try expectCompileFail(std.testing.allocator,
+        \\pub @func main() {
+        \\    assert(true, 42);
+        \\}
+    , "assert message");
+}
+
 test "compile_fails: @fail rejects with the literal message" {
     try expectCompileFail(std.testing.allocator,
         \\pub @func main() {
