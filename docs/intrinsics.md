@@ -502,3 +502,13 @@ Comparing against the OS family is usually the most portable test:
 > [!NOTE]
 > A vendor component in the triple is ignored: `x86_64-unknown-linux-gnu` and
 > `x86_64-linux` both report `TargetArch.X86_64` with `TargetOs.Linux`.
+
+For most code, import `std/os` instead of calling these directly — it exposes
+`os.arch`, `os.os`, `os.family`, `os.bits`, and `os.triple` as constants, which
+fold exactly the same way:
+
+```lls
+@const $os = @import("os");
+
+@if (os.bits == 32) { ... }
+```

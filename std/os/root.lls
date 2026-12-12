@@ -1,0 +1,35 @@
+# std/os — the target the program is being compiled for, as constants.
+#
+#   @const $os = @import("os");
+#
+#   @if (os.arch == TargetArch.Aarch64) { ... }
+#   @switch (os.family) {
+#       TargetFamily.Unix => { ... },
+#       TargetFamily.Windows => { ... },
+#       @else => { ... },
+#   }
+#
+# Every value below is a compile-time constant, so `@if` / `@switch` over it
+# specialises the program: only the live arm is typechecked and emitted, which
+# lets a dead arm hold foreign inline assembly or OS-specific declarations.
+# Keep the comparisons inline as shown — wrapping a test in a function would
+# make it a runtime call that no longer folds.
+#
+# The enums themselves are built into the compiler, so `TargetArch`,
+# `TargetOs`, and `TargetFamily` name the same variants with or without this
+# import.
+
+# Architecture the code is compiled for (`TargetArch`).
+pub @const $arch: TargetArch = @targetArch();
+
+# Operating system the code is compiled for (`TargetOs`).
+pub @const $os: TargetOs = @targetOs();
+
+# OS family (`TargetFamily`): `Unix`, `Windows`, or `Wasm`.
+pub @const $family: TargetFamily = @targetFamily();
+
+# Pointer width in bits: `32` or `64`.
+pub @const $bits: i64 = @targetBits();
+
+# Triple passed to `--target`, or the host triple when none was given.
+pub @const $triple: string = @targetTriple();

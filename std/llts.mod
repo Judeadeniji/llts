@@ -2,6 +2,7 @@ module llts
 
 require core path ./core
 require mem path ./mem
+require os path ./os
 require io path ./io
 require syscall path ./syscall
 require list path ./list

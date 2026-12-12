@@ -202,6 +202,27 @@ Any condition whose value is a compile-time constant folds the same way: a modul
 
 Local bindings are never treated as constants here, even when a same-named module `@const` exists: a local shadows it, so the condition stays a runtime branch.
 
+A function call is not a constant, so a helper like `is_unix()` would emit both arms as a runtime branch. Write the comparison against the constant instead.
+
+### Target Specialisation with `std/os`
+`std/os` exposes the target as constants, so a single source file can carry one implementation per platform:
+
+```lls
+@const $os = @import("os");
+
+@func fence() {
+    @if (os.arch == TargetArch.X86_64) {
+        @asm("mfence");
+    } @else @if (os.arch == TargetArch.Aarch64) {
+        @asm("dmb ish");
+    } @else {
+        @fail("no fence for this target");
+    }
+}
+```
+
+`os.arch`, `os.os`, `os.family`, `os.bits`, and `os.triple` are set from `--target` (host otherwise), so `llts build --target aarch64-linux` compiles only the aarch64 arm. See `docs/intrinsics.md` §8 for the underlying intrinsics and variant lists.
+
 ---
 
 ## 5. Constant Evaluation with `@comptime`
