@@ -4345,7 +4345,7 @@ fn inferCall(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAlloc, call_
     // Side-effect / noreturn builtins with fixed result types.
     if (c.callee.* == .primary and !state.functions.contains(c.callee.primary.name)) {
         const n = c.callee.primary.name;
-        if (std.mem.eql(u8, n, "print") or std.mem.eql(u8, n, "__printLn")) {
+        if (std.mem.eql(u8, n, "print")) {
             for (c.args) |a| _ = try inferExpr(state, env, ta, a);
             return ir.TVoid;
         }
@@ -4371,6 +4371,25 @@ fn inferCall(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAlloc, call_
                 try requireAssign(state, msg_t, ir.TString, "panic message");
             }
             return ir.TNever;
+        }
+        if (std.mem.eql(u8, n, "assert")) {
+            if (c.args.len < 1 or c.args.len > 2) {
+                return compiler_errors.compileFailFmt(state, "assert expects 1 or 2 arguments", .{});
+            }
+            const cond_t = try inferExpr(state, env, ta, c.args[0]);
+            if (!ir.isSubtype(ir.peelDefined(cond_t), ir.TBool)) {
+                const disp = try ownDisplay(state, cond_t);
+                return compiler_errors.compileFailFmt(
+                    state,
+                    "assert condition must be boolean ('bool' or 'u1'), got '{s}'; did you mean 'x != 0'?",
+                    .{disp},
+                );
+            }
+            if (c.args.len == 2) {
+                const msg_t = try inferExpr(state, env, ta, c.args[1]);
+                try requireAssign(state, msg_t, ir.TString, "assert message");
+            }
+            return ir.TVoid;
         }
         if (std.mem.eql(u8, n, "__exit")) {
             for (c.args) |a| _ = try inferExpr(state, env, ta, a);

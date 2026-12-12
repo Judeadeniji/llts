@@ -174,3 +174,25 @@ LLTS provides `errdefer` to ensure resource cleanup runs **only** when exiting a
 - `defer` and `errdefer` execute in **Last-In, First-Out (LIFO)** order.
 - On a successful exit (`return value;` or end of scope), only `defer` statements run.
 - On an error exit (`return error;` or early-return via `?`), both `errdefer` and `defer` statements run in reverse declaration order.
+
+---
+
+## 8. Runtime Assertions (`assert`)
+
+For internal invariants that should never be violated at runtime, LLTS provides the `assert` builtin:
+
+```lls
+pub @func main() {
+    $x = read_user_input();
+    assert(x != "", "input must not be empty");
+    process(x);
+}
+```
+
+- **Signature:** `assert(condition: bool)` or `assert(condition: bool, message: string)`
+- **Semantics:** If `condition` is `false`, the program aborts with a `Panic:` diagnostic (the same runtime failure path as `panic`). Execution stops immediately — code after a failed `assert` does not run.
+- **Message:** When a message is provided it is included in the panic output (`Panic: assertion failed: {message}`). Without a message the panic reads `Panic: assertion failed`.
+- **Returns:** `void`. A passing `assert` does not abort, so code after it is considered reachable (unlike `panic`, which is `never`).
+- **Compile-time checks:** The condition must be `bool` (use `x != 0` rather than a raw integer) and the optional message must be `string`. Wrong argument counts are rejected at compile time.
+
+This is distinct from `@fail`, which aborts **compilation** with a static message, and from `panic`, which unconditionally aborts at runtime. Use `assert` for conditions that can only be evaluated while the program is running.

@@ -841,6 +841,27 @@ pub fn emitCall(self: *Emitter, node: *ast_mod.Node, c: *const ast_mod.Call) any
         return std.fmt.allocPrint(a, "return rt.io.panicMsg({s})", .{msg});
     }
 
+    if (std.mem.eql(u8, callee, "assert")) {
+        if (c.args.len < 1 or c.args.len > 2) return self.failAt(node, "assert expects 1 or 2 arguments", .{});
+        // The typechecker already requires a boolean condition, but re-confirm
+        // here so emitExpr is robust when called directly.
+        const cond_t = try self.valueType(c.args[0]);
+        if (cond_t.kind != .bool) {
+            return self.failAt(c.args[0], "assert condition must be boolean, got '{s}'", .{cond_t.display});
+        }
+        const cond_code = try stmt_mod.emitBoolCondition(self, c.args[0], "assert");
+        const panic_call = blk: {
+            if (c.args.len == 2) {
+                const msg_code = try emitExpr(self, c.args[1]);
+                break :blk try std.fmt.allocPrint(a, "rt.io.panicMsg(\"assertion failed: \" ++ {s})", .{msg_code});
+            }
+            break :blk "rt.io.panicMsg(\"assertion failed\")";
+        };
+        // `assert` lowers to a complete `if (!cond) return ...;` statement.
+        // emitExprStatement prints it without appending another semicolon.
+        return try std.fmt.allocPrint(a, "if (!{s}) return {s};", .{cond_code, panic_call});
+    }
+
     if (std.mem.eql(u8, callee, "print")) {
         var args_buf: std.ArrayList([]const u8) = .empty;
         for (c.args) |arg| {
