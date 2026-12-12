@@ -1113,6 +1113,93 @@ test "typecheck: immutable module constants participate in flow narrowing" {
     try helpers.expectCompileFail(allocator, unwrapped);
 }
 
+test "typecheck: calls invalidate narrowing through escaped pointers" {
+    const allocator = std.testing.allocator;
+    const src =
+        \\pub @struct User { pub name: string; }
+        \\@func clobber(p: *?User) {
+        \\    *p = null;
+        \\}
+        \\@func show() {
+        \\    $u: ?User = User { name: "a" };
+        \\    @if (u != null) {
+        \\        clobber(&u);
+        \\        print(u.name);
+        \\    }
+        \\}
+        \\pub @func main() { show(); }
+    ;
+    try helpers.expectCompileFail(allocator, src);
+
+    // No address escape: a user call cannot change `u`, so the narrowing stays.
+    const unaliased =
+        \\pub @struct User { pub name: string; }
+        \\@func touch() { print("t"); }
+        \\@func show(u: ?User) {
+        \\    @if (u != null) {
+        \\        touch();
+        \\        print(u.name);
+        \\    }
+        \\}
+        \\pub @func main() { show(User { name: "a" }); }
+    ;
+    var analyzed = try helpers.analyzeSource(allocator, unaliased, null, true);
+    defer analyzed.deinit();
+
+    // Writing through a saved pointer rebinds the storage just as a call
+    // would: a discriminated-union narrowing does not survive `*p = ...`.
+    const deref_write =
+        \\@enum ShapeKind { Circle, Rectangle }
+        \\pub @struct Circle { pub kind: ShapeKind.Circle; pub radius: f64; }
+        \\pub @struct Rectangle { pub kind: ShapeKind.Rectangle; pub width: f64; pub height: f64; }
+        \\@type Shape = Circle | Rectangle;
+        \\@func area(s_in: Shape): f64 {
+        \\    $s = s_in;
+        \\    $p = &s;
+        \\    @if (s.kind == ShapeKind.Circle) {
+        \\        *p = Rectangle { kind: ShapeKind.Rectangle, width: 1, height: 2 };
+        \\        return s.radius;
+        \\    }
+        \\    return 0;
+        \\}
+        \\pub @func main() { print(area(Circle { kind: ShapeKind.Circle, radius: 3 })); }
+    ;
+    try helpers.expectCompileFail(allocator, deref_write);
+}
+
+test "typecheck: calls invalidate mutable module globals" {
+    const allocator = std.testing.allocator;
+    const src =
+        \\pub @struct User { pub name: string; }
+        \\$g: ?User = null;
+        \\@func clobber() { g = null; }
+        \\@func show() {
+        \\    @if (g != null) {
+        \\        clobber();
+        \\        print(g.name);
+        \\    }
+        \\}
+        \\pub @func main() { show(); }
+    ;
+    try helpers.expectCompileFail(allocator, src);
+
+    // Without an intervening call the guard narrows, including across the
+    // native `print`.
+    const stable =
+        \\pub @struct User { pub name: string; }
+        \\$g: ?User = null;
+        \\@func show() {
+        \\    @if (g != null) {
+        \\        print(g.name);
+        \\        print(g.name);
+        \\    }
+        \\}
+        \\pub @func main() { show(); }
+    ;
+    var analyzed = try helpers.analyzeSource(allocator, stable, null, true);
+    defer analyzed.deinit();
+}
+
 test "typecheck: @memcpy and @memset take writable buffers of one element type" {
     const allocator = std.testing.allocator;
     const ok_src =

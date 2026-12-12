@@ -188,7 +188,34 @@ assert(!@isError(res));
 print(res); # OK: the success arm
 ```
 
-The narrowing is unconditional within the enclosing block and ends when that block does. Immutable module-level `@const` bindings can be narrowed by flow facts too; mutable module globals are not narrowed, because a call may rebind them.
+The narrowing is unconditional within the enclosing block and ends when that block does. Immutable module-level `@const` bindings can be narrowed by flow facts too.
+
+### 3.5 Call-Effect Invalidation
+
+A call can write a binding without a visible assignment — through a pointer whose address escaped, a closure capture, or a mutable module global. When that happens, the compiler drops the narrowed type and falls back to the declared type:
+
+```llts
+@func clobber(p: *?User) {
+    *p = null;
+}
+
+@func show(u: ?User) {
+    @if (u != null) {
+        clobber(&u);
+        # COMPILE ERROR: 'u' is '?User' again — the call may have set it to null
+        print(u.name);
+    }
+}
+```
+
+The rule is deliberately coarse:
+
+- Any call invalidates locals whose address was taken anywhere in the function (`&x`) and names referenced by a closure created in the function.
+- A call that can reach LLTS code also invalidates mutable module globals. Runtime builtins such as `print` and `len`, intrinsics, and extern functions do not.
+- Writing through a pointer (`*p = value`) invalidates both sets, since the pointee may alias any of them.
+- A local whose address never escapes keeps its narrowing across calls: `touch()` cannot change it.
+
+Immutable `@const` bindings are never invalidated, because nothing can rebind them.
 
 ---
 

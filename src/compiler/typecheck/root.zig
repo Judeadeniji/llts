@@ -6077,18 +6077,21 @@ fn checkFunction(
     if (try cfg_mod.build(ta.allocator, f.body)) |cfg| {
         var entry = flow_mod.FlowEnv.init(ta.allocator);
         defer entry.deinit();
-        // Seed declared bindings so facts extract against real types. Only
-        // immutable module `@const`s (and import aliases) are safe to narrow
-        // across calls: a callee can rebind a mutable module global, so those
-        // wait for call-effect invalidation. `env.globals` is only populated
-        // for top-level statements, so seed `decl_globals`; locals come last
-        // so a parameter sharing a name wins.
+        var flow_ctx = flow_mod.FlowContext.init(ta.allocator);
+        defer flow_ctx.deinit();
+        // Seed declared bindings so facts extract against real types. Module
+        // globals with resolved types live in `decl_globals` (`env.globals` is
+        // only populated for top-level statements); mutable ones are dropped
+        // again by `FlowContext.globals` when a call can rebind them. Locals
+        // come last so a parameter sharing a name wins.
         {
             var git = decl_globals.iterator();
             while (git.next()) |e| {
                 if (e.value_ptr.* == .unknown) continue;
-                if (!top_consts.contains(e.key_ptr.*)) continue;
                 try entry.put(e.key_ptr.*, e.value_ptr.*);
+                if (!top_consts.contains(e.key_ptr.*)) {
+                    try flow_ctx.globals.put(e.key_ptr.*, {});
+                }
             }
             var git2 = env.globals.iterator();
             while (git2.next()) |e| try entry.put(e.key_ptr.*, e.value_ptr.*);
@@ -6097,7 +6100,8 @@ fn checkFunction(
             var it = m.iterator();
             while (it.next()) |e| try entry.put(e.key_ptr.*, e.value_ptr.*);
         }
-        const results = try flow_mod.analyze(state, ta, cfg, entry);
+        try flow_mod.collectEscapes(f.body, &flow_ctx.escaped);
+        const results = try flow_mod.analyze(state, ta, cfg, entry, &flow_ctx);
         const slot = try ta.allocator.create(flow_mod.FlowResults);
         slot.* = results;
         env.flow_results = slot;

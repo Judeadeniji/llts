@@ -59,6 +59,233 @@ pub const FlowEnv = struct {
     }
 };
 
+/// Names whose narrowed type can change without passing through a
+/// `declaration`/`assignment` statement. Built once per function body.
+pub const FlowContext = struct {
+    /// Mutable module globals: any call into LLTS code may assign them.
+    globals: std.StringHashMap(void),
+    /// Locals whose address escapes (`&x`, `&h.field`) or that a closure
+    /// captures. A call may write them through the saved reference.
+    escaped: std.StringHashMap(void),
+
+    pub fn init(allocator: std.mem.Allocator) FlowContext {
+        return .{
+            .globals = std.StringHashMap(void).init(allocator),
+            .escaped = std.StringHashMap(void).init(allocator),
+        };
+    }
+
+    pub fn deinit(self: *FlowContext) void {
+        self.globals.deinit();
+        self.escaped.deinit();
+    }
+};
+
+/// Record the names a call may write behind flow analysis's back: the root
+/// binding of every address-of expression and every name a nested closure
+/// references. Captures are over-approximated on purpose — a false positive
+/// only drops a narrowing, never keeps a stale one.
+pub fn collectEscapes(body: *ast.Node, out: *std.StringHashMap(void)) !void {
+    try scanEscapes(body, out, false);
+}
+
+fn scanEscapes(node: *ast.Node, out: *std.StringHashMap(void), in_closure: bool) !void {
+    switch (node.*) {
+        .primary => |p| {
+            if (in_closure and (p.kind == .identifier or p.kind == .register)) {
+                try out.put(p.name, {});
+            }
+        },
+        .unary => |u| {
+            if (std.mem.eql(u8, u.operator, "&")) {
+                if (addrRoot(u.arg)) |name| try out.put(name, {});
+            }
+            try scanEscapes(u.arg, out, in_closure);
+        },
+        .function_decl => |f| try scanEscapes(f.body, out, true),
+        .declaration => |d| try scanEscapes(d.value, out, in_closure),
+        .assignment => |a| {
+            try scanEscapes(a.left, out, in_closure);
+            try scanEscapes(a.right, out, in_closure);
+        },
+        .call => |c| {
+            // `@addrOf(x)` exposes the same storage as `&x`.
+            if (c.callee.* == .primary and std.mem.eql(u8, c.callee.primary.name, "@addrOf") and
+                c.args.len >= 1)
+            {
+                if (addrRoot(c.args[0])) |name| try out.put(name, {});
+            }
+            try scanEscapes(c.callee, out, in_closure);
+            for (c.args) |a| try scanEscapes(a, out, in_closure);
+        },
+        .binary => |b| {
+            try scanEscapes(b.left, out, in_closure);
+            try scanEscapes(b.right, out, in_closure);
+        },
+        .member => |m| try scanEscapes(m.object, out, in_closure),
+        .index => |ix| {
+            try scanEscapes(ix.object, out, in_closure);
+            if (ix.index) |i| try scanEscapes(i, out, in_closure);
+            if (ix.end) |e| try scanEscapes(e, out, in_closure);
+        },
+        .array_literal => |a| for (a.elements) |el| try scanEscapes(el, out, in_closure),
+        .struct_init => |si| for (si.fields) |f| try scanEscapes(f.value, out, in_closure),
+        .error_expr => |e| for (e.args) |a| try scanEscapes(a, out, in_closure),
+        .comptime_expr => |ce| try scanEscapes(ce.expr, out, in_closure),
+        .try_expr => |t| try scanEscapes(t.expression, out, in_closure),
+        .unwrap_expr => |u| try scanEscapes(u.expression, out, in_closure),
+        .return_expr => |r| if (r.return_value) |v| try scanEscapes(v, out, in_closure),
+        .break_expr => |br| if (br.value) |v| try scanEscapes(v, out, in_closure),
+        .continue_expr => |c| if (c.value) |v| try scanEscapes(v, out, in_closure),
+        .block => |b| for (b.statements) |s| try scanEscapes(s, out, in_closure),
+        .if_expr => |i| {
+            try scanEscapes(i.condition, out, in_closure);
+            if (i.pipe_value) |pv| try scanEscapes(pv, out, in_closure);
+            try scanEscapes(i.body, out, in_closure);
+            if (i.else_body) |eb| try scanEscapes(eb, out, in_closure);
+        },
+        .for_expr => |f| {
+            try scanEscapes(f.expr, out, in_closure);
+            try scanEscapes(f.body, out, in_closure);
+        },
+        .switch_expr => |sw| {
+            try scanEscapes(sw.condition, out, in_closure);
+            for (sw.prongs) |p| {
+                for (p.patterns) |pat| try scanEscapes(pat, out, in_closure);
+                try scanEscapes(p.body, out, in_closure);
+            }
+        },
+        .defer_stmt => |d| try scanEscapes(d.body, out, in_closure),
+        else => {},
+    }
+}
+
+/// Root binding of an address-of operand: `&x`, `&h.field`, `&arr[i]` all
+/// expose the storage of `x` / `h` / `arr`.
+fn addrRoot(node: *ast.Node) ?[]const u8 {
+    return switch (node.*) {
+        .primary => |p| if (p.kind == .identifier or p.kind == .register) p.name else null,
+        .member => |m| addrRoot(m.object),
+        .index => |ix| addrRoot(ix.object),
+        .try_expr => |t| addrRoot(t.expression),
+        .unwrap_expr => |u| addrRoot(u.expression),
+        else => null,
+    };
+}
+
+const CallInfo = struct {
+    any: bool = false,
+    user: bool = false,
+};
+
+fn combineCalls(a: CallInfo, b: CallInfo) CallInfo {
+    return .{ .any = a.any or b.any, .user = a.user or b.user };
+}
+
+/// Whether a statement contains a call, and whether any of those calls can
+/// reach LLTS code. Control-flow bodies are separate CFG blocks and are not
+/// scanned here; only the part evaluated in this block is.
+fn scanCalls(state: *state_mod.CompilerState, node: *ast.Node) CallInfo {
+    switch (node.*) {
+        .call => |c| {
+            var info = CallInfo{ .any = true, .user = callReachesUserCode(state, &c) };
+            info = combineCalls(info, scanCalls(state, c.callee));
+            for (c.args) |a| info = combineCalls(info, scanCalls(state, a));
+            return info;
+        },
+        .declaration => |d| return scanCalls(state, d.value),
+        .assignment => |a| return combineCalls(scanCalls(state, a.left), scanCalls(state, a.right)),
+        .binary => |b| return combineCalls(scanCalls(state, b.left), scanCalls(state, b.right)),
+        .unary => |u| return scanCalls(state, u.arg),
+        .member => |m| return scanCalls(state, m.object),
+        .index => |ix| {
+            var info = scanCalls(state, ix.object);
+            if (ix.index) |i| info = combineCalls(info, scanCalls(state, i));
+            if (ix.end) |e| info = combineCalls(info, scanCalls(state, e));
+            return info;
+        },
+        .array_literal => |a| {
+            var info = CallInfo{};
+            for (a.elements) |el| info = combineCalls(info, scanCalls(state, el));
+            return info;
+        },
+        .struct_init => |si| {
+            var info = CallInfo{};
+            for (si.fields) |f| info = combineCalls(info, scanCalls(state, f.value));
+            return info;
+        },
+        .error_expr => |e| {
+            var info = CallInfo{};
+            for (e.args) |a| info = combineCalls(info, scanCalls(state, a));
+            return info;
+        },
+        .comptime_expr => |ce| return scanCalls(state, ce.expr),
+        .try_expr => |t| return scanCalls(state, t.expression),
+        .unwrap_expr => |u| return scanCalls(state, u.expression),
+        .return_expr => |r| return if (r.return_value) |v| scanCalls(state, v) else .{},
+        .break_expr => |br| return if (br.value) |v| scanCalls(state, v) else .{},
+        .continue_expr => |c| return if (c.value) |v| scanCalls(state, v) else .{},
+        .if_expr => |i| {
+            var info = scanCalls(state, i.condition);
+            if (i.pipe_value) |pv| info = combineCalls(info, scanCalls(state, pv));
+            return info;
+        },
+        .for_expr => |f| return scanCalls(state, f.expr),
+        .switch_expr => |sw| {
+            var info = scanCalls(state, sw.condition);
+            for (sw.prongs) |p| {
+                for (p.patterns) |pat| info = combineCalls(info, scanCalls(state, pat));
+            }
+            return info;
+        },
+        .block => |b| {
+            var info = CallInfo{};
+            for (b.statements) |s| info = combineCalls(info, scanCalls(state, s));
+            return info;
+        },
+        // A closure literal is not called by creating it. A deferred body
+        // runs at scope exit, before any read that follows the scope, so its
+        // calls count here (clearing early only loses precision).
+        .defer_stmt => |d| return scanCalls(state, d.body),
+        .function_decl => return .{},
+        else => return .{},
+    }
+}
+
+fn callReachesUserCode(state: *state_mod.CompilerState, c: *const ast.Call) bool {
+    if (c.inline_asm != null) return false;
+    const name = switch (c.callee.*) {
+        .primary => |p| p.name,
+        else => return true,
+    };
+    // Intrinsics and the runtime builtins cannot touch LLTS bindings except
+    // through pointers handed to them (covered by `escaped`).
+    if (name.len > 0 and name[0] == '@') return false;
+    if (std.mem.eql(u8, name, "len")) return false;
+    if (std.mem.eql(u8, name, "__exit")) return false;
+    return !state.isNativeCallable(name);
+}
+
+fn clearNames(env: *FlowEnv, names: *const std.StringHashMap(void)) void {
+    var it = names.keyIterator();
+    while (it.next()) |n| _ = env.types.remove(n.*);
+}
+
+/// True when an assignment target writes the whole pointee (`*p = v`,
+/// `**pp = v`): the pointee storage may be any escaped local or global.
+fn isDerefWrite(node: *ast.Node) bool {
+    return switch (node.*) {
+        .unary => |u| std.mem.eql(u8, u.operator, "*"),
+        .try_expr => |t| isDerefWrite(t.expression),
+        .unwrap_expr => |u| isDerefWrite(u.expression),
+        else => false,
+    };
+}
+
+fn isAssertCall(c: *const ast.Call) bool {
+    return c.callee.* == .primary and std.mem.eql(u8, c.callee.primary.name, "assert");
+}
+
 /// Lattice join of two types at a control-flow merge:
 ///   • equal → that type
 ///   • one ⊑ other → the supertype
@@ -430,14 +657,21 @@ pub fn transferStmt(
     ta: ir.TypeAlloc,
     env: *FlowEnv,
     node: *ast.Node,
+    ctx: *const FlowContext,
 ) FlowError!void {
+    // A call can write bindings without a visible assignment: through a
+    // pointer whose address escaped, a closure capture, or a module global.
+    const calls = scanCalls(state, node);
+    if (calls.any) clearNames(env, &ctx.escaped);
+    if (calls.user) clearNames(env, &ctx.globals);
+
     switch (node.*) {
         // `assert(cond)` aborts on the false edge, so everything after it
         // runs only when `cond` held: apply the condition's true-edge facts.
+        // Skip when the condition itself calls code, since a mutation there
+        // may invalidate a fact that was true earlier in the expression.
         .call => |c| {
-            if (c.callee.* == .primary and c.args.len >= 1 and
-                std.mem.eql(u8, c.callee.primary.name, "assert"))
-            {
+            if (isAssertCall(&c) and c.args.len >= 1 and !scanCalls(state, c.args[0]).any) {
                 var facts: std.ArrayList(NarrowFact) = .empty;
                 defer facts.deinit(ta.allocator);
                 try extractFacts(state, ta, env, c.args[0], &facts);
@@ -457,6 +691,12 @@ pub fn transferStmt(
             if (t != .unknown) try env.put(d.name, t);
         },
         .assignment => |a| {
+            // Writing through a pointer can rebind any escaped local or
+            // module global the pointer may alias.
+            if (isDerefWrite(a.left)) {
+                clearNames(env, &ctx.escaped);
+                clearNames(env, &ctx.globals);
+            }
             if (a.left.* == .primary) {
                 const p = a.left.primary;
                 if (p.kind == .identifier or p.kind == .register) {
@@ -593,6 +833,7 @@ pub fn analyze(
     ta: ir.TypeAlloc,
     cfg: *const cfg_mod.CFG,
     entry_env: FlowEnv,
+    ctx: *const FlowContext,
 ) FlowError!FlowResults {
     var results = FlowResults.init(ta.allocator);
     errdefer results.deinit();
@@ -633,7 +874,7 @@ pub fn analyze(
             }
             gop.value_ptr.* = snap;
 
-            try transferStmt(state, ta, &cur, s);
+            try transferStmt(state, ta, &cur, s, ctx);
         }
 
         // Terminator: compute successor envs.
