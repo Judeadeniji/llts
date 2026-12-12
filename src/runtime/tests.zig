@@ -1098,3 +1098,81 @@ test "runtime: trace.active is threadlocal" {
     try testing.expect(b != null);
     try testing.expect(a != b);
 }
+
+// --- Phase 3: channels -----------------------------------------------------
+
+const chan = rt.chan;
+const pool = rt.pool;
+
+test "chan: send/recv round trip" {
+    const ch = chan.create(@sizeOf(i64), 4) orelse return error.OutOfMemory;
+    defer chan.destroy(ch);
+    const v: i64 = 42;
+    try testing.expectEqual(@as(i64, 1), chan.llts_chan_send(ch, @ptrCast(&v)));
+    var out: i64 = 0;
+    try testing.expectEqual(@as(i64, 1), chan.llts_chan_recv(ch, @ptrCast(&out)));
+    try testing.expectEqual(@as(i64, 42), out);
+}
+
+test "chan: close drains then returns false" {
+    const ch = chan.create(@sizeOf(i64), 2) orelse return error.OutOfMemory;
+    defer chan.destroy(ch);
+    const v: i64 = 7;
+    _ = chan.llts_chan_send(ch, @ptrCast(&v));
+    chan.llts_chan_close(ch);
+    var out: i64 = 0;
+    try testing.expectEqual(@as(i64, 1), chan.llts_chan_recv(ch, @ptrCast(&out)));
+    try testing.expectEqual(@as(i64, 7), out);
+    try testing.expectEqual(@as(i64, 0), chan.llts_chan_recv(ch, @ptrCast(&out)));
+    // send after close fails
+    try testing.expectEqual(@as(i64, 0), chan.llts_chan_send(ch, @ptrCast(&v)));
+}
+
+test "chan: try_send/try_recv" {
+    const ch = chan.create(@sizeOf(i64), 1) orelse return error.OutOfMemory;
+    defer chan.destroy(ch);
+    const v: i64 = 9;
+    try testing.expectEqual(@as(i64, 1), chan.llts_chan_try_send(ch, @ptrCast(&v)));
+    try testing.expectEqual(@as(i64, 0), chan.llts_chan_try_send(ch, @ptrCast(&v))); // full
+    var out: i64 = 0;
+    try testing.expectEqual(@as(i64, 1), chan.llts_chan_try_recv(ch, @ptrCast(&out)));
+    try testing.expectEqual(@as(i64, 9), out);
+    try testing.expectEqual(@as(i64, 0), chan.llts_chan_try_recv(ch, @ptrCast(&out)));
+}
+
+test "chan: blocking send/recv across threads" {
+    const ch = chan.create(@sizeOf(i64), 1) orelse return error.OutOfMemory;
+    defer chan.destroy(ch);
+    const S = struct {
+        fn producer(c: *chan.Channel) void {
+            var v: i64 = 123;
+            _ = chan.llts_chan_send(c, @ptrCast(&v));
+        }
+    };
+    const t = try Thread.spawn(.{}, S.producer, .{ch});
+    var out: i64 = 0;
+    try testing.expectEqual(@as(i64, 1), chan.llts_chan_recv(ch, @ptrCast(&out)));
+    try testing.expectEqual(@as(i64, 123), out);
+    t.join();
+}
+
+// --- Phase 3: thread pool --------------------------------------------------
+
+test "pool: spawn and scope wait" {
+    pool.llts_pool_init(2);
+    defer pool.llts_pool_deinit();
+    const State = struct {
+        var counter: std.atomic.Value(i64) = .init(0);
+        fn job(arg: ?*anyopaque) void {
+            _ = arg;
+            _ = counter.fetchAdd(1, .monotonic);
+        }
+    };
+    State.counter.store(0, .release);
+    pool.llts_pool_spawn(@intFromPtr(&State.job), 0);
+    pool.llts_pool_spawn(@intFromPtr(&State.job), 0);
+    pool.llts_pool_spawn(@intFromPtr(&State.job), 0);
+    pool.llts_pool_scope_wait();
+    try testing.expectEqual(@as(i64, 3), State.counter.load(.acquire));
+    try testing.expectEqual(@as(usize, 0), pool.llts_pool_pending());
+}

@@ -29,6 +29,8 @@ const process_mod = @import("process.zig");
 const widths_mod = @import("widths.zig");
 const trace_mod = @import("trace.zig");
 const test_mod = @import("test.zig");
+const chan_mod = @import("chan.zig");
+const pool_mod = @import("pool.zig");
 
 pub const Context = context_mod.Context;
 pub const FrameMark = context_mod.Context.FrameMark;
@@ -44,6 +46,8 @@ pub const process = process_mod;
 pub const widths = widths_mod;
 pub const trace = trace_mod;
 pub const test_runner = test_mod;
+pub const chan = chan_mod;
+pub const pool = pool_mod;
 
 pub const Width = widths_mod.Width;
 
@@ -81,4 +85,6 @@ test {
     _ = @import("widths.zig");
     _ = @import("trace.zig");
     _ = @import("test.zig");
+    _ = @import("chan.zig");
+    _ = @import("pool.zig");
 }
