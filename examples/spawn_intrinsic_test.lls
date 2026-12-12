@@ -1,0 +1,10 @@
+@const $conc = @import("concurrency");
+@const $log = @import("log");
+
+pub @func main() {
+    @spawn(@func(): void {
+        log.info("spawned");
+    });
+    conc.scope_wait();
+    log.info("done");
+}

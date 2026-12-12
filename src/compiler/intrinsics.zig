@@ -22,6 +22,7 @@ pub const Intrinsic = enum {
     isError,
     sizeOf,
     sendable,
+    spawn,
     alignOf,
     zeroed,
     nameOf,
@@ -54,6 +55,7 @@ const intrinsics = std.StaticStringMap(Intrinsic).initComptime(.{
     .{ "@isError", .isError },
     .{ "@sizeOf", .sizeOf },
     .{ "@sendable", .sendable },
+    .{ "@spawn", .spawn },
     .{ "@alignOf", .alignOf },
     .{ "@zeroed", .zeroed },
     .{ "@nameOf", .nameOf },
@@ -100,6 +102,7 @@ pub fn arity(intr: Intrinsic) Arity {
         .isError => .{ .exact = 1 },
         .sizeOf => .{ .exact = 1 },
         .sendable => .{ .exact = 1 },
+        .spawn => .{ .exact = 1 },
         .alignOf => .{ .exact = 1 },
         .zeroed => .{ .exact = 1 },
         .nameOf => .{ .exact = 1 },
@@ -215,6 +218,18 @@ pub fn typecheck(state: *CompilerState, env: *typecheck_root.Env, ta: ir.TypeAll
             const ok = sendability.isSendable(state, t, 0);
             try state.sendable_results.put(call_node, ok);
             return ir.TBool;
+        },
+        .spawn => {
+            if (c.args.len != 1) return compile_errors.compileFailFmt(state, "@spawn expects 1 argument", .{});
+            _ = try typecheck_root.inferExpr(state, env, ta, c.args[0]);
+            var it = state.externs.iterator();
+            while (it.next()) |entry| {
+                if (std.mem.eql(u8, entry.value_ptr.symbol, "spawn")) {
+                    try state.extern_calls.put(call_node, entry.key_ptr.*);
+                    break;
+                }
+            }
+            return ir.TVoid;
         },
         .alignOf => {
             const arg = c.args[0];

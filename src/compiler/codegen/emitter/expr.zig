@@ -603,6 +603,16 @@ pub fn emitCall(self: *Emitter, node: *ast_mod.Node, c: *const ast_mod.Call) any
             }
             return self.failAt(node, "native backend cannot determine @sendable statically", .{});
         }
+        if (std.mem.eql(u8, intrinsic, "@spawn")) {
+            if (c.args.len != 1) return self.failAt(node, "@spawn expects 1 argument", .{});
+            var spawn_name: ?[]const u8 = null;
+            var it = self.state.externs.iterator();
+            while (it.next()) |entry| {
+                if (std.mem.eql(u8, entry.value_ptr.symbol, "spawn")) { spawn_name = entry.key_ptr.*; break; }
+            }
+            if (spawn_name == null) return self.failAt(node, "@spawn requires importing std/concurrency", .{});
+            return emitExternCall(self, node, c, spawn_name.?);
+        }
         if (std.mem.eql(u8, intrinsic, "@alignOf")) {
             if (c.args.len != 1) return self.failAt(node, "@alignOf expects 1 argument", .{});
             if (self.state.align_of_results.get(node)) |al| {

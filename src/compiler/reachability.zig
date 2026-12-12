@@ -383,6 +383,16 @@ fn noteCall(
     result: *Result,
     work: *std.ArrayList([]const u8),
 ) !void {
+    if (callee.* == .primary and std.mem.eql(u8, callee.primary.name, "@spawn")) {
+        var it = state.externs.iterator();
+        while (it.next()) |entry| {
+            if (std.mem.eql(u8, entry.value_ptr.symbol, "spawn")) {
+                try result.externs.put(entry.value_ptr.symbol, {});
+                return;
+            }
+        }
+        return;
+    }
     if (try resolveCallTarget(state, callee)) |name| {
         if (state.isNativeCallable(name)) {
             try noteExternRef(state, name, result);
