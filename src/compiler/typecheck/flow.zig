@@ -47,6 +47,41 @@ pub const FlowEnv = struct {
         try self.types.put(name, t);
     }
 
+    /// Drop every `name.field…` entry, keeping `name` itself. Used when the
+    /// binding is rebound: facts about its fields no longer describe it.
+    pub fn removeSubPaths(self: *FlowEnv, name: []const u8) void {
+        var it = self.types.keyIterator();
+        var dead: std.ArrayList([]const u8) = .empty;
+        defer dead.deinit(self.allocator);
+        while (it.next()) |k| {
+            if (hasPathPrefix(k.*, name)) dead.append(self.allocator, k.*) catch {};
+        }
+        for (dead.items) |k| _ = self.types.remove(k);
+    }
+
+    /// Drop `name` and every `name.field…` entry.
+    pub fn removePath(self: *FlowEnv, name: []const u8) void {
+        _ = self.types.remove(name);
+        self.removeSubPaths(name);
+    }
+
+    /// Drop all `a.b…` entries, keeping plain binding entries.
+    pub fn clearPaths(self: *FlowEnv) void {
+        var it = self.types.keyIterator();
+        var dead: std.ArrayList([]const u8) = .empty;
+        defer dead.deinit(self.allocator);
+        while (it.next()) |k| {
+            if (std.mem.indexOfScalar(u8, k.*, '.') != null) dead.append(self.allocator, k.*) catch {};
+        }
+        for (dead.items) |k| _ = self.types.remove(k);
+    }
+
+    /// Clear `name` and its sub-paths for each key in `names`.
+    pub fn clearNames(self: *FlowEnv, names: *const std.StringHashMap(void)) void {
+        var it = names.keyIterator();
+        while (it.next()) |n| self.removePath(n.*);
+    }
+
     /// Structural equality of the narrowed-type maps.
     pub fn eql(self: *const FlowEnv, other: *const FlowEnv) bool {
         if (self.types.count() != other.types.count()) return false;
@@ -59,6 +94,44 @@ pub const FlowEnv = struct {
     }
 };
 
+/// Prefix check for flow keys: `h.u` has path prefix `h`, `h.u.name` has
+/// prefix `h.u`.
+fn hasPathPrefix(key: []const u8, root: []const u8) bool {
+    if (key.len <= root.len) return false;
+    if (!std.mem.eql(u8, key[0..root.len], root)) return false;
+    return key[root.len] == '.';
+}
+
+/// Flow key for a place expression: a binding name (`h`) or a member chain
+/// (`h.u`, `self.head.next`). Index/deref places have no stable key.
+pub fn pathKey(allocator: std.mem.Allocator, node: *ast.Node) !?[]const u8 {
+    return switch (node.*) {
+        .primary => |p| blk: {
+            if (p.kind != .identifier and p.kind != .register) break :blk null;
+            break :blk p.name;
+        },
+        .member => |m| blk: {
+            if (m.property.* != .primary) break :blk null;
+            const base = (try pathKey(allocator, m.object)) orelse break :blk null;
+            break :blk try std.fmt.allocPrint(allocator, "{s}.{s}", .{ base, m.property.primary.name });
+        },
+        .try_expr => |t| try pathKey(allocator, t.expression),
+        .unwrap_expr => |u| try pathKey(allocator, u.expression),
+        else => null,
+    };
+}
+
+/// Root binding name of a place expression (`h` for `h.u.name`).
+pub fn pathRoot(node: *ast.Node) ?[]const u8 {
+    return switch (node.*) {
+        .primary => |p| if (p.kind == .identifier or p.kind == .register) p.name else null,
+        .member => |m| pathRoot(m.object),
+        .try_expr => |t| pathRoot(t.expression),
+        .unwrap_expr => |u| pathRoot(u.expression),
+        else => null,
+    };
+}
+
 /// Names whose narrowed type can change without passing through a
 /// `declaration`/`assignment` statement. Built once per function body.
 pub const FlowContext = struct {
@@ -67,17 +140,22 @@ pub const FlowContext = struct {
     /// Locals whose address escapes (`&x`, `&h.field`) or that a closure
     /// captures. A call may write them through the saved reference.
     escaped: std.StringHashMap(void),
+    /// Pointer-typed bindings: a call may write through them, so facts about
+    /// `p.field` do not survive calls even though `&p` was never taken.
+    ptrs: std.StringHashMap(void),
 
     pub fn init(allocator: std.mem.Allocator) FlowContext {
         return .{
             .globals = std.StringHashMap(void).init(allocator),
             .escaped = std.StringHashMap(void).init(allocator),
+            .ptrs = std.StringHashMap(void).init(allocator),
         };
     }
 
     pub fn deinit(self: *FlowContext) void {
         self.globals.deinit();
         self.escaped.deinit();
+        self.ptrs.deinit();
     }
 };
 
@@ -266,11 +344,6 @@ fn callReachesUserCode(state: *state_mod.CompilerState, c: *const ast.Call) bool
     return !state.isNativeCallable(name);
 }
 
-fn clearNames(env: *FlowEnv, names: *const std.StringHashMap(void)) void {
-    var it = names.keyIterator();
-    while (it.next()) |n| _ = env.types.remove(n.*);
-}
-
 /// True when an assignment target writes the whole pointee (`*p = v`,
 /// `**pp = v`): the pointee storage may be any escaped local or global.
 fn isDerefWrite(node: *ast.Node) bool {
@@ -396,12 +469,10 @@ fn extractFactsInner(
             }
         },
         .call => |c| try extractCallFacts(state, ta, env, &c, out, negated),
-        .primary => |p| {
-            // Bare identifier condition: `@if (x)` / `@if (!x)` / `@if (x | v)`
-            // where `x` is optional — true edge means non-null.
-            if (p.kind == .identifier or p.kind == .register) {
-                try truthinessFact(state, ta, env, p.name, negated, out);
-            }
+        .primary, .member => {
+            // Bare optional in boolean position (`@if (x)`, `@if (h.u)`):
+            // true edge means non-null.
+            try truthinessFact(state, ta, env, cond, negated, out);
         },
         else => {},
     }
@@ -413,26 +484,33 @@ fn truthinessFact(
     state: *state_mod.CompilerState,
     ta: ir.TypeAlloc,
     env: *const FlowEnv,
-    name: []const u8,
+    subject: *ast.Node,
     negated: bool,
     out: *std.ArrayList(NarrowFact),
 ) FlowError!void {
-    const cur = lookupVarType(state, env, name) orelse return;
+    const key = (try pathKey(ta.allocator, subject)) orelse return;
+    const cur = placeType(state, ta, env, subject) orelse return;
     const payload = ir.optionalPayload(ir.peelDefined(cur)) orelse return;
     try out.append(ta.allocator, .{
-        .name = name,
+        .name = key,
         .true_type = if (negated) ir.TNull else payload,
         .false_type = if (negated) payload else ir.TNull,
     });
 }
 
-fn lookupVarType(
+/// Current type of a place (`x`, `h.u`): the flow entry if one exists,
+/// otherwise the declared type derived by walking struct fields from the
+/// root binding's flow/declared type.
+fn placeType(
     state: *state_mod.CompilerState,
+    ta: ir.TypeAlloc,
     env: *const FlowEnv,
-    name: []const u8,
+    node: *ast.Node,
 ) ?ir.Type {
-    _ = state;
-    return env.get(name);
+    const key = (pathKey(ta.allocator, node) catch null) orelse return null;
+    if (env.get(key)) |t| return t;
+    const t = inferRhsType(state, ta, env, node);
+    return if (t == .unknown) null else t;
 }
 
 fn extractBinaryFacts(
@@ -502,7 +580,7 @@ fn isNullLiteral(node: *ast.Node) bool {
     return node.* == .literal and node.literal.literal_type == .null;
 }
 
-/// `x == null` / `x != null` where `x` is a primary identifier whose current
+/// `x == null` / `x != null` (also `h.u == null`) where the place's current
 /// type is optional (`?T` or `T | null`).
 fn nullCheckFact(
     state: *state_mod.CompilerState,
@@ -513,10 +591,8 @@ fn nullCheckFact(
     negated: bool,
     out: *std.ArrayList(NarrowFact),
 ) !bool {
-    if (subject.* != .primary) return false;
-    const p = subject.primary;
-    if (p.kind != .identifier and p.kind != .register) return false;
-    const cur = lookupVarType(state, env, p.name) orelse return false;
+    const key = (try pathKey(ta.allocator, subject)) orelse return false;
+    const cur = placeType(state, ta, env, subject) orelse return false;
     const payload = ir.optionalPayload(ir.peelDefined(cur)) orelse return false;
 
     // When the condition is true: `== null` → payload is null; `!= null` → payload type.
@@ -525,7 +601,7 @@ fn nullCheckFact(
     const true_type: ?ir.Type = if (true_is_null) ir.TNull else payload;
     const false_type: ?ir.Type = if (true_is_null) payload else ir.TNull;
     try out.append(ta.allocator, .{
-        .name = p.name,
+        .name = key,
         .true_type = true_type,
         .false_type = false_type,
     });
@@ -554,11 +630,9 @@ fn kindDiscrimFact(
     } else return false;
 
     const subject = subject_node.?;
-    if (subject.* != .primary) return false;
-    const pname = subject.primary.name;
-    if (subject.primary.kind != .identifier and subject.primary.kind != .register) return false;
+    const key = (try pathKey(ta.allocator, subject)) orelse return false;
 
-    const cur = lookupVarType(state, env, pname) orelse return false;
+    const cur = placeType(state, ta, env, subject) orelse return false;
     const peeled = ir.peelDefined(cur);
     if (peeled != .union_) return false;
 
@@ -595,11 +669,19 @@ fn kindDiscrimFact(
         try ta.unionType(remaining.items);
 
     try out.append(ta.allocator, .{
-        .name = pname,
+        .name = key,
         .true_type = if (true_is_match) match_type else else_type,
         .false_type = if (true_is_match) else_type else match_type,
     });
     return true;
+}
+
+/// True for an error-set variant pattern (`E.A`) in a `@switch` prong.
+fn isErrorVariantPattern(state: *state_mod.CompilerState, node: *ast.Node) bool {
+    if (node.* != .member) return false;
+    const m = node.member;
+    if (m.property.* != .primary) return false;
+    return from_ast.resolveErrorSetName(state, m.object) != null;
 }
 
 fn isKindMember(node: *ast.Node) bool {
@@ -633,18 +715,16 @@ fn extractCallFacts(
     if (c.callee.* != .primary) return;
     if (!std.mem.eql(u8, c.callee.primary.name, "@isError")) return;
     if (c.args.len != 1) return;
-    if (c.args[0].* != .primary) return;
-    const p = c.args[0].primary;
-    if (p.kind != .identifier and p.kind != .register) return;
+    const key = (try pathKey(ta.allocator, c.args[0])) orelse return;
 
-    const cur = lookupVarType(state, env, p.name) orelse return;
+    const cur = placeType(state, ta, env, c.args[0]) orelse return;
     const peeled = ir.peelDefined(cur);
     if (!ir.isErrorUnion(peeled) and !ir.isErrorArm(peeled)) return;
 
     const success = try ir.unwrapError(ta, peeled);
     const true_is_error = !negated;
     try out.append(ta.allocator, .{
-        .name = p.name,
+        .name = key,
         .true_type = if (true_is_error) ir.TError else success,
         .false_type = if (true_is_error) success else ir.TError,
     });
@@ -661,9 +741,13 @@ pub fn transferStmt(
 ) FlowError!void {
     // A call can write bindings without a visible assignment: through a
     // pointer whose address escaped, a closure capture, or a module global.
+    // Pointer-typed roots lose their field facts on any call too.
     const calls = scanCalls(state, node);
-    if (calls.any) clearNames(env, &ctx.escaped);
-    if (calls.user) clearNames(env, &ctx.globals);
+    if (calls.any) {
+        env.clearNames(&ctx.escaped);
+        env.clearNames(&ctx.ptrs);
+    }
+    if (calls.user) env.clearNames(&ctx.globals);
 
     switch (node.*) {
         // `assert(cond)` aborts on the false edge, so everything after it
@@ -681,7 +765,9 @@ pub fn transferStmt(
             }
         },
         .declaration => |d| {
-            // `$x: T = v` / `$x = v`
+            // `$x: T = v` / `$x = v` — a fresh binding replaces any facts
+            // (including `x.field…`) recorded for an earlier same-named one.
+            env.removeSubPaths(d.name);
             var t: ir.Type = ir.TUnknown;
             if (d.type_annotation) |ann| {
                 t = from_ast.typeFromAst(ann, state, ta) catch ir.TUnknown;
@@ -694,17 +780,31 @@ pub fn transferStmt(
             // Writing through a pointer can rebind any escaped local or
             // module global the pointer may alias.
             if (isDerefWrite(a.left)) {
-                clearNames(env, &ctx.escaped);
-                clearNames(env, &ctx.globals);
+                env.clearNames(&ctx.escaped);
+                env.clearNames(&ctx.globals);
+                env.clearNames(&ctx.ptrs);
+                env.clearPaths();
             }
             if (a.left.* == .primary) {
                 const p = a.left.primary;
                 if (p.kind == .identifier or p.kind == .register) {
+                    // Rebinding `x` invalidates facts about `x.field…`.
+                    env.removeSubPaths(p.name);
                     const t = inferRhsType(state, ta, env, a.right);
                     // Only refine when we learned something concrete;
                     // otherwise keep the previous (possibly declared) state.
                     if (t != .unknown) try env.put(p.name, t);
                 }
+            } else if (try pathKey(ta.allocator, a.left)) |key| {
+                // `h.u = v`: the write may alias any other tracked place, so
+                // drop every path fact, then record this place's new type.
+                env.clearPaths();
+                const t = inferRhsType(state, ta, env, a.right);
+                if (t != .unknown) try env.put(key, t);
+            } else if (addrRoot(a.left) != null) {
+                // Index/deref write through some root: tracked places may
+                // have changed underneath their roots.
+                env.clearPaths();
             }
         },
         else => {},
@@ -910,9 +1010,52 @@ pub fn analyze(
                     }
                 }
 
+                // Optional/error-union subject: a `null` prong narrows to
+                // `null`, an error-variant prong to `error`, and `@else`
+                // to the payload/success arm once those are covered.
+                var place_key: ?[]const u8 = null;
+                var opt_payload: ?ir.Type = null;
+                var err_success: ?ir.Type = null;
+                if (try pathKey(ta.allocator, sw.cond)) |k| {
+                    if (placeType(state, ta, &cur, sw.cond)) |st| {
+                        const peeled = ir.peelDefined(st);
+                        if (ir.optionalPayload(peeled)) |pl| {
+                            place_key = k;
+                            opt_payload = pl;
+                        } else if (ir.isErrorUnion(peeled)) {
+                            place_key = k;
+                            err_success = try ir.unwrapError(ta, peeled);
+                        }
+                    }
+                }
+                var null_covered = false;
+                var err_covered = false;
+
                 for (sw.arms) |arm| {
                     var arm_env = try cur.clone();
                     defer arm_env.deinit();
+
+                    if (place_key) |k| {
+                        if (arm.is_else) {
+                            if (opt_payload) |pl| {
+                                if (null_covered) try arm_env.put(k, pl);
+                            }
+                            if (err_success) |ok| {
+                                if (err_covered) try arm_env.put(k, ok);
+                            }
+                        } else {
+                            for (arm.patterns) |pat| {
+                                if (isNullLiteral(pat)) {
+                                    null_covered = true;
+                                    try arm_env.put(k, ir.TNull);
+                                }
+                                if (isErrorVariantPattern(state, pat)) {
+                                    err_covered = true;
+                                    try arm_env.put(k, ir.TError);
+                                }
+                            }
+                        }
+                    }
 
                     if (subject_name) |sn| {
                         if (cur.get(sn)) |subj_t| {

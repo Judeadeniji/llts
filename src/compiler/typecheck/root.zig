@@ -2509,7 +2509,7 @@ fn inferExprInner(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAlloc, 
         .unary => |u| try inferUnaryExpr(state, env, ta, u),
         .binary => |b| try inferBinaryExpr(state, env, ta, b),
         .call => |*c| try inferCall(state, env, ta, node, c),
-        .member => |m| try inferMemberExpr(state, env, ta, m),
+        .member => |m| try inferMemberExpr(state, env, ta, node, m),
         .index => |idx| try inferIndexExpr(state, env, ta, idx),
         .array_literal => |a| try inferArrayLiteral(state, env, ta, a),
         .struct_init => |init| try inferStructInit(state, env, ta, init),
@@ -2767,7 +2767,31 @@ fn inferBinaryExpr(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAlloc,
     return ir.TUnknown;
 }
 
-fn inferMemberExpr(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAlloc, m: ast.Member) TypecheckError!ir.Type {
+fn inferMemberExpr(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAlloc, node: *ast.Node, m: ast.Member) TypecheckError!ir.Type {
+    const declared = try inferMemberExprCore(state, env, ta, m);
+    // Flow overlay for places (`h.u`): when the dataflow pass narrowed this
+    // exact member chain, prefer it — provided it is still a subtype of the
+    // declared field type and the root binding is in scope (same guards as
+    // `Env.lookup` for plain variables).
+    if (env.flow) |f| {
+        if (flow_mod.pathRoot(node)) |root| {
+            if (!env.flow_dead.contains(root)) {
+                if (try flow_mod.pathKey(ta.allocator, node)) |key| {
+                    if (f.get(key)) |ft| {
+                        if (!ir.involvesUnknown(ft) and !ir.involvesUnknown(declared) and
+                            ir.isSubtype(ft, declared))
+                        {
+                            return ft;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return declared;
+}
+
+fn inferMemberExprCore(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAlloc, m: ast.Member) TypecheckError!ir.Type {
     if (m.property.* == .primary) {
         if (from_ast.resolveErrorSetName(state, m.object)) |esname| {
             if (state.error_sets.get(esname)) |ed| {
@@ -6089,16 +6113,29 @@ fn checkFunction(
             while (git.next()) |e| {
                 if (e.value_ptr.* == .unknown) continue;
                 try entry.put(e.key_ptr.*, e.value_ptr.*);
+                if (ir.peelDefined(e.value_ptr.*) == .ptr) {
+                    try flow_ctx.ptrs.put(e.key_ptr.*, {});
+                }
                 if (!top_consts.contains(e.key_ptr.*)) {
                     try flow_ctx.globals.put(e.key_ptr.*, {});
                 }
             }
             var git2 = env.globals.iterator();
-            while (git2.next()) |e| try entry.put(e.key_ptr.*, e.value_ptr.*);
+            while (git2.next()) |e| {
+                try entry.put(e.key_ptr.*, e.value_ptr.*);
+                if (ir.peelDefined(e.value_ptr.*) == .ptr) {
+                    try flow_ctx.ptrs.put(e.key_ptr.*, {});
+                }
+            }
         }
         for (env.locals.items) |*m| {
             var it = m.iterator();
-            while (it.next()) |e| try entry.put(e.key_ptr.*, e.value_ptr.*);
+            while (it.next()) |e| {
+                try entry.put(e.key_ptr.*, e.value_ptr.*);
+                if (ir.peelDefined(e.value_ptr.*) == .ptr) {
+                    try flow_ctx.ptrs.put(e.key_ptr.*, {});
+                }
+            }
         }
         try flow_mod.collectEscapes(f.body, &flow_ctx.escaped);
         const results = try flow_mod.analyze(state, ta, cfg, entry, &flow_ctx);
