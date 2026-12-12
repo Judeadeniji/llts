@@ -432,6 +432,20 @@ pub fn transferStmt(
     node: *ast.Node,
 ) FlowError!void {
     switch (node.*) {
+        // `assert(cond)` aborts on the false edge, so everything after it
+        // runs only when `cond` held: apply the condition's true-edge facts.
+        .call => |c| {
+            if (c.callee.* == .primary and c.args.len >= 1 and
+                std.mem.eql(u8, c.callee.primary.name, "assert"))
+            {
+                var facts: std.ArrayList(NarrowFact) = .empty;
+                defer facts.deinit(ta.allocator);
+                try extractFacts(state, ta, env, c.args[0], &facts);
+                for (facts.items) |f| {
+                    if (f.true_type) |tt| try env.put(f.name, tt);
+                }
+            }
+        },
         .declaration => |d| {
             // `$x: T = v` / `$x = v`
             var t: ir.Type = ir.TUnknown;

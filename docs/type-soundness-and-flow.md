@@ -169,6 +169,27 @@ u = null;
 # print(u.name); # COMPILE ERROR: Cannot access field 'name' on type 'null'
 ```
 
+### 3.4 Assertion Narrowing
+
+`assert(cond)` aborts when `cond` is false, so everything after it runs only on the true edge. The compiler applies the same facts as an `@if`:
+
+```llts
+@func printName(u: ?User) {
+    assert(u != null);
+    print(u.name); # OK: 'u' is narrowed to 'User'
+}
+```
+
+Error unions narrow through `@isError` as well:
+
+```llts
+$res = query();
+assert(!@isError(res));
+print(res); # OK: the success arm
+```
+
+The narrowing is unconditional within the enclosing block and ends when that block does. Immutable module-level `@const` bindings can be narrowed by flow facts too; mutable module globals are not narrowed, because a call may rebind them.
+
 ---
 
 ## 4. Control-Flow Branch Joins

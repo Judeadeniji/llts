@@ -1044,6 +1044,75 @@ test "typecheck: code after a noreturn call is unreachable" {
     try helpers.expectCompileFail(allocator, partial);
 }
 
+test "typecheck: assert narrows on the fall-through path" {
+    const allocator = std.testing.allocator;
+    const optional =
+        \\pub @struct User { pub name: string; }
+        \\@func show(u: ?User) {
+        \\    assert(u != null);
+        \\    print(u.name);
+        \\}
+        \\pub @func main() { show(null); }
+    ;
+    var analyzed = try helpers.analyzeSource(allocator, optional, null, true);
+    defer analyzed.deinit();
+
+    // `assert(!@isError(x))` leaves the success arm.
+    const error_union =
+        \\@error E { A }
+        \\@func get(): string | E { return "x"; }
+        \\@func show() {
+        \\    $r = get();
+        \\    assert(!@isError(r));
+        \\    print(r);
+        \\}
+        \\pub @func main() { show(); }
+    ;
+    var error_analyzed = try helpers.analyzeSource(allocator, error_union, null, true);
+    defer error_analyzed.deinit();
+
+    // The narrowing ends with the enclosing branch.
+    const branch_scoped =
+        \\pub @struct User { pub name: string; }
+        \\@func show(u: ?User, ok: bool) {
+        \\    @if (ok) {
+        \\        assert(u != null);
+        \\        print(u.name);
+        \\    }
+        \\    print(u.name);
+        \\}
+        \\pub @func main() { show(null, true); }
+    ;
+    try helpers.expectCompileFail(allocator, branch_scoped);
+}
+
+test "typecheck: immutable module constants participate in flow narrowing" {
+    const allocator = std.testing.allocator;
+    const src =
+        \\pub @struct User { pub name: string; }
+        \\@const $g: ?User = null;
+        \\@func show() {
+        \\    @if (g != null) {
+        \\        print(g.name);
+        \\    }
+        \\}
+        \\pub @func main() { show(); }
+    ;
+    var analyzed = try helpers.analyzeSource(allocator, src, null, true);
+    defer analyzed.deinit();
+
+    // Outside the guard the declared optional type returns.
+    const unwrapped =
+        \\pub @struct User { pub name: string; }
+        \\@const $g: ?User = null;
+        \\@func show() {
+        \\    print(g.name);
+        \\}
+        \\pub @func main() { show(); }
+    ;
+    try helpers.expectCompileFail(allocator, unwrapped);
+}
+
 test "typecheck: @memcpy and @memset take writable buffers of one element type" {
     const allocator = std.testing.allocator;
     const ok_src =
