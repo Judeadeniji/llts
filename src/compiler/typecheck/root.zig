@@ -2220,8 +2220,9 @@ fn noteDeclaredReturn(state: *state_mod.CompilerState, env: *Env, ret: ir.Type) 
 /// Levenshtein distance, enough for "did you mean" on identifiers. Names
 /// longer than 64 bytes are compared on their first 64 bytes.
 fn editDistance(a: []const u8, b: []const u8) usize {
-    var prev: [64]usize = undefined;
-    var cur: [64]usize = undefined;
+    // 64 compared bytes need 65 DP cells (index 0..64).
+    var prev: [65]usize = undefined;
+    var cur: [65]usize = undefined;
     const n = @min(b.len, 64);
     for (0..n + 1) |j| prev[j] = j;
     for (a[0..@min(a.len, 64)], 0..) |ca, i| {

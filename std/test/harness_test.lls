@@ -1,0 +1,132 @@
+@const $tt = @import("test");
+@const $str = @import("string");
+
+# The testing API's own state machine, exercised with direct T/B values the way
+# Go's testing package tests use a fake *common.
+
+pub @func TestFakeTError(t: *tt.T) {
+    $fake = tt.T{
+        name: "fake",
+        failed: false,
+        skipped: false,
+        depth: 0,
+        logs: @zeroed([4096]u8),
+        log_len: 0,
+    };
+    fake.Error("boom");
+    @if (!fake.Failed()) {
+        t.Error("Error does not mark the test failed");
+    }
+    @if (fake.Skipped()) {
+        t.Error("Error marks the test skipped");
+    }
+    $logged = @as(string, fake.logs[0..fake.log_len]);
+    @if (str.find(logged, "boom") == null) {
+        t.Error("Error does not record its message");
+    }
+}
+
+pub @func TestFakeTFatal(t: *tt.T) {
+    $fake = tt.T{
+        name: "fake",
+        failed: false,
+        skipped: false,
+        depth: 0,
+        logs: @zeroed([4096]u8),
+        log_len: 0,
+    };
+    fake.Fatal("stop");
+    @if (!fake.Failed()) {
+        t.Error("Fatal does not mark the test failed");
+    }
+    $logged = @as(string, fake.logs[0..fake.log_len]);
+    @if (str.find(logged, "stop") == null) {
+        t.Error("Fatal does not record its message");
+    }
+}
+
+pub @func TestFakeTLog(t: *tt.T) {
+    $fake = tt.T{
+        name: "fake",
+        failed: false,
+        skipped: false,
+        depth: 0,
+        logs: @zeroed([4096]u8),
+        log_len: 0,
+    };
+    fake.Log("note");
+    @if (fake.Failed()) {
+        t.Error("Log marks the test failed");
+    }
+    @if (fake.log_len == 0) {
+        t.Error("Log does not record its message");
+    }
+}
+
+pub @func TestFakeTSkip(t: *tt.T) {
+    $fake = tt.T{
+        name: "fake",
+        failed: false,
+        skipped: false,
+        depth: 0,
+        logs: @zeroed([4096]u8),
+        log_len: 0,
+    };
+    fake.Skip("not today");
+    @if (!fake.Skipped()) {
+        t.Error("Skip does not mark the test skipped");
+    }
+    @if (fake.Failed()) {
+        t.Error("Skip marks the test failed");
+    }
+    $logged = @as(string, fake.logs[0..fake.log_len]);
+    @if (str.find(logged, "not today") == null) {
+        t.Error("Skip does not record its message");
+    }
+}
+
+pub @func TestSubtestName(t: *tt.T) {
+    $parent = tt.T{
+        name: "parent",
+        failed: false,
+        skipped: false,
+        depth: 0,
+        logs: @zeroed([4096]u8),
+        log_len: 0,
+    };
+    $ok = parent.Run("child", @func(c: *tt.T) {
+        @if (c.Name() != "parent/child") {
+            c.Error("subtest name is not parent/child");
+        }
+    });
+    @if (!ok) {
+        t.Error("Run reports a passing child as failed");
+    }
+    @if (parent.Failed()) {
+        t.Error("a passing child fails the parent");
+    }
+}
+
+pub @func TestBLoopCount(t: *tt.T) {
+    $b = tt.B{
+        name: "fake",
+        N: 3,
+        failed: false,
+        skipped: false,
+        depth: 0,
+        timer_start: 0,
+        loop_i: 0,
+    };
+    $count: i64 = 0;
+    @for (b.Loop()) {
+        count = count + 1;
+    }
+    @if (count != 3) {
+        t.Error(```
+Loop ran ${count} times; want 3
+```);
+    }
+    @if (b.Loop()) {
+        t.Error("Loop yields after N iterations");
+    }
+}

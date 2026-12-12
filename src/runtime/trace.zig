@@ -78,6 +78,32 @@ pub const ShadowStack = struct {
 /// `Context.activate`; the trap path reads it even from ctx-less op helpers.
 pub var active: ?*ShadowStack = null;
 
+fn siteAt(skip: u32) ?Site {
+    const stack = active orelse return null;
+    if (stack.count == 0) return null;
+    if (skip + 1 > stack.count) return null;
+    return stack.site(stack.site_ids[stack.count - 1 - skip]);
+}
+
+/// C ABI accessors used by `std/test` to report the caller's source position.
+/// `skip == 0` is the innermost frame; `skip == 1` is its caller. Release
+/// builds omit `setSite`, so the line is 0 and only the message is printed.
+pub export fn llts_site_file_ptr(skip: u32) ?[*]const u8 {
+    const site = siteAt(skip) orelse return null;
+    if (site.file.len == 0) return null;
+    return site.file.ptr;
+}
+
+pub export fn llts_site_file_len(skip: u32) usize {
+    const site = siteAt(skip) orelse return 0;
+    return site.file.len;
+}
+
+pub export fn llts_site_line(skip: u32) u32 {
+    const site = siteAt(skip) orelse return 0;
+    return site.line;
+}
+
 /// Print the active trace innermost-first.
 pub fn printActive(sink: *const fn ([]const u8) void) void {
     const stack = active orelse return;

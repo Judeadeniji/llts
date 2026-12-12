@@ -1,0 +1,472 @@
+# std/test — the `testing` package for llts, modelled on Go's `testing`.
+#
+# Test files are named `*_test.lls` and live in the package directory they
+# exercise. `llts test` discovers them, generates one harness per package, and
+# runs that package's tests in a single native binary:
+#
+#   @const $test = @import("test");
+#
+#   pub @func TestAdd(t: *test.T) {
+#       $got = add(1, 1);
+#       @if (got != 2) {
+#           t.Error(```
+# add(1, 1) = ${got}; want 2
+# ```);
+#       }
+#   }
+#
+# Test functions are `pub`, start with `Test`, and take one `*test.T`.
+# Benchmarks are `pub`, start with `Benchmark`, and take one `*test.B`.
+# `TestMain(m: *test.M)` overrides the default runner, as in Go.
+#
+# `Fatal`, `FailNow`, and `Skip` cannot unwind: llts has no `recover`, so they
+# record the result and return. Later statements in that test still run; gate
+# them on `t.Failed()` when it matters.
+
+@const $format = @import("test/format");
+@const $match = @import("test/match");
+@const $process = @import("process");
+@const $str = @import("string");
+
+@const $LOG_CAP: i64 = 4096;
+
+@extern "c" @func llts_site_file_ptr(skip: u32): ?*u8;
+@extern "c" @func llts_site_file_len(skip: u32): usize;
+@extern "c" @func llts_site_line(skip: u32): u32;
+
+$verbose: bool = false;
+$run_pattern: string = "";
+$bench_pattern: string = "";
+$bench_ns: i64 = 1000000000;
+$repeat: i64 = 1;
+$failfast: bool = false;
+$short_mode: bool = false;
+$any_failed: bool = false;
+$suite: ?*Suite = null;
+# The file whose tests are running; a change starts a new output block.
+$current_file: string = "";
+
+pub @struct Case {
+    pub name: string;
+    pub file: string;
+    pub line: i64;
+    pub run: @func(*T): void;
+}
+
+pub @struct BenchCase {
+    pub name: string;
+    pub file: string;
+    pub line: i64;
+    pub run: @func(*B): void;
+}
+
+pub @struct Suite {
+    pub run: @func(): i64;
+}
+
+pub @struct M {
+    # Run executes the suite, like `(*testing.M).Run`.
+    pub @func Run(self: *M): i64 {
+        _ = self;
+        return RunAll();
+    }
+}
+
+
+pub @struct T {
+    pub name: string;
+    pub failed: bool;
+    pub skipped: bool;
+    pub depth: i64;
+    pub logs: [4096]u8;
+    pub log_len: i64;
+
+    pub @func Error(self: *T, msg: string) {
+        self.Fail();
+        self.record(msg, 2);
+    }
+
+    pub @func Fatal(self: *T, msg: string) {
+        self.Fail();
+        self.record(msg, 2);
+    }
+
+    pub @func Fail(self: *T) {
+        self.failed = true;
+    }
+
+    pub @func FailNow(self: *T) {
+        self.Fail();
+    }
+
+    pub @func Log(self: *T, msg: string) {
+        self.record(msg, 2);
+    }
+
+    pub @func Skip(self: *T, msg: string) {
+        self.skipped = true;
+        @if (msg.len > 0) {
+            self.record(msg, 2);
+        }
+    }
+
+    pub @func SkipNow(self: *T) {
+        self.skipped = true;
+    }
+
+    pub @func Failed(self: *T): bool {
+        return self.failed;
+    }
+
+    pub @func Skipped(self: *T): bool {
+        return self.skipped;
+    }
+
+    pub @func Name(self: *T): string {
+        return self.name;
+    }
+
+    pub @func Helper(self: *T) {
+        _ = self;
+    }
+
+    pub @func Run(self: *T, name: string, body: @func(*T): void): bool {
+        $full = ```
+${self.name}/${name}
+```;
+        @if (!match.matches(run_pattern, full)) {
+            return true;
+        }
+        @if (verbose) {
+            format.out("=== RUN   ");
+            format.outLine(full);
+        }
+        $start = format.nowNs();
+        $child = T{
+            name: full,
+            failed: false,
+            skipped: false,
+            depth: self.depth + 1,
+            logs: @zeroed([4096]u8),
+            log_len: 0,
+        };
+        body(&child);
+        $elapsed = format.nowNs() - start;
+        @if (child.failed) {
+            self.failed = true;
+            format.resultLine("✗", full, child.depth, elapsed);
+            child.flushLogs();
+        } @else @if (child.skipped) {
+            format.resultLine("-", full, child.depth, elapsed);
+        } @else {
+            format.resultLine("✓", full, child.depth, elapsed);
+        }
+        return !child.failed;
+    }
+
+    @func appendByte(self: *T, b: u8) {
+        @if (self.log_len < LOG_CAP) {
+            self.logs[self.log_len] = b;
+            self.log_len = self.log_len + 1;
+        }
+    }
+
+    @func appendStr(self: *T, s: string) {
+        $i: i64 = 0;
+        @for (true) {
+            @if (i >= s.len) {
+                break;
+            }
+            self.appendByte(s[i]);
+            i = i + 1;
+        }
+    }
+
+    @func appendInt(self: *T, n: i64) {
+        @if (n == 0) {
+            self.appendByte(48);
+            return;
+        }
+        $x = n;
+        @if (x < 0) {
+            self.appendByte(45);
+            x = -x;
+        }
+        $rev: [20]u8 = @zeroed([20]u8);
+        $count: i64 = 0;
+        @for (true) {
+            @if (x == 0) {
+                break;
+            }
+            rev[count] = @as(u8, 48 + (x % 10));
+            count = count + 1;
+            x = x / 10;
+        }
+        $i = count - 1;
+        @for (true) {
+            @if (i < 0) {
+                break;
+            }
+            self.appendByte(rev[i]);
+            i = i - 1;
+        }
+    }
+
+    # Prefix one log line with `file:line: ` when the trace has a location.
+    # `skip` is the number of LLTS frames between `record` and the caller.
+    @func record(self: *T, msg: string, skip: u32) {
+        $ptr = llts_site_file_ptr(skip);
+        @if (ptr) |p| {
+            $len = llts_site_file_len(skip);
+            @if (len > 0) {
+                $bytes = @sliceOf(p, len);
+                self.appendStr(@as(string, bytes));
+                self.appendByte(58);
+                self.appendInt(@as(i64, llts_site_line(skip)));
+                self.appendByte(58);
+                self.appendByte(32);
+            }
+        }
+        self.appendStr(msg);
+        self.appendByte(10);
+    }
+
+    pub @func flushLogs(self: *T) {
+        $i: i64 = 0;
+        $start: i64 = 0;
+        @for (true) {
+            @if (i >= self.log_len) {
+                break;
+            }
+            @if (self.logs[i] == 10) {
+                format.indent(self.depth + 1);
+                format.out(@as(string, self.logs[start..i]));
+                format.out("\n");
+                start = i + 1;
+            }
+            i = i + 1;
+        }
+    }
+}
+
+pub @struct B {
+    pub name: string;
+    pub N: i64;
+    pub failed: bool;
+    pub skipped: bool;
+    pub depth: i64;
+    pub timer_start: i64;
+    pub loop_i: i64;
+
+    pub @func Error(self: *B, msg: string) {
+        self.Fail();
+        format.out("    ");
+        format.outLine(msg);
+    }
+
+    pub @func Fatal(self: *B, msg: string) {
+        self.Fail();
+        format.out("    ");
+        format.outLine(msg);
+    }
+
+    pub @func Fail(self: *B) {
+        self.failed = true;
+    }
+
+    pub @func Failed(self: *B): bool {
+        return self.failed;
+    }
+
+    pub @func Log(self: *B, msg: string) {
+        @if (verbose) {
+            format.out("    ");
+            format.outLine(msg);
+        }
+    }
+
+    pub @func ResetTimer(self: *B) {
+        self.timer_start = format.nowNs();
+    }
+
+    pub @func StartTimer(self: *B) {
+        self.ResetTimer();
+    }
+
+    pub @func StopTimer(self: *B) {
+        _ = self;
+    }
+
+    pub @func Name(self: *B): string {
+        return self.name;
+    }
+
+    # One iteration per call, up to `N`; use as `@for (b.Loop()) { … }`.
+    pub @func Loop(self: *B): bool {
+        @if (self.loop_i >= self.N) {
+            return false;
+        }
+        self.loop_i = self.loop_i + 1;
+        return true;
+    }
+}
+
+pub @func Configure(
+    run_pattern_value: string,
+    bench_pattern_value: string,
+    verbose_value: bool,
+    repeat_value: i64,
+    failfast_value: bool,
+    short_value: bool,
+    bench_ns_value: i64
+) {
+    run_pattern = run_pattern_value;
+    bench_pattern = bench_pattern_value;
+    verbose = verbose_value;
+    repeat = repeat_value;
+    failfast = failfast_value;
+    short_mode = short_value;
+    bench_ns = bench_ns_value;
+}
+
+pub @func SetSuite(s: *Suite) {
+    suite = s;
+}
+
+pub @func Short(): bool {
+    return short_mode;
+}
+
+pub @func Verbose(): bool {
+    return verbose;
+}
+
+pub @func Exit(code: i64): never {
+    process.exit(@as(i32, code));
+}
+
+@func onePass(c: Case) {
+    @if (verbose) {
+        format.out("=== RUN   ");
+        format.outLine(c.name);
+    }
+    $start = format.nowNs();
+    $t = T{
+        name: c.name,
+        failed: false,
+        skipped: false,
+        depth: 0,
+        logs: @zeroed([4096]u8),
+        log_len: 0,
+    };
+    c.run(&t);
+    $elapsed = format.nowNs() - start;
+    @if (t.failed) {
+        any_failed = true;
+        format.resultLine("✗", c.name, 0, elapsed);
+        t.flushLogs();
+    } @else @if (t.skipped) {
+        format.resultLine("-", c.name, 0, elapsed);
+    } @else {
+        format.resultLine("✓", c.name, 0, elapsed);
+    }
+}
+
+pub @func RunOne(c: Case) {
+    @if (!match.matches(run_pattern, c.name)) {
+        return;
+    }
+    # One program holds every test file; the file header keeps the output
+    # grouped the way a per-file run used to be.
+    @if (!str.eql(current_file, c.file)) {
+        current_file = c.file;
+        format.out("▶ ");
+        format.outLine(c.file);
+    }
+    $rep: i64 = 0;
+    @for (true) {
+        @if (rep >= repeat) {
+            break;
+        }
+        onePass(c);
+        @if (any_failed && failfast) {
+            break;
+        }
+        rep = rep + 1;
+    }
+}
+
+pub @func RunBench(c: BenchCase) {
+    # Like `go test`: no benchmarks run unless `-bench` was given.
+    @if (bench_pattern.len == 0) {
+        return;
+    }
+    @if (!match.matches(bench_pattern, c.name)) {
+        return;
+    }
+    $b = B{
+        name: c.name,
+        N: 1,
+        failed: false,
+        skipped: false,
+        depth: 0,
+        timer_start: format.nowNs(),
+        loop_i: 0,
+    };
+    $target = bench_ns;
+    @if (target <= 0) {
+        target = 1000000000;
+    }
+    $n: i64 = 1;
+    $elapsed: i64 = 0;
+    @for (true) {
+        b.N = n;
+        b.loop_i = 0;
+        b.timer_start = format.nowNs();
+        c.run(&b);
+        elapsed = format.nowNs() - b.timer_start;
+        @if (b.failed) {
+            any_failed = true;
+            format.resultLine("✗", c.name, 0, elapsed);
+            return;
+        }
+        @if (elapsed >= target || n >= 1000000000) {
+            break;
+        }
+        $next = n * 10;
+        @if (elapsed > 0) {
+            $scaled = (n * target) / elapsed + 1;
+            @if (scaled > next) {
+                next = scaled;
+            }
+        }
+        n = next;
+    }
+    $per_op: i64 = 0;
+    @if (n > 0) {
+        per_op = elapsed / n;
+    }
+    format.out(c.name);
+    format.out("\t");
+    format.outInt(n);
+    format.out("\t");
+    format.outInt(per_op);
+    format.outLine(" ns/op");
+}
+
+pub @func FinishAll(): i64 {
+    @if (any_failed) {
+        format.outLine("FAIL");
+        return 1;
+    }
+    format.outLine("PASS");
+    return 0;
+}
+
+pub @func RunAll(): i64 {
+    @if (suite) |s| {
+        return s.run();
+    }
+    format.outLine("PASS");
+    return 0;
+}

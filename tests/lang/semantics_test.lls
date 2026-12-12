@@ -1,0 +1,306 @@
+@const $test = @import("test");
+
+@func sumEvens(): i64 {
+    $sum: i64 = 0;
+    @for (1..5) |i| {
+        @if (i % 2 == 0) {
+            sum = sum + i;
+        }
+    }
+    return sum;
+}
+
+@func factorial(n: i64): i64 {
+    $result: i64 = 1;
+    @for (1..n + 1) |i| {
+        result = result * i;
+    }
+    return result;
+}
+
+@const $FACT_5 = @comptime factorial(5);
+
+pub @func TestArithmetic(t: *test.T) {
+    @if (sumEvens() != 6) {
+        t.Error("range loop with condition");
+    }
+    @if (FACT_5 != 120) {
+        t.Error("comptime loop folding");
+    }
+    @if (2 ** 10 != 1024) {
+        t.Error("integer power");
+    }
+    @if (7 % 4 != 3) {
+        t.Error("remainder");
+    }
+    @if (1 << 4 != 16) {
+        t.Error("shift left");
+    }
+    @if (32 >> 2 != 8) {
+        t.Error("shift right");
+    }
+    @if ((5 & 3) != 1) {
+        t.Error("bitwise and");
+    }
+    @if ((5 | 2) != 7) {
+        t.Error("bitwise or");
+    }
+    @if ((5 ^ 1) != 4) {
+        t.Error("bitwise xor");
+    }
+
+    $max: i64 = 9223372036854775807;
+    $wrapped = max +% 1;
+    @if (wrapped != -9223372036854775807 - 1) {
+        t.Error("wrapping add");
+    }
+
+    $x: i8 = 100;
+    $y: i8 = 27;
+    @if (@as(i64, x + y) != 127) {
+        t.Error(```
+narrow arithmetic: got ${@as(i64, x + y)}; want 127
+```);
+    }
+
+    $n: i8 = -128;
+    @if (@as(i64, n >> 1) != -64) {
+        t.Error("arithmetic shift keeps the sign");
+    }
+}
+
+pub @func TestSequences(t: *test.T) {
+    $s = "hello world";
+    @if (s[0..5] != "hello") {
+        t.Error("slice prefix");
+    }
+    @if (s[6..] != "world") {
+        t.Error("slice suffix");
+    }
+    @if (s[..5] != "hello") {
+        t.Error("slice from start");
+    }
+    @if (s.len != 11) {
+        t.Error("byte length");
+    }
+    @if (@as(i64, s[0]) != 104) {
+        t.Error("string index yields a byte");
+    }
+
+    $buffer = [1, 2, 3, 4, 5];
+    $view = buffer[1..4];
+    view[0] = 99;
+    @if (buffer[1] != 99) {
+        t.Error("slice views alias the backing array");
+    }
+    @if (view[0] != 99) {
+        t.Error("write through the view");
+    }
+
+    $tup = [10, "hi", true];
+    @if (tup.0 != 10) {
+        t.Error("tuple field 0");
+    }
+    @if (tup.1 != "hi") {
+        t.Error("tuple field 1");
+    }
+    @if (!tup.2) {
+        t.Error("tuple field 2");
+    }
+    tup.0 = 42;
+    @if (tup.0 != 42) {
+        t.Error("tuple field assignment");
+    }
+}
+
+@struct Counter {
+    pub val: i64;
+
+    pub @func inc(self: *Counter) {
+        self.val = self.val + 1;
+    }
+}
+
+@enum Color { Red, Green, Blue }
+
+@enum ExprKind { Literal, Add }
+
+@struct Literal {
+    pub kind: ExprKind.Literal;
+    pub value: i64;
+}
+
+@struct Add {
+    pub kind: ExprKind.Add;
+    pub left: i64;
+    pub right: i64;
+}
+
+@type Expr = Literal | Add;
+
+@func eval(e: Expr): i64 {
+    return @switch (e.kind) {
+        ExprKind.Literal => { break e.value; },
+        ExprKind.Add => { break e.left + e.right; },
+    };
+}
+
+pub @func TestAggregates(t: *test.T) {
+    $c = Counter { val: 10 };
+    c.inc();
+    c.inc();
+    @if (c.val != 12) {
+        t.Error(```
+mutating method: got ${c.val}; want 12
+```);
+    }
+
+    @if (Color.Red != 0) {
+        t.Error("enum tags start at zero by default");
+    }
+    @if (@nameOf(Color.Green) != "Green") {
+        t.Error("@nameOf enum variant");
+    }
+    @if (Color.Green == Color.Blue) {
+        t.Error("enum inequality");
+    }
+
+    $a: Expr = Literal { kind: ExprKind.Literal, value: 42 };
+    $b: Expr = Add { kind: ExprKind.Add, left: 3, right: 4 };
+    @if (eval(a) != 42) {
+        t.Error("discriminated union: literal arm");
+    }
+    @if (eval(b) != 7) {
+        t.Error("discriminated union: add arm");
+    }
+}
+
+@func add(a: i64, b: i64): i64 {
+    return a + b;
+}
+
+@func apply(f: @func(i64, i64): i64, a: i64, b: i64): i64 {
+    return f(a, b);
+}
+
+@func joinSum(base: i64, ...items: []i64): i64 {
+    $total = base;
+    @for (0..items.len) |i| {
+        total = total + items[i];
+    }
+    return total;
+}
+
+@func safeDiv(a: i64, b: i64): i64 | error {
+    @if (b == 0) {
+        return error("div by zero");
+    }
+    return a / b;
+}
+
+@func present(): ?i64 {
+    return 3;
+}
+
+@func missing(): ?i64 {
+    return null;
+}
+
+pub @func TestFunctions(t: *test.T) {
+    $f = add;
+    @if (f(10, 20) != 30) {
+        t.Error("function value call");
+    }
+    @if (apply(add, 2, 3) != 5) {
+        t.Error("first-class function parameter");
+    }
+    $no_extras = joinSum(10);
+    @if (no_extras != 10) {
+        t.Error("variadic with no extras");
+    }
+    $packed = joinSum(10, 1, 2, 3);
+    @if (packed != 16) {
+        t.Error("variadic pack");
+    }
+
+    $res = safeDiv(10, 2);
+    @if (@isError(res)) {
+        t.Error("try-unwrap success");
+    } @else @if (res != 5) {
+        $got = res;
+        t.Error(```
+safeDiv(10, 2) = ${got}; want 5
+```);
+    }
+
+    $err = safeDiv(10, 0);
+    @if (!@isError(err)) {
+        t.Error("error union carries an error");
+    }
+
+    $name: ?i64 = null;
+    @if ((name ?? 7) != 7) {
+        t.Error("null coalescing fallback");
+    }
+    $set: ?i64 = 4;
+    @if ((set ?? 7) != 4) {
+        t.Error("null coalescing keeps value");
+    }
+    @if ((missing() ?? 3) != 3) {
+        t.Error("coalescing a null optional");
+    }
+    @if (missing() != null) {
+        t.Error("missing returns null");
+    }
+    @if (present() == null) {
+        t.Error("present returns a payload");
+    }
+}
+
+$cleanup_order: i64 = 0;
+
+@func pushOrder(digit: i64) {
+    cleanup_order = cleanup_order * 10 + digit;
+}
+
+@func runDefers() {
+    defer pushOrder(1);
+    defer pushOrder(2);
+}
+
+@func runErrDefers(): void | error {
+    defer pushOrder(4);
+    errdefer pushOrder(3);
+    return error("boom");
+}
+
+pub @func TestCleanup(t: *test.T) {
+    cleanup_order = 0;
+    runDefers();
+    @if (cleanup_order != 21) {
+        t.Error(```
+defers run LIFO: got ${cleanup_order}; want 21
+```);
+    }
+
+    cleanup_order = 0;
+    $res = runErrDefers();
+    @if (!@isError(res)) {
+        t.Error("errdefer case returns the error");
+    }
+    @if (cleanup_order != 34) {
+        t.Error(```
+errdefer runs before defer: got ${cleanup_order}; want 34
+```);
+    }
+}
+
+pub @func TestSubtestNesting(t: *test.T) {
+    t.Run("inner", @func(c: *test.T) {
+        c.Run("deep", @func(d: *test.T) {
+            @if (sumEvens() != 6) {
+                d.Error("nested subtest check");
+            }
+        });
+    });
+}

@@ -1026,6 +1026,7 @@ fn rewriteModuleRefs(
             if (r.return_value) |v| try rewriteModuleRefs(state, v, local_map, bound);
         },
         .defer_stmt => |*d| try rewriteModuleRefs(state, d.body, local_map, bound),
+        .comptime_expr => |*ce| try rewriteModuleRefs(state, ce.expr, local_map, bound),
         .try_expr => |*t| try rewriteModuleRefs(state, t.expression, local_map, bound),
         .error_expr => |*e| try rewriteModuleRefs(state, e.args[0], local_map, bound),
         .params => |*p| {
@@ -1184,6 +1185,7 @@ fn rewriteRefs(node: *ast.Node, local_map: *std.StringHashMap([]const u8)) void 
         .error_decl => {},
         .try_expr => |t| rewriteRefs(t.expression, local_map),
         .error_expr => |e| rewriteRefs(e.args[0], local_map),
+        .comptime_expr => |ce| rewriteRefs(ce.expr, local_map),
         // Type positions (e.g. `@type Node = Lit | Bin`, field `*Node`).
         .pointer_type => |p| rewriteRefs(p.elem, local_map),
         .array_type => |a| rewriteRefs(a.elem, local_map),

@@ -183,6 +183,34 @@ pub fn runNativeSource(
     zig_args: []const []const u8,
     progress_enabled: bool,
 ) !u8 {
+    return runNativeSourceCaptured(allocator, path, source, release, strict, script_args, comptime_max_loop_iterations, zig_bin, target, native_cpu, zig_opt, runtime_path, zig_args, progress_enabled, null) catch |err| {
+        if (!llts.diag.wasEmitted()) {
+            common.failExit("Native run failed: {s}", .{common.reason(err)});
+        }
+        std.process.exit(1);
+    };
+}
+
+/// Like `runNativeSource`, but returns the failure instead of exiting so
+/// parallel callers can report it, and can redirect the program's stdout into
+/// `capture` instead of the terminal.
+pub fn runNativeSourceCaptured(
+    allocator: std.mem.Allocator,
+    path: []const u8,
+    source: []const u8,
+    release: bool,
+    strict: bool,
+    script_args: []const []const u8,
+    comptime_max_loop_iterations: ?usize,
+    zig_bin: []const u8,
+    target: ?[]const u8,
+    native_cpu: bool,
+    zig_opt: ?[]const u8,
+    runtime_path: ?[]const u8,
+    zig_args: []const []const u8,
+    progress_enabled: bool,
+    capture: ?*std.ArrayList(u8),
+) !u8 {
     llts.diag.reset();
     var progress: io.Progress = .{
         .enabled = progress_enabled,
@@ -200,12 +228,8 @@ pub fn runNativeSource(
         .runtime_path = runtime_path orelse "src/runtime/root.zig",
         .zig_args = zig_args,
         .progress = progressPtr(&progress),
-    }) catch |err| {
-        if (!llts.diag.wasEmitted()) {
-            common.failExit("Native run failed: {s}", .{common.reason(err)});
-        }
-        std.process.exit(1);
-    };
+        .capture_stdout = capture,
+    });
 }
 
 /// Compile source with the native backend to a temporary binary, run it with

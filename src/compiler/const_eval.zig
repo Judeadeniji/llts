@@ -475,6 +475,9 @@ pub fn evalBinaryOp(state: *CompilerState, op: []const u8, left_val: ConstValue,
         // Enum variants compare by (enum name, tag): the `@switch` / `@if`
         // specialisation of `Arch.aarch64 == ...` depends on this folding.
         if (left_val == .enum_variant and right_val == .enum_variant) return .{ .bool = constValueEql(left_val, right_val) };
+        // An enum variant compared with its numeric tag (`Color.Red == 0`).
+        if (left_val == .enum_variant and right_val == .i64) return .{ .bool = left_val.enum_variant.tag == right_val.i64 };
+        if (left_val == .i64 and right_val == .enum_variant) return .{ .bool = right_val.enum_variant.tag == left_val.i64 };
         if (left_val == .f64 and right_val == .f64) return .{ .bool = left_val.f64 == right_val.f64 };
         // Mixed numeric comparisons stay unfolded: folding them here would
         // ignore the runtime conversion.
@@ -487,6 +490,8 @@ pub fn evalBinaryOp(state: *CompilerState, op: []const u8, left_val: ConstValue,
     if (std.mem.eql(u8, op, "!=")) {
         if (left_val == .i64 and right_val == .i64) return .{ .bool = left_val.i64 != right_val.i64 };
         if (left_val == .enum_variant and right_val == .enum_variant) return .{ .bool = !constValueEql(left_val, right_val) };
+        if (left_val == .enum_variant and right_val == .i64) return .{ .bool = left_val.enum_variant.tag != right_val.i64 };
+        if (left_val == .i64 and right_val == .enum_variant) return .{ .bool = right_val.enum_variant.tag != left_val.i64 };
         if (left_val == .f64 and right_val == .f64) return .{ .bool = left_val.f64 != right_val.f64 };
         if ((left_val == .f64 and right_val == .i64) or (left_val == .i64 and right_val == .f64)) return null;
         if (left_val == .bool and right_val == .bool) return .{ .bool = left_val.bool != right_val.bool };

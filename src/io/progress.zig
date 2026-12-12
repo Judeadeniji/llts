@@ -56,8 +56,8 @@ pub const Progress = struct {
         const dim = color.paint(color.dim);
         const r = color.r();
         if (self.path) |p| {
-            const base = std.fs.path.basename(p);
-            out.printStderr("{s}llts{s} {s}·{s} {s}\n", .{ bold, r, dim, r, base });
+            const name = if (std.mem.indexOfScalar(u8, p, '/') != null) p else std.fs.path.basename(p);
+            out.printStderr("{s}llts{s} {s}·{s} {s}\n", .{ bold, r, dim, r, name });
         } else {
             out.printStderr("{s}llts{s}\n", .{ bold, r });
         }

@@ -1,0 +1,35 @@
+@const $tt = @import("test");
+@const $m = @import("test/match");
+
+# Ported from Go's testing/match_test.go (TestMatcher), restricted to literal
+# patterns: llts has no regexp engine, so every segment is a substring test.
+@func check(t: *tt.T, pattern: string, name: string, want: bool) {
+    $got = m.matches(pattern, name);
+    @if (got != want) {
+        t.Error(```
+matches("${pattern}", "${name}") = ${got}; want ${want}
+```);
+    }
+}
+
+pub @func TestMatcher(t: *tt.T) {
+    check(t, "", "TestFoo", true);
+    check(t, "TestFoo", "TestFoo", true);
+    check(t, "TestFoo/", "TestFoo", true);
+    check(t, "TestFoo/bar/baz", "TestFoo", true);
+    check(t, "TestFoo", "TestBar", false);
+    check(t, "TestFoo/", "TestBar", false);
+    check(t, "TestFoo/bar/baz", "TestBar/bar/baz", false);
+    check(t, "", "TestFoo/bar", true);
+    check(t, "TestFoo", "TestFoo/bar", true);
+    check(t, "TestFoo/bar", "TestFoo/bar", true);
+    check(t, "TestFoo/bar", "TestFoo/bar/baz", true);
+    check(t, "TestFoo/bar", "TestFoo/baz", false);
+    check(t, "TestFoo/baz", "TestFoo/bar/baz", false);
+    check(t, "bar", "TestFoo/bar", false);
+    check(t, "TestFoo/", "TestFoo/bar", true);
+    check(t, "TestFoo//baz", "TestFoo/bar/baz", true);
+    check(t, "TestFoo//baz", "TestFoo/baz", true);
+    check(t, "TestFoo/bar/", "TestFoo/bar", true);
+    check(t, "TestFoo/bar/", "TestFoo/bar/baz", true);
+}

@@ -379,7 +379,7 @@ pub @func release_listing(listing: Listing): void {
         }
     }
     @if (listing.storage != null) {
-        core.release(u8, listing.storage.?);
+        core.release(u8, listing.storage);
     }
 }
 

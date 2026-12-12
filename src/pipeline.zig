@@ -37,6 +37,9 @@ pub const EmitZigOptions = struct {
     max_errors: ?usize = null,
     /// Optional stage progress reporter (CLI). Null keeps library/tests silent.
     progress: ?*io.Progress = null,
+    /// When set, the compiled program's stdout is appended here instead of being
+    /// written through. Parallel test runs use it to keep one block per file.
+    capture_stdout: ?*std.ArrayList(u8) = null,
 
     pub const EmitMode = enum {
         bin,
@@ -640,8 +643,8 @@ pub fn runNativeBinary(
             return error.NativeBuildFailed;
         };
 
-        const stdout_thread = std.Thread.spawn(.{}, forwardProgramStream, .{ options.progress, child.stdout.?, true }) catch null;
-        const stderr_thread = std.Thread.spawn(.{}, forwardProgramStream, .{ options.progress, child.stderr.?, false }) catch null;
+        const stdout_thread = std.Thread.spawn(.{}, forwardProgramStream, .{ allocator, options.progress, child.stdout.?, true, options.capture_stdout }) catch null;
+        const stderr_thread = std.Thread.spawn(.{}, forwardProgramStream, .{ allocator, options.progress, child.stderr.?, false, null }) catch null;
 
         // Drain both pipes to EOF *before* reaping. `Child.wait` closes the
         // pipe handles, so joining after it could hand the reader threads a
@@ -678,16 +681,24 @@ pub fn runNativeBinary(
     return code;
 }
 
-fn forwardProgramStream(progress: ?*io.Progress, file: std.Io.File, to_stdout: bool) void {
+fn forwardProgramStream(
+    allocator: std.mem.Allocator,
+    progress: ?*io.Progress,
+    file: std.Io.File,
+    to_stdout: bool,
+    capture: ?*std.ArrayList(u8),
+) void {
     var buf: [8192]u8 = undefined;
     while (true) {
         const n = file.readStreaming(io.sys.io(), &.{buf[0..]}) catch break;
         if (n == 0) break;
         if (progress) |p| p.noteProgramOutput();
-        if (to_stdout) {
-            io.writeStdout(buf[0..n]);
-        } else {
+        if (!to_stdout) {
             io.writeStderr(buf[0..n]);
+        } else if (capture) |into| {
+            into.appendSlice(allocator, buf[0..n]) catch {};
+        } else {
+            io.writeStdout(buf[0..n]);
         }
     }
 }

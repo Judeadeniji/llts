@@ -90,13 +90,33 @@ pub fn main(init: std.process.Init) !void {
     });
     defer root.deinit();
 
-    if (comptime builtin.os.tag == .windows) {
+    const result = if (comptime builtin.os.tag == .windows) blk: {
         var args = init.minimal.args.iterate();
-        try root.execute(&args, .{});
-    } else {
+        break :blk root.execute(&args, .{});
+    } else blk: {
         const normalized = try normalizeArgs(init.gpa, init.minimal.args);
         defer init.gpa.free(normalized.vector);
         var args = normalized.iterate();
-        try root.execute(&args, .{});
-    }
+        break :blk root.execute(&args, .{});
+    };
+
+    // zli prints its own message for parse errors; a raw Zig error trace on top of
+    // "Unknown command" is noise. `std.process.exit` skips the deferred flush.
+    result catch |err| {
+        stdout.flush() catch {};
+        switch (err) {
+            error.UnknownCommand,
+            error.UnknownFlag,
+            error.MissingFlagValue,
+            error.InvalidFlagValue,
+            error.InvalidBooleanValue,
+            error.InvalidFlagNegation,
+            error.MissingArgs,
+            error.TooManyArgs,
+            error.CommandDeprecated,
+            => {},
+            else => io.printStderr("error: {s}\n", .{@errorName(err)}),
+        }
+        std.process.exit(1);
+    };
 }

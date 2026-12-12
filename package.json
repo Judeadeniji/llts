@@ -7,6 +7,7 @@
 		"build:release": "zig build release",
 		"test": "zig build test",
 		"test:native": "zig build native-test",
-		"test:suite": "zig build suite-test"
+		"test:suite": "zig build suite-test",
+		"test:lang": "zig build lang-test"
 	}
 }

@@ -2531,7 +2531,72 @@ pub fn errorOperandCode(self: *Emitter, node: *ast_mod.Node) ![]const u8 {
     return code;
 }
 
+/// `union.field`: the runtime tag selects the arm that owns the field. Flow
+/// narrowing lets the typechecker accept a field that only one arm declares;
+/// arms without it are unreachable, so Zig gets `unreachable` for that prong.
+fn emitUnionFieldAccess(
+    self: *Emitter,
+    node: *ast_mod.Node,
+    m: *const ast_mod.Member,
+    union_vt: ValType,
+    deref: bool,
+    field_name: []const u8,
+) ![]const u8 {
+    const a = self.arena.allocator();
+    const uinfo = try self.ensureUnionType(m.object, union_vt.display);
+    self.counter += 1;
+    const id = self.counter;
+    var arms: std.ArrayList([]const u8) = .empty;
+    for (uinfo.variants) |v| {
+        const sinfo = (try self.structInfoForValType(node, v.vt)) orelse {
+            return self.failAt(m.property, "native backend cannot resolve union arm '{s}'", .{v.name});
+        };
+        if (sinfo.field_index.get(field_name)) |idx| {
+            try arms.append(a, try std.fmt.allocPrint(a, ".{s} => |lls_p| lls_p.{s}", .{ v.zig_name, sinfo.fields[idx].zig_name }));
+        } else {
+            try arms.append(a, try std.fmt.allocPrint(a, ".{s} => unreachable", .{v.zig_name}));
+        }
+    }
+    const object = try emitExpr(self, m.object);
+    const object_code = if (deref)
+        try std.fmt.allocPrint(a, "({s}).*", .{object})
+    else
+        object;
+    return std.fmt.allocPrint(a, "lls_uf_{d}: {{ const lls_u_{d} = {s}; break :lls_uf_{d} switch (lls_u_{d}) {{ {s} }}; }}", .{
+        id, id, object_code, id, id, try std.mem.join(a, ", ", arms.items),
+    });
+}
+
 pub fn emitMemberAccess(self: *Emitter, node: *ast_mod.Node, m: *const ast_mod.Member) ![]const u8 {
+    if (m.property.* == .primary and !Emitter.isTypeOfCall(m.object)) {
+        const storage = try self.storageValueType(m.object);
+        var union_vt: ?ValType = null;
+        var deref = false;
+        // Narrowing changes `valueType` to the arm, but the emitted variable
+        // still holds the union; the binding's declared type recovers that.
+        if (m.object.* == .primary and m.object.primary.kind == .identifier) {
+            if (self.lookupBindingOptional(m.object.primary.name)) |b| {
+                if (b.ir_type) |irt| {
+                    if (try self.valTypeFromIR(node, irt)) |declared| {
+                        if (declared.kind == .union_) union_vt = declared;
+                    }
+                }
+            }
+        }
+        if (union_vt == null and storage.kind == .union_) {
+            union_vt = storage;
+        } else if (union_vt == null and storage.kind == .pointer) {
+            if (storage.payload) |payload| {
+                if (payload.kind == .union_) {
+                    union_vt = payload.*;
+                    deref = true;
+                }
+            }
+        }
+        if (union_vt) |uvt| {
+            return emitUnionFieldAccess(self, node, m, uvt, deref, m.property.primary.name);
+        }
+    }
     const target = (try resolveMemberField(self, node, m)) orelse {
         const name = if (m.property.* == .primary) m.property.primary.name else "?";
         if (self.valueType(m.object) catch null) |t| {

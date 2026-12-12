@@ -141,10 +141,20 @@ The native pipeline shares the front end, then emits Zig that drives the runtime
 ```bash
 # Zig unit, integration, LSP, and runtime tests
 zig build test
+
+# Language-level suite, written in LLTS (tests/lang and std/test)
+zig build lang-test
+# or directly (recursive from the current directory):
+llts test
 ```
+
+See [docs/testing.md](./docs/testing.md) for the `go test`-style harness. Test
+files are discovered recursively and the whole run compiles into one native
+program, with each file's tests grouped under a header and every test reporting
+its own name and duration.
 
 ## Status and limitations
 
-- Standard-library coverage is `std/core`, `std/syscall`, `std/mem`, `std/list`, `std/buffer`, `std/map`, `std/string`, `std/fmt`, and `std/io`; remaining `std/*` is roadmap work.
+- Standard-library coverage is `std/core`, `std/syscall`, `std/mem`, `std/list`, `std/buffer`, `std/map`, `std/string`, `std/fmt`, `std/io`, and `std/test`; remaining `std/*` is roadmap work.
 
 See [`TODO.MD`](./TODO.MD) for the detailed capability list and roadmap.

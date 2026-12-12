@@ -1,0 +1,65 @@
+# Output and timing helpers for `std/test`.
+
+@const $io = @import("io");
+@const $fmt = @import("fmt");
+@const $os = @import("os");
+
+pub @func out(s: string) {
+    _ = io.print(s);
+}
+
+pub @func outInt(n: i64) {
+    $w = io.stdout.writer();
+    _ = fmt.int(w, n);
+}
+
+pub @func outLine(s: string) {
+    out(s);
+    out("\n");
+}
+
+pub @func indent(depth: i64) {
+    $n = depth * 4;
+    $i: i64 = 0;
+    @for (true) {
+        @if (i >= n) {
+            break;
+        }
+        out(" ");
+        i = i + 1;
+    }
+}
+
+# One finished test: `✓ TestAdd (0.00s)`, indented for subtests.
+pub @func resultLine(mark: string, name: string, depth: i64, ns: i64) {
+    indent(depth);
+    out(mark);
+    out(" ");
+    out(name);
+    outDuration(ns);
+    out("\n");
+}
+
+# Go's fmtDuration: seconds with two decimals.
+pub @func outDuration(ns: i64) {
+    $secs = ns / 1000000000;
+    $centis = (ns % 1000000000) / 10000000;
+    out(" (");
+    outInt(secs);
+    out(".");
+    @if (centis < 10) {
+        out("0");
+    }
+    outInt(centis);
+    out("s)");
+}
+
+# Monotonic nanoseconds for timings. Zero if the clock is unavailable.
+pub @func nowNs(): i64 {
+    $v = os.monotonic_ns();
+    @if (@isError(v)) {
+        return 0;
+    } @else {
+        return v;
+    }
+}

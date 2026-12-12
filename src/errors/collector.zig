@@ -286,7 +286,7 @@ pub const Collector = struct {
 
 /// Process-wide default cap, resolved once from `--max-errors` /
 /// `LLTS_MAX_ERRORS` by the CLI. `0` means unlimited.
-var default_cap: usize = 100;
+threadlocal var default_cap: usize = 100;
 
 pub fn setDefaultCap(cap: usize) void {
     default_cap = cap;
@@ -296,7 +296,7 @@ pub fn getDefaultCap() usize {
     return default_cap;
 }
 
-var active: ?*Collector = null;
+threadlocal var active: ?*Collector = null;
 
 pub fn setActive(c: ?*Collector) void {
     active = c;

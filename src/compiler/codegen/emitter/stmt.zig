@@ -82,6 +82,10 @@ pub fn emitAssignment(self: *Emitter, node: *ast_mod.Node, asn: *const ast_mod.A
                 if (self.state.fn_aliases.contains(n.name)) return;
                 if (self.lookupBindingOptional(n.name)) |b| {
                     if (b.fn_key != null or b.module_path != null) return;
+                    // A parameter is already discarded by the prologue when it
+                    // is unread, and `_ = param;` next to that prologue
+                    // discard is a "pointless discard" in Zig.
+                    if (b.is_param) return;
                 }
                 if (self.globals.get(n.name)) |g| {
                     if (g.fn_key != null or g.module_path != null) return;
@@ -741,6 +745,18 @@ fn isAssertStmt(node: *ast_mod.Node) bool {
         std.mem.eql(u8, node.call.callee.primary.name, "assert");
 }
 
+/// Indirection calls (function values, closures, aggregates) expand to
+/// `label: { … break :label …; }`. As a statement that block must not carry a
+/// trailing semicolon, exactly like `?` and `assert`.
+fn isLabeledBlockExpr(code: []const u8) bool {
+    const colon = std.mem.indexOf(u8, code, ": {") orelse return false;
+    if (colon == 0) return false;
+    for (code[0..colon]) |c| {
+        if (!(std.ascii.isAlphanumeric(c) or c == '_')) return false;
+    }
+    return true;
+}
+
 pub fn emitExprStatement(self: *Emitter, node: *ast_mod.Node) !void {
     const t = try self.valueType(node);
     const code = try expr_mod.emitExpr(self, node);
@@ -750,7 +766,7 @@ pub fn emitExprStatement(self: *Emitter, node: *ast_mod.Node) !void {
         // must not be followed by a semicolon in Zig.
         if (node.* == .try_expr) {
             try self.writer.print("_ = {s};\n", .{code});
-        } else if (isAssertStmt(node)) {
+        } else if (isAssertStmt(node) or isLabeledBlockExpr(code)) {
             try self.writer.print("{s}\n", .{code});
         } else {
             try self.writer.print("{s};\n", .{code});
@@ -1237,7 +1253,9 @@ pub fn emitLocalDeclaration(self: *Emitter, node: *ast_mod.Node, d: *const ast_m
     }
 
     try self.scopes.items[self.scopes.items.len - 1].put(d.name, info);
-    if (!info.read) {
+    // A `var` declaration already ends with `_ = &name;`, which both uses the
+    // local and silences an untouched one; a second discard is an error.
+    if (!info.read and !needs_var) {
         try self.writeIndent();
         if (info.assigned) {
             try self.writer.print("_ = &{s};\n", .{info.zig_name});

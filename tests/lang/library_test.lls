@@ -1,0 +1,104 @@
+@const $test = @import("test");
+@const $str = @import("string");
+@const $corelib = @import("core");
+@const $list = @import("list");
+@const $memlib = @import("mem");
+
+pub @func TestString(t: *test.T) {
+    @if (str.len("abc") != 3) {
+        t.Error("len");
+    }
+    @if (!str.empty("")) {
+        t.Error("empty true");
+    }
+    @if (str.empty("x")) {
+        t.Error("empty false");
+    }
+    @if (!str.eql("abc", "abc")) {
+        t.Error("eql equal");
+    }
+    @if (str.eql("abc", "abd")) {
+        t.Error("eql unequal");
+    }
+    @if (str.cmp("apple", "banana") != -1) {
+        t.Error("cmp orders bytes");
+    }
+    @if (str.cmp("same", "same") != 0) {
+        t.Error("cmp equal");
+    }
+    @if (!str.starts("filename.lls", "file")) {
+        t.Error("starts");
+    }
+    @if (!str.ends("filename.lls", ".lls")) {
+        t.Error("ends");
+    }
+    @if (str.find("hello world", "world").? != 6) {
+        t.Error("find");
+    }
+    @if (str.find("hello", "zzz") != null) {
+        t.Error("find miss");
+    }
+    @if (str.rfind("abcabc", "abc").? != 3) {
+        t.Error("rfind");
+    }
+    @if (str.trim("  padded  ") != "padded") {
+        t.Error("trim");
+    }
+
+    @if (corelib.len("é") != 2) {
+        t.Error("core.len counts UTF-8 bytes");
+    }
+}
+
+pub @func TestList(t: *test.T) {
+    $arena: memlib.Arena = memlib.arena.init();
+    defer arena.deinit();
+    $allocator = arena.allocator();
+
+    $xs = list.List(i64).init(allocator);
+    defer xs.deinit();
+
+    @if (xs.len != 0) {
+        t.Error("new list is empty");
+    }
+    @if (!xs.append(10)) {
+        t.Error("append succeeds");
+    }
+    @if (!xs.append(20)) {
+        t.Error("append second");
+    }
+    @if (!xs.append(30)) {
+        t.Error("append third");
+    }
+    @if (xs.len != 3) {
+        t.Error(```
+len after appends: got ${xs.len}; want 3
+```);
+    }
+    @if (xs.cap() < 3) {
+        t.Error("capacity covers length");
+    }
+
+    $view = xs.slice().?;
+    @if (view[0] != 10) {
+        t.Error("slice element 0");
+    }
+    @if (view[2] != 30) {
+        t.Error("slice element 2");
+    }
+
+    xs.clear();
+    @if (xs.len != 0) {
+        t.Error("clear drops the length");
+    }
+}
+
+pub @func BenchmarkListAppend(b: *test.B) {
+    $arena: memlib.Arena = memlib.arena.init();
+    defer arena.deinit();
+    $xs = list.List(i64).init(arena.allocator());
+    defer xs.deinit();
+    @for (b.Loop()) {
+        _ = xs.append(1);
+    }
+}

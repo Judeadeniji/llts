@@ -9,6 +9,8 @@ fn installLibraryRoot(b: *std.Build) void {
         .source_dir = b.path("std"),
         .install_dir = .prefix,
         .install_subdir = "lib/llts",
+        // Tests ship in the repository, not in an installed toolchain.
+        .exclude_extensions = &.{"_test.lls"},
     });
     b.installDirectory(.{
         .source_dir = b.path("src/runtime"),
@@ -255,6 +257,14 @@ pub fn build(b: *std.Build) void {
     const suite_test_step = b.step("suite-test", "Run compiler pipeline suite (scanner, parser, compiler, typecheck, pipeline)");
     suite_test_step.dependOn(&run_suite_tests.step);
 
+    // `zig build lang-test` — the language-level suite, written in LLTS and run
+    // through `llts test` (one native compile for the whole suite).
+    const lang_test_cmd = b.addSystemCommand(&.{ "zig-out/bin/llts", "test", "std/test", "tests/lang" });
+    lang_test_cmd.step.dependOn(b.getInstallStep());
+    lang_test_cmd.setEnvironmentVariable("LLTS_ZIG_BIN", b.graph.zig_exe);
+    const lang_test_step = b.step("lang-test", "Run the language-level LLTS suite (including std/test self-tests)");
+    lang_test_step.dependOn(&lang_test_cmd.step);
+
     const test_step = b.step("test", "Run unit tests");
     // test_step.dependOn(&run_mod_tests.step);
     test_step.dependOn(&run_integration.step);
@@ -263,4 +273,5 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(&run_runtime_tests.step);
     test_step.dependOn(&run_native_tests.step);
     test_step.dependOn(&run_suite_tests.step);
+    test_step.dependOn(&lang_test_cmd.step);
 }

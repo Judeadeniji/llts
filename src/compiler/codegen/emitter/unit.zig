@@ -222,11 +222,16 @@ pub fn emitFunction(self: *Emitter, name: []const u8, def: state_mod.FunctionDef
             b.is_zig_var = true;
             try self.writeIndent();
             try self.writer.print("var {s}: {s} = {s};\n", .{ b.zig_name, p.zig, p.arg_name });
-            if (!b.read) {
-                try self.writeIndent();
-                try self.writer.print("_ = &{s};\n", .{b.zig_name});
-            }
-        } else if (!b.read) {
+            // Always take the address of a copied parameter. It silences an
+            // unread one, and it keeps Zig's "local variable is never mutated"
+            // rule quiet when the recorded facts over-approximate mutation (a
+            // method receiver that only writes through itself, for example).
+            try self.writeIndent();
+            try self.writer.print("_ = &{s};\n", .{b.zig_name});
+        } else {
+            // Always take the address of the parameter. Zig rejects an unused
+            // parameter, and `_ = param;` after this line would be a pointless
+            // discard, so the address form is the parameter's only discard.
             try self.writeIndent();
             try self.writer.print("_ = &{s};\n", .{p.arg_name});
         }
@@ -442,11 +447,14 @@ fn emitSingleClosure(self: *Emitter, info: state_mod.ClosureInfo) !void {
             b.zig_name = try self.localName(p.name);
             try self.writeIndent();
             try self.writer.print("var {s}: {s} = {s};\n", .{ b.zig_name, p.zig, p.arg_name });
-            if (!b.read) {
-                try self.writeIndent();
-                try self.writer.print("_ = &{s};\n", .{b.zig_name});
-            }
-        } else if (!b.read) {
+            // See the matching site above: the address keeps both Zig's unused
+            // and never-mutated rules satisfied for the copied parameter.
+            try self.writeIndent();
+            try self.writer.print("_ = &{s};\n", .{b.zig_name});
+        } else {
+            // Always take the address of the parameter. Zig rejects an unused
+            // parameter, and `_ = param;` after this line would be a pointless
+            // discard, so the address form is the parameter's only discard.
             try self.writeIndent();
             try self.writer.print("_ = &{s};\n", .{p.arg_name});
         }

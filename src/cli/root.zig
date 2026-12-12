@@ -8,6 +8,7 @@ const run = @import("run.zig");
 const build_cmd = @import("build_cmd.zig");
 const emit = @import("emit.zig");
 const init_cmd = @import("init.zig");
+const test_cmd = @import("test_cmd.zig");
 
 fn showHelp(ctx: zli.CommandContext) !void {
     if (ctx.flag("version", bool)) {
@@ -95,6 +96,70 @@ pub fn build(init_opts: zli.InitOptions) !*zli.Command {
         .required = true,
     });
     try root.addCommand(emit_zig_sub);
+
+    const test_sub = try zli.Command.init(init_opts, .{
+        .name = "test",
+        .description = "Run *_test.lls tests in packages",
+    }, test_cmd.execute);
+    try flags.addCompileFlags(test_sub);
+    try test_sub.addFlag(.{
+        .name = "run",
+        .description = "Run only tests whose name matches this pattern",
+        .type = .String,
+        .default_value = .{ .String = "" },
+    });
+    try test_sub.addFlag(.{
+        .name = "bench",
+        .shortcut = "b",
+        .description = "Run benchmarks matching this pattern ('.' for all)",
+        .type = .String,
+        .default_value = .{ .String = "" },
+    });
+    try test_sub.addFlag(.{
+        .name = "benchtime",
+        .description = "Target benchmark time (default 1s; ns, us, ms, s)",
+        .type = .String,
+        .default_value = .{ .String = "" },
+    });
+    try test_sub.addFlag(.{
+        .name = "count",
+        .description = "Run each test and benchmark this many times (default 1)",
+        .type = .String,
+        .default_value = .{ .String = "" },
+    });
+    try test_sub.addFlag(.{
+        .name = "failfast",
+        .description = "Stop after the first failing test",
+        .type = .Bool,
+        .default_value = .{ .Bool = false },
+    });
+    try test_sub.addFlag(.{
+        .name = "short",
+        .description = "Tell tests to skip long-running work (test.Short())",
+        .type = .Bool,
+        .default_value = .{ .Bool = false },
+    });
+    try test_sub.addFlag(.{
+        .name = "list",
+        .description = "List tests and benchmarks matching this pattern, then exit",
+        .type = .String,
+        .default_value = .{ .String = "" },
+    });
+    try test_sub.addFlag(.{
+        .name = "verbose",
+        .shortcut = "v",
+        .description = "Also print `=== RUN` lines before each test",
+        .type = .Bool,
+        .default_value = .{ .Bool = false },
+    });
+    try test_sub.addPositionalArg(.{
+        .name = "pattern",
+        .description = "Files, directories, or globs (default: the current directory)",
+        .required = false,
+        .variadic = true,
+        .passthrough = false,
+    });
+    try root.addCommand(test_sub);
 
     const init_sub = try zli.Command.init(init_opts, .{
         .name = "init",

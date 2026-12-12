@@ -1,0 +1,59 @@
+# Name matching for `--run` and `--bench`.
+#
+# Go compiles the pattern as a regular expression. llts has no regexp library,
+# so each `/`-separated segment is a substring test against the matching
+# segment of the test name. A pattern with fewer segments constrains only the
+# leading path elements, so `--run TestFoo` also runs TestFoo's subtests.
+
+@const $str = @import("string");
+
+@func splitPath(s: string, parts: *[32]string): i64 {
+    $count: i64 = 0;
+    $start: i64 = 0;
+    $i: i64 = 0;
+    @for (true) {
+        @if (i > s.len) {
+            break;
+        }
+        @if (i == s.len || s[i] == 47) {
+            @if (count < 32) {
+                parts[count] = s[start..i];
+                count = count + 1;
+            }
+            start = i + 1;
+        }
+        i = i + 1;
+    }
+    return count;
+}
+
+pub @func matches(pattern: string, name: string): bool {
+    @if (pattern.len == 0 || str.eql(pattern, ".") || str.eql(pattern, "*")) {
+        return true;
+    }
+    $pat: [32]string = @zeroed([32]string);
+    $parts: [32]string = @zeroed([32]string);
+    $pn = splitPath(pattern, &pat);
+    $nn = splitPath(name, &parts);
+    $i: i64 = 0;
+    @for (true) {
+        @if (i >= pn) {
+            break;
+        }
+        # An empty segment (from `//` or a trailing `/`) matches anything,
+        # including the end of the name, like an empty regexp in go test.
+        $plen = str.len(pat[i]);
+        @if (plen != 0) {
+            # The name ran out before the pattern: a parent test runs so it
+            # can create the matching subtest (go test's partial match).
+            @if (i >= nn) {
+                return true;
+            }
+            @if (str.find(parts[i], pat[i]) == null) {
+                return false;
+            }
+        }
+        i = i + 1;
+    }
+    return true;
+}

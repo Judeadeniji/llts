@@ -1,0 +1,15 @@
+@const $test = @import("test");
+@const $math = @import("../fixtures/math");
+
+pub @func TestProjectModule(t: *test.T) {
+    @if (math.add(2, 3) != 5) {
+        t.Error("module function");
+    }
+    @if (math.add(-4, 4) != 0) {
+        t.Error("module function with negatives");
+    }
+}
+
+pub @func TestMain(m: *test.M) {
+    test.Exit(m.Run());
+}
