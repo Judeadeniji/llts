@@ -1,0 +1,153 @@
+# std/os — Linux backend.
+#
+# Internal to `std/os`: `root.lls` selects this module with a compile-time
+# switch on `@targetOs()`, so on any other target its bodies are never
+# typechecked or emitted. Every function maps one-to-one onto a `std/syscall`
+# wrapper (libc ABI, LP64).
+#
+# Do not import this module directly; import `os` and use its facade.
+
+@const $sys = @import("syscall");
+
+# Descriptors, identifiers, and exit codes.
+pub @alias Fd = sys.Fd;
+pub @alias Pid = sys.Pid;
+pub @alias ExitCode = sys.ExitCode;
+pub @alias Stdio = sys.Stdio;
+
+# Errors reported by the wrappers below.
+pub @alias OsError = sys.SyscallError;
+
+# File open/intent types.
+pub @alias Access = sys.Access;
+pub @alias OpenFlag = sys.OpenFlag;
+pub @alias Permission = sys.Permission;
+pub @alias SeekWhence = sys.SeekWhence;
+
+# File metadata.
+pub @alias Stat = sys.Stat;
+pub @alias Timespec = sys.Timespec;
+
+# The three inherited descriptors.
+pub @const $STDIN: sys.Fd = sys.core.STDIN;
+pub @const $STDOUT: sys.Fd = sys.core.STDOUT;
+pub @const $STDERR: sys.Fd = sys.core.STDERR;
+
+
+# Open an existing file for reading.
+pub @func open_read(path: string): Fd | OsError {
+    return sys.io.open_read(path);
+}
+
+# Open for writing, creating and truncating as needed.
+pub @func open_write(path: string): Fd | OsError {
+    return sys.io.open_write(path);
+}
+
+# Open for appending, creating as needed.
+pub @func open_append(path: string): Fd | OsError {
+    return sys.io.open_append(path);
+}
+
+# Create a file that must not already exist.
+pub @func create(path: string, permissions: []Permission): Fd | OsError {
+    return sys.io.create(path, permissions);
+}
+
+# Read up to `buf.len` bytes from `fd`.
+pub @func read(fd: Fd, buf: []u8): usize | OsError {
+    return sys.io.read(fd, buf);
+}
+
+# Write `data` to `fd`, returning the number of bytes written.
+pub @func write(fd: Fd, data: []const u8): usize | OsError {
+    return sys.io.write(fd, data);
+}
+
+# Write all of `data`, retrying short writes.
+pub @func write_all(fd: Fd, data: []const u8): void | sys.core.SyscallError {
+    return sys.io.write_all(fd, data);
+}
+
+# Reposition the file offset.
+pub @func seek(fd: Fd, offset: i64, whence: SeekWhence): i64 | OsError {
+    return sys.io.seek(fd, offset, whence);
+}
+
+# Close a descriptor.
+pub @func close(fd: Fd): void | sys.core.SyscallError {
+    return sys.io.close(fd);
+}
+
+# Flush a descriptor's data to the storage device.
+pub @func fsync(fd: Fd): void | sys.core.SyscallError {
+    return sys.io.fsync(fd);
+}
+
+# Truncate or extend an open descriptor.
+pub @func truncate_file(fd: Fd, length: i64): void | sys.core.SyscallError {
+    return sys.io.truncate_file(fd, length);
+}
+
+
+# Remove a file.
+pub @func unlink(path: string): void | sys.core.SyscallError {
+    return sys.io.unlink(path);
+}
+
+# Create a directory with default permissions (`0o755`).
+pub @func mkdir(path: string): void | sys.core.SyscallError {
+    return sys.dir.mkdir(path, 0o755);
+}
+
+# Remove an empty directory.
+pub @func rmdir(path: string): void | sys.core.SyscallError {
+    return sys.dir.rmdir(path);
+}
+
+# Change the working directory.
+pub @func chdir(path: string): void | sys.core.SyscallError {
+    return sys.dir.chdir(path);
+}
+
+# Return the current working directory.
+pub @func getcwd(): string | OsError {
+    return sys.dir.getcwd();
+}
+
+# Return metadata for `path`.
+pub @func stat(path: string): Stat | OsError {
+    return sys.stat.stat(path);
+}
+
+# Return metadata for an open descriptor.
+pub @func fstat(fd: Fd): Stat | OsError {
+    return sys.stat.fstat(fd);
+}
+
+
+# Terminate the process. Does not return.
+pub @func exit(code: ExitCode): never {
+    return sys.process.exit(code);
+}
+
+# Abort the process with SIGABRT. Does not return.
+pub @func abort(): never {
+    return sys.process.abort();
+}
+
+# Return the process ID of the calling process.
+pub @func process_id(): Pid {
+    return sys.process.process_id();
+}
+
+# Return the value of environment variable `name`, or `null` when unset.
+pub @func getenv(name: string): ?string {
+    return sys.system.getenv(name);
+}
+
+
+# Seconds since the Unix epoch.
+pub @func time(): i64 | OsError {
+    return sys.time.time();
+}

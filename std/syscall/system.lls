@@ -345,6 +345,13 @@ pub @func sethostname(name: string): void | core.SyscallError {
     }
 }
 
+# Look up an environment variable. Returns `null` when the variable is unset;
+# the returned view borrows libc's environment storage and is invalidated by a
+# later `getenv` call.
+pub @func getenv(name: string): ?string {
+    return core.opt_from_c_str(c.getenv(@as(c_str, name)));
+}
+
 # Return the NIS/YP domain name for the current machine.
 pub @func getdomainname(): string | core.SyscallError {
     $buf: [256]u8 = @zeroed([256]u8);

@@ -223,6 +223,19 @@ A function call is not a constant, so a helper like `is_unix()` would emit both 
 
 `os.arch`, `os.os`, `os.family`, `os.bits`, and `os.triple` are set from `--target` (host otherwise), so `llts build --target aarch64-linux` compiles only the aarch64 arm. See `docs/intrinsics.md` §8 for the underlying intrinsics and variant lists.
 
+`std/os` also carries the OS surface itself, dispatched the same way:
+
+```lls
+@const $os = @import("os");
+
+$fd = os.open_read("notes.txt")?;
+$n = os.read(fd, buf)?;
+$meta = os.stat("notes.txt")?;
+os.write_all(os.STDOUT, "done\n")?;
+```
+
+Descriptors (`open_read`, `open_write`, `open_append`, `create`, `read`, `write`, `write_all`, `seek`, `close`, `fsync`), filesystem calls (`unlink`, `mkdir`, `rmdir`, `chdir`, `getcwd`, `stat`, `fstat`), and process/environment calls (`exit`, `abort`, `process_id`, `getenv`, `time`) are each a `@switch (@targetOs())` over a backend module. Only the live backend is typechecked and emitted, so a target with no backend fails at compile time with `std/os: no backend for this platform yet` instead of miscompiling. The Linux backend delegates to `std/syscall`.
+
 ---
 
 ## 5. Constant Evaluation with `@comptime`

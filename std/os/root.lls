@@ -1,6 +1,21 @@
-# std/os — the target the program is being compiled for, as constants.
+# std/os — the operating-system surface, selected at compile time.
 #
 #   @const $os = @import("os");
+#   $fd = os.open_read("notes.txt")?;
+#   os.write_all(fd, "hi")?;
+#   os.close(fd)?;
+#
+# Every function dispatches with `@switch (@targetOs())`: the target is a
+# compile-time constant, so only the live platform arm is typechecked and
+# emitted. On a platform with no backend yet the live arm is a `@fail`, which
+# reports the missing platform at compile time instead of failing at runtime.
+#
+# Platform backends live beside this file (`linux.lls`) and map the facade onto
+# `std/syscall`. Adding a backend means adding that file and one arm to each
+# switch below.
+#
+# The target facts (`arch`, `os`, `family`, `bits`, `triple`) are constants, so
+# `@if` / `@switch` over them specialise just as well:
 #
 #   @if (os.arch == TargetArch.Aarch64) { ... }
 #   @switch (os.family) {
@@ -9,15 +24,12 @@
 #       @else => { ... },
 #   }
 #
-# Every value below is a compile-time constant, so `@if` / `@switch` over it
-# specialises the program: only the live arm is typechecked and emitted, which
-# lets a dead arm hold foreign inline assembly or OS-specific declarations.
-# Keep the comparisons inline as shown — wrapping a test in a function would
-# make it a runtime call that no longer folds.
-#
-# The enums themselves are built into the compiler, so `TargetArch`,
-# `TargetOs`, and `TargetFamily` name the same variants with or without this
-# import.
+# Keep those comparisons inline — wrapping a test in a function makes it a
+# runtime call, which no longer folds.
+
+@const $linux = @import("os/linux");
+@const $core = @import("syscall/core");
+
 
 # Architecture the code is compiled for (`TargetArch`).
 pub @const $arch: TargetArch = @targetArch();
@@ -33,3 +45,308 @@ pub @const $bits: i64 = @targetBits();
 
 # Triple passed to `--target`, or the host triple when none was given.
 pub @const $triple: string = @targetTriple();
+
+
+# An open file descriptor.
+pub @alias Fd = linux.Fd;
+# A process identifier.
+pub @alias Pid = linux.Pid;
+# Conventional process exit codes.
+pub @alias ExitCode = linux.ExitCode;
+# The three inherited descriptors.
+pub @alias Stdio = linux.Stdio;
+# Failures reported by the functions below.
+pub @alias OsError = linux.OsError;
+# Open intent (read-only, write-only, …).
+pub @alias Access = linux.Access;
+# Extra open flags (create, truncate, append, …).
+pub @alias OpenFlag = linux.OpenFlag;
+# Permission set for `create`.
+pub @alias Permission = linux.Permission;
+# Origin for `seek`.
+pub @alias SeekWhence = linux.SeekWhence;
+# File metadata returned by `stat` / `fstat`.
+pub @alias Stat = linux.Stat;
+# A seconds/nanoseconds timestamp.
+pub @alias Timespec = linux.Timespec;
+
+# The inherited descriptors.
+pub @const $STDIN: Fd = linux.STDIN;
+pub @const $STDOUT: Fd = linux.STDOUT;
+pub @const $STDERR: Fd = linux.STDERR;
+
+
+# Open an existing file for reading.
+pub @func open_read(path: string): Fd | OsError {
+    @switch (@targetOs()) {
+        TargetOs.Linux => {
+            return linux.open_read(path);
+        },
+        @else => {
+            @fail("std/os: no backend for this platform yet");
+        },
+    }
+}
+
+# Open for writing, creating and truncating as needed.
+pub @func open_write(path: string): Fd | OsError {
+    @switch (@targetOs()) {
+        TargetOs.Linux => {
+            return linux.open_write(path);
+        },
+        @else => {
+            @fail("std/os: no backend for this platform yet");
+        },
+    }
+}
+
+# Open for appending, creating as needed.
+pub @func open_append(path: string): Fd | OsError {
+    @switch (@targetOs()) {
+        TargetOs.Linux => {
+            return linux.open_append(path);
+        },
+        @else => {
+            @fail("std/os: no backend for this platform yet");
+        },
+    }
+}
+
+# Create a file that must not already exist.
+pub @func create(path: string, permissions: []Permission): Fd | OsError {
+    @switch (@targetOs()) {
+        TargetOs.Linux => {
+            return linux.create(path, permissions);
+        },
+        @else => {
+            @fail("std/os: no backend for this platform yet");
+        },
+    }
+}
+
+# Read up to `buf.len` bytes from `fd`.
+pub @func read(fd: Fd, buf: []u8): usize | OsError {
+    @switch (@targetOs()) {
+        TargetOs.Linux => {
+            return linux.read(fd, buf);
+        },
+        @else => {
+            @fail("std/os: no backend for this platform yet");
+        },
+    }
+}
+
+# Write `data` to `fd`, returning the number of bytes written.
+pub @func write(fd: Fd, data: []const u8): usize | OsError {
+    @switch (@targetOs()) {
+        TargetOs.Linux => {
+            return linux.write(fd, data);
+        },
+        @else => {
+            @fail("std/os: no backend for this platform yet");
+        },
+    }
+}
+
+# Write all of `data`, retrying short writes.
+pub @func write_all(fd: Fd, data: []const u8): void | core.SyscallError {
+    @switch (@targetOs()) {
+        TargetOs.Linux => {
+            return linux.write_all(fd, data);
+        },
+        @else => {
+            @fail("std/os: no backend for this platform yet");
+        },
+    }
+}
+
+# Reposition the file offset.
+pub @func seek(fd: Fd, offset: i64, whence: SeekWhence): i64 | OsError {
+    @switch (@targetOs()) {
+        TargetOs.Linux => {
+            return linux.seek(fd, offset, whence);
+        },
+        @else => {
+            @fail("std/os: no backend for this platform yet");
+        },
+    }
+}
+
+# Close a descriptor.
+pub @func close(fd: Fd): void | core.SyscallError {
+    @switch (@targetOs()) {
+        TargetOs.Linux => {
+            return linux.close(fd);
+        },
+        @else => {
+            @fail("std/os: no backend for this platform yet");
+        },
+    }
+}
+
+# Flush a descriptor's data to the storage device.
+pub @func fsync(fd: Fd): void | core.SyscallError {
+    @switch (@targetOs()) {
+        TargetOs.Linux => {
+            return linux.fsync(fd);
+        },
+        @else => {
+            @fail("std/os: no backend for this platform yet");
+        },
+    }
+}
+
+# Truncate or extend an open descriptor.
+pub @func truncate_file(fd: Fd, length: i64): void | core.SyscallError {
+    @switch (@targetOs()) {
+        TargetOs.Linux => {
+            return linux.truncate_file(fd, length);
+        },
+        @else => {
+            @fail("std/os: no backend for this platform yet");
+        },
+    }
+}
+
+
+# Remove a file.
+pub @func unlink(path: string): void | core.SyscallError {
+    @switch (@targetOs()) {
+        TargetOs.Linux => {
+            return linux.unlink(path);
+        },
+        @else => {
+            @fail("std/os: no backend for this platform yet");
+        },
+    }
+}
+
+# Create a directory with default permissions (`0o755`).
+pub @func mkdir(path: string): void | core.SyscallError {
+    @switch (@targetOs()) {
+        TargetOs.Linux => {
+            return linux.mkdir(path);
+        },
+        @else => {
+            @fail("std/os: no backend for this platform yet");
+        },
+    }
+}
+
+# Remove an empty directory.
+pub @func rmdir(path: string): void | core.SyscallError {
+    @switch (@targetOs()) {
+        TargetOs.Linux => {
+            return linux.rmdir(path);
+        },
+        @else => {
+            @fail("std/os: no backend for this platform yet");
+        },
+    }
+}
+
+# Change the working directory.
+pub @func chdir(path: string): void | core.SyscallError {
+    @switch (@targetOs()) {
+        TargetOs.Linux => {
+            return linux.chdir(path);
+        },
+        @else => {
+            @fail("std/os: no backend for this platform yet");
+        },
+    }
+}
+
+# Return the current working directory.
+pub @func getcwd(): string | OsError {
+    @switch (@targetOs()) {
+        TargetOs.Linux => {
+            return linux.getcwd();
+        },
+        @else => {
+            @fail("std/os: no backend for this platform yet");
+        },
+    }
+}
+
+# Return metadata for `path`.
+pub @func stat(path: string): Stat | OsError {
+    @switch (@targetOs()) {
+        TargetOs.Linux => {
+            return linux.stat(path);
+        },
+        @else => {
+            @fail("std/os: no backend for this platform yet");
+        },
+    }
+}
+
+# Return metadata for an open descriptor.
+pub @func fstat(fd: Fd): Stat | OsError {
+    @switch (@targetOs()) {
+        TargetOs.Linux => {
+            return linux.fstat(fd);
+        },
+        @else => {
+            @fail("std/os: no backend for this platform yet");
+        },
+    }
+}
+
+
+# Terminate the process. Does not return.
+#
+# Written as a guard followed by the backend call rather than a switch: a
+# `: never` body must end in a noreturn call, and the analyser only accepts
+# that call in statement position.
+pub @func exit(code: ExitCode): never {
+    @if (@targetOs() != TargetOs.Linux) {
+        @fail("std/os: no backend for this platform yet");
+    }
+    linux.exit(code);
+}
+
+# Abort the process with SIGABRT. Does not return.
+pub @func abort(): never {
+    @if (@targetOs() != TargetOs.Linux) {
+        @fail("std/os: no backend for this platform yet");
+    }
+    linux.abort();
+}
+
+# Return the process ID of the calling process.
+pub @func process_id(): Pid {
+    @switch (@targetOs()) {
+        TargetOs.Linux => {
+            return linux.process_id();
+        },
+        @else => {
+            @fail("std/os: no backend for this platform yet");
+        },
+    }
+}
+
+# Return the value of environment variable `name`, or `null` when unset.
+pub @func getenv(name: string): ?string | OsError {
+    @switch (@targetOs()) {
+        TargetOs.Linux => {
+            return linux.getenv(name);
+        },
+        @else => {
+            @fail("std/os: no backend for this platform yet");
+        },
+    }
+}
+
+
+# Seconds since the Unix epoch.
+pub @func time(): i64 | OsError {
+    @switch (@targetOs()) {
+        TargetOs.Linux => {
+            return linux.time();
+        },
+        @else => {
+            @fail("std/os: no backend for this platform yet");
+        },
+    }
+}
