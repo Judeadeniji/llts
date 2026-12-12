@@ -49,6 +49,13 @@ pub const test_runner = test_mod;
 pub const chan = chan_mod;
 pub const pool = pool_mod;
 
+// Retain concurrency runtime exports even when generated code only calls them
+// via `extern fn` (which does not reference the `rt` module's fields).
+comptime {
+    _ = chan_mod.llts_chan_create;
+    _ = pool_mod.llts_pool_spawn;
+}
+
 pub const Width = widths_mod.Width;
 
 // Error values.

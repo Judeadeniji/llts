@@ -365,11 +365,13 @@ fn closureCallbackSlot(self: *Emitter, node: *ast_mod.Node, arg: *ast_mod.Node, 
         .ret_zig = ret.zig,
         .ret = ret,
         .params = params,
+        .async = self.async_callback,
     });
     const slot = self.c_callback_slots.items[id];
     try self.c_callback_pending.append(a, .{
         .slot = slot.slot,
         .value = try emitExpr(self, arg),
+        .async = self.async_callback,
     });
     // The call site fills the slot before evaluating the arguments, so a slot
     // that stayed empty means the caller passed no callback at all; C must see
@@ -452,6 +454,8 @@ fn emitExternCall(
         return self.failAt(node, "native backend cannot resolve extern '{s}'", .{source_name});
     };
     const pending_start = self.c_callback_pending.items.len;
+    const prev_async = self.async_callback;
+    self.async_callback = std.mem.indexOf(u8, source_name, "spawn") != null;
     var args: std.ArrayList([]const u8) = .empty;
     for (c.args, 0..) |arg, i| {
         if (i < ext.params.len) {
@@ -463,6 +467,7 @@ fn emitExternCall(
     const symbol = try self.zigIdentifier(ext.symbol);
     const call = try std.fmt.allocPrint(a, "{s}({s})", .{ symbol, try std.mem.join(a, ", ", args.items) });
 
+    self.async_callback = prev_async;
     if (self.c_callback_pending.items.len == pending_start) return call;
     // A closure argument is only reachable through its slot while this call
     // runs, so the slot is filled immediately before and cleared afterwards.
@@ -471,12 +476,16 @@ fn emitExternCall(
     var buf: std.ArrayList(u8) = .empty;
     try buf.print(a, "lls_cb_blk_{d}: {{\n", .{id});
     for (self.c_callback_pending.items[pending_start..]) |p| {
-        try buf.print(a, "    {s} = {s};\n", .{ p.slot, p.value });
-        // A closure with no environment is only a code pointer, so it stays
-        // valid after the call returns — which is what an asynchronous C
-        // callback (`signal`) needs. One that captured a stack frame dies with
-        // it, so the slot is cleared before the frame goes away.
-        try buf.print(a, "    defer if ({s}) |cb| {{ if (cb.env != null) {s} = null; }};\n", .{ p.slot, p.slot });
+        if (p.async) {
+            try buf.print(a, "    while (!{s}_mtx.tryLock()) std.Thread.yield() catch {{}};\n", .{p.slot});
+            try buf.print(a, "    {s}.append(std.heap.page_allocator, {s}) catch {{}};\n", .{ p.slot, p.value });
+            try buf.print(a, "    {s}_mtx.unlock();\n", .{p.slot});
+        } else {
+            try buf.print(a, "    {s} = {s};\n", .{ p.slot, p.value });
+            if (std.mem.indexOf(u8, source_name, "spawn") == null) {
+                try buf.print(a, "    defer if ({s}) |cb| {{ if (cb.env != null) {s} = null; }};\n", .{ p.slot, p.slot });
+            }
+        }
     }
     self.c_callback_pending.shrinkRetainingCapacity(pending_start);
     const is_void = blk: {

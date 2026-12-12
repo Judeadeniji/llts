@@ -475,6 +475,19 @@ pub fn emitCCallbackThunks(self: *Emitter) !void {
 /// global `lls_active_ctx` and the closure through its slot.
 fn emitCCallbackClosureSlots(self: *Emitter) !void {
     for (self.c_callback_slots.items) |slot| {
+        if (slot.async) {
+            const inner = if (std.mem.startsWith(u8, slot.slot_zig, "?")) slot.slot_zig[1..] else slot.slot_zig;
+            try self.writer.print("var {s}: std.ArrayList({s}) = .empty;\n", .{ slot.slot, inner });
+            try self.writer.print("var {s}_mtx: std.atomic.Mutex = .unlocked;\n", .{slot.slot});
+            try self.writer.print("fn {s}() callconv(.c) void {{\n", .{slot.tramp});
+            try self.writer.writeAll("    const ctx = rt.test_runner.active_ctx orelse return;\n");
+            try self.writer.writeAll("    while (!");
+            try self.writer.print("{s}_mtx.tryLock()) std.Thread.yield() catch {{}};\n", .{slot.slot});
+            try self.writer.print("    const cb = if ({s}.items.len > 0) {s}.orderedRemove(0) else null;\n", .{ slot.slot, slot.slot });
+            try self.writer.print("    {s}_mtx.unlock();\n", .{slot.slot});
+            try self.writer.writeAll("    if (cb) |c| c.call(ctx, c.env) catch {};\n}\n\n");
+            continue;
+        }
         try self.writer.print("var {s}: {s} = null;\n", .{ slot.slot, slot.slot_zig });
         try self.writer.print("fn {s}(", .{slot.tramp});
         for (slot.params.items, 0..) |p_zig, i| {

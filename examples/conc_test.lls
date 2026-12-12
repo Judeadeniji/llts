@@ -1,0 +1,22 @@
+@const $conc = @import("concurrency");
+@const $log = @import("log");
+
+pub @func main() {
+    $ch = conc.Chan(i64).make(4);
+    conc.spawn(@func(): void {
+        log.info("task A");
+        _ = ch.send(1);
+    });
+    conc.spawn(@func(): void {
+        log.info("task B");
+        _ = ch.send(2);
+    });
+    log.info("main");
+    $a = ch.recv();
+    $b = ch.recv();
+    @if (a) |x| { _ = x; log.info("got A"); }
+    @if (b) |y| { _ = y; log.info("got B"); }
+    conc.scope_wait();
+    ch.close();
+    log.info("done");
+}

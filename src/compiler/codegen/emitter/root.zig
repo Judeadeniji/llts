@@ -294,6 +294,7 @@ pub const Emitter = struct {
     /// Slot assignments discovered while emitting an extern call's arguments;
     /// the call site drains this into a block around the call.
     c_callback_pending: std.ArrayList(CCallbackPending) = .empty,
+    async_callback: bool = false,
     current_trace_func: ?[]const u8 = null,
     current_trace_file: []const u8 = "",
     cur_ret: ValType = undefined,
@@ -319,11 +320,13 @@ pub const Emitter = struct {
         ret_zig: []const u8,
         ret: ValType,
         params: std.ArrayList([]const u8) = .empty,
+        async: bool = false,
     };
 
     pub const CCallbackPending = struct {
         slot: []const u8,
         value: []const u8,
+        async: bool = false,
     };
 
     /// Lower a compiler-recorded type. Without a record (or when the recorded

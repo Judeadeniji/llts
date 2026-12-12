@@ -1108,9 +1108,9 @@ test "chan: send/recv round trip" {
     const ch = chan.create(@sizeOf(i64), 4) orelse return error.OutOfMemory;
     defer chan.destroy(ch);
     const v: i64 = 42;
-    try testing.expectEqual(@as(i64, 1), chan.llts_chan_send(ch, @ptrCast(&v)));
+    try testing.expectEqual(@as(i64, 1), chan.llts_chan_send(@ptrCast(ch), @ptrCast(@constCast(&v))));
     var out: i64 = 0;
-    try testing.expectEqual(@as(i64, 1), chan.llts_chan_recv(ch, @ptrCast(&out)));
+    try testing.expectEqual(@as(i64, 1), chan.llts_chan_recv(@ptrCast(ch), @ptrCast(&out)));
     try testing.expectEqual(@as(i64, 42), out);
 }
 
@@ -1118,26 +1118,27 @@ test "chan: close drains then returns false" {
     const ch = chan.create(@sizeOf(i64), 2) orelse return error.OutOfMemory;
     defer chan.destroy(ch);
     const v: i64 = 7;
-    _ = chan.llts_chan_send(ch, @ptrCast(&v));
-    chan.llts_chan_close(ch);
+    _ = chan.llts_chan_send(@ptrCast(ch), @ptrCast(@constCast(&v)));
+
+    chan.llts_chan_close(@ptrCast(ch));
     var out: i64 = 0;
-    try testing.expectEqual(@as(i64, 1), chan.llts_chan_recv(ch, @ptrCast(&out)));
+    try testing.expectEqual(@as(i64, 1), chan.llts_chan_recv(@ptrCast(ch), @ptrCast(&out)));
     try testing.expectEqual(@as(i64, 7), out);
-    try testing.expectEqual(@as(i64, 0), chan.llts_chan_recv(ch, @ptrCast(&out)));
+    try testing.expectEqual(@as(i64, 0), chan.llts_chan_recv(@ptrCast(ch), @ptrCast(&out)));
     // send after close fails
-    try testing.expectEqual(@as(i64, 0), chan.llts_chan_send(ch, @ptrCast(&v)));
+    try testing.expectEqual(@as(i64, 0), chan.llts_chan_send(@ptrCast(ch), @ptrCast(@constCast(&v))));
 }
 
 test "chan: try_send/try_recv" {
     const ch = chan.create(@sizeOf(i64), 1) orelse return error.OutOfMemory;
     defer chan.destroy(ch);
     const v: i64 = 9;
-    try testing.expectEqual(@as(i64, 1), chan.llts_chan_try_send(ch, @ptrCast(&v)));
-    try testing.expectEqual(@as(i64, 0), chan.llts_chan_try_send(ch, @ptrCast(&v))); // full
+    try testing.expectEqual(@as(i64, 1), chan.llts_chan_try_send(@ptrCast(ch), @ptrCast(@constCast(&v))));
+    try testing.expectEqual(@as(i64, 0), chan.llts_chan_try_send(@ptrCast(ch), @ptrCast(@constCast(&v)))); // full
     var out: i64 = 0;
-    try testing.expectEqual(@as(i64, 1), chan.llts_chan_try_recv(ch, @ptrCast(&out)));
+    try testing.expectEqual(@as(i64, 1), chan.llts_chan_try_recv(@ptrCast(ch), @ptrCast(&out)));
     try testing.expectEqual(@as(i64, 9), out);
-    try testing.expectEqual(@as(i64, 0), chan.llts_chan_try_recv(ch, @ptrCast(&out)));
+    try testing.expectEqual(@as(i64, 0), chan.llts_chan_try_recv(@ptrCast(ch), @ptrCast(&out)));
 }
 
 test "chan: blocking send/recv across threads" {
@@ -1146,12 +1147,13 @@ test "chan: blocking send/recv across threads" {
     const S = struct {
         fn producer(c: *chan.Channel) void {
             var v: i64 = 123;
-            _ = chan.llts_chan_send(c, @ptrCast(&v));
+            _ = chan.llts_chan_send(@ptrCast(c), @ptrCast(@constCast(&v)));
+
         }
     };
     const t = try Thread.spawn(.{}, S.producer, .{ch});
     var out: i64 = 0;
-    try testing.expectEqual(@as(i64, 1), chan.llts_chan_recv(ch, @ptrCast(&out)));
+    try testing.expectEqual(@as(i64, 1), chan.llts_chan_recv(@ptrCast(ch), @ptrCast(&out)));
     try testing.expectEqual(@as(i64, 123), out);
     t.join();
 }
@@ -1163,15 +1165,14 @@ test "pool: spawn and scope wait" {
     defer pool.llts_pool_deinit();
     const State = struct {
         var counter: std.atomic.Value(i64) = .init(0);
-        fn job(arg: ?*anyopaque) void {
-            _ = arg;
+        fn job() callconv(.c) void {
             _ = counter.fetchAdd(1, .monotonic);
         }
     };
     State.counter.store(0, .release);
-    pool.llts_pool_spawn(@intFromPtr(&State.job), 0);
-    pool.llts_pool_spawn(@intFromPtr(&State.job), 0);
-    pool.llts_pool_spawn(@intFromPtr(&State.job), 0);
+    pool.llts_pool_spawn(@intFromPtr(&State.job));
+    pool.llts_pool_spawn(@intFromPtr(&State.job));
+    pool.llts_pool_spawn(@intFromPtr(&State.job));
     pool.llts_pool_scope_wait();
     try testing.expectEqual(@as(i64, 3), State.counter.load(.acquire));
     try testing.expectEqual(@as(usize, 0), pool.llts_pool_pending());

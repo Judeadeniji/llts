@@ -112,32 +112,47 @@ pub fn close(ch: *Channel) void {
     release(ch);
 }
 
-pub export fn llts_chan_create(elem_size: usize, capacity: usize) ?*Channel {
-    return create(elem_size, capacity);
+const io_mod = @import("io.zig");
+
+pub export fn llts_chan_create(elem_size: usize, capacity: usize) *u8 {
+    const ch = create(elem_size, capacity) orelse {
+        _ = io_mod.failMsg("channel alloc failed") catch {};
+        io_mod.exitProcess(1);
+        unreachable;
+    };
+    return @ptrCast(ch);
 }
 
-pub export fn llts_chan_destroy(ch: *Channel) void {
-    destroy(ch);
+pub export fn llts_chan_destroy(ch: *u8) void {
+    destroy(@ptrCast(@alignCast(ch)));
 }
 
-pub export fn llts_chan_send(ch: *Channel, data: [*]const u8) i64 {
-    return if (send(ch, data)) 1 else 0;
+pub export fn llts_chan_send(ch: *u8, data: *u8) i64 {
+    const c: *Channel = @ptrCast(@alignCast(ch));
+    const d: [*]const u8 = @ptrCast(data);
+    return if (send(c, d)) 1 else 0;
 }
 
-pub export fn llts_chan_recv(ch: *Channel, out: [*]u8) i64 {
-    return if (recv(ch, out)) 1 else 0;
+pub export fn llts_chan_recv(ch: *u8, out: *u8) i64 {
+    const c: *Channel = @ptrCast(@alignCast(ch));
+    const o: [*]u8 = @ptrCast(out);
+    return if (recv(c, o)) 1 else 0;
 }
 
-pub export fn llts_chan_try_send(ch: *Channel, data: [*]const u8) i64 {
-    return if (trySend(ch, data)) 1 else 0;
+pub export fn llts_chan_try_send(ch: *u8, data: *u8) i64 {
+    const c: *Channel = @ptrCast(@alignCast(ch));
+    const d: [*]const u8 = @ptrCast(data);
+    return if (trySend(c, d)) 1 else 0;
 }
 
-pub export fn llts_chan_try_recv(ch: *Channel, out: [*]u8) i64 {
-    return if (tryRecv(ch, out)) 1 else 0;
+pub export fn llts_chan_try_recv(ch: *u8, out: *u8) i64 {
+    const c: *Channel = @ptrCast(@alignCast(ch));
+    const o: [*]u8 = @ptrCast(out);
+    return if (tryRecv(c, o)) 1 else 0;
 }
 
-pub export fn llts_chan_close(ch: *Channel) void {
-    close(ch);
+pub export fn llts_chan_close(ch: *u8) void {
+    close(@ptrCast(@alignCast(ch)));
 }
 
 // --- select (Phase 4) ------------------------------------------------------

@@ -1,0 +1,76 @@
+# std/concurrency — Go-style tasks (spawn) and typed channels over the
+# runtime thread pool.
+#
+#   @const $conc = @import("concurrency");
+#
+#   conc.spawn(@func(): void {
+#       # runs on a worker thread
+#   });
+#   conc.scope_wait();
+#
+#   $ch = conc.Chan(i64).make(4);
+#   _ = ch.send(42);
+#   $v = ch.recv();   # ?i64
+
+pub @extern "c" @func spawn(task: @func(): void): void;
+pub @extern "c" @func scope_wait(): void;
+
+@extern "c" @func llts_chan_create(elem_size: usize, capacity: usize): *u8;
+@extern "c" @func llts_chan_destroy(ch: *u8): void;
+@extern "c" @func llts_chan_send(ch: *u8, data: *u8): i64;
+@extern "c" @func llts_chan_recv(ch: *u8, out: *u8): i64;
+@extern "c" @func llts_chan_try_send(ch: *u8, data: *u8): i64;
+@extern "c" @func llts_chan_try_recv(ch: *u8, out: *u8): i64;
+@extern "c" @func llts_chan_close(ch: *u8): void;
+
+# spawn and scope_wait are direct C externs (see runtime pool).
+# (no LLTS wrappers, so closure slots are per call site)
+
+pub @struct Chan(T: type) {
+    handle: *u8;
+
+    static @func make(capacity: usize): Chan(T) {
+        $h = llts_chan_create(@as(usize, @sizeOf(T)), capacity);
+        return Chan(T){ handle: h };
+    }
+
+    pub @func send(self: *Chan(T), value: T): bool {
+        $buf: [1]T = @zeroed([1]T);
+        buf[0] = value;
+        $bytes = @bytesOf(buf);
+        return llts_chan_send(self.handle, &bytes[0]) != 0;
+    }
+
+    pub @func recv(self: *Chan(T)): ?T {
+        $out: T = @zeroed(T);
+        $buf: [1]T = @zeroed([1]T);
+        $bytes = @bytesOf(buf);
+        @if (llts_chan_recv(self.handle, &bytes[0]) != 0) {
+            out = buf[0];
+            return out;
+        }
+        return null;
+    }
+
+    pub @func try_send(self: *Chan(T), value: T): bool {
+        $buf: [1]T = @zeroed([1]T);
+        buf[0] = value;
+        $bytes = @bytesOf(buf);
+        return llts_chan_try_send(self.handle, &bytes[0]) != 0;
+    }
+
+    pub @func try_recv(self: *Chan(T)): ?T {
+        $out: T = @zeroed(T);
+        $buf: [1]T = @zeroed([1]T);
+        $bytes = @bytesOf(buf);
+        @if (llts_chan_try_recv(self.handle, &bytes[0]) != 0) {
+            out = buf[0];
+            return out;
+        }
+        return null;
+    }
+
+    pub @func close(self: *Chan(T)) {
+        llts_chan_close(self.handle);
+    }
+}

@@ -1,11 +1,16 @@
 //! Thread pool for Go-style `spawn` (Phase 3, Path A: OS thread pool).
 const std = @import("std");
 
+const context_mod = @import("context.zig");
+const test_mod = @import("test.zig");
+
+const Context = context_mod.Context;
+
 const allocator = std.heap.c_allocator;
 
-pub const JobFn = *const fn (?*anyopaque) void;
+pub const JobFn = *const fn () callconv(.c) void;
 
-const Job = struct { fn_ptr: JobFn, arg: ?*anyopaque };
+const Job = struct { fn_ptr: JobFn };
 
 var mutex: std.atomic.Value(u32) = .init(0);
 var queue: std.ArrayList(Job) = .empty;
@@ -13,7 +18,6 @@ var pending: usize = 0;
 var workers: [64]std.Thread = undefined;
 var worker_count: usize = 0;
 var shutdown: bool = false;
-var cond_waiters: std.atomic.Value(u32) = .init(0);
 
 fn acquire() void {
     while (mutex.cmpxchgWeak(0, 1, .acquire, .monotonic) != null) {
@@ -26,6 +30,14 @@ fn release() void {
 }
 
 fn workerLoop() void {
+    var ctx = Context.init(.{ .allocator = std.heap.c_allocator }) catch return;
+    test_mod.active_ctx = &ctx;
+    ctx.activate();
+    defer {
+        ctx.deactivate();
+        ctx.deinit();
+        test_mod.active_ctx = null;
+    }
     while (true) {
         acquire();
         while (queue.items.len == 0 and !shutdown) {
@@ -39,7 +51,7 @@ fn workerLoop() void {
         }
         const job = queue.orderedRemove(0);
         release();
-        job.fn_ptr(job.arg);
+        job.fn_ptr();
         acquire();
         if (pending > 0) pending -= 1;
         release();
@@ -73,15 +85,14 @@ pub fn deinit() void {
     shutdown = false;
 }
 
-pub fn spawn(fn_ptr: JobFn, arg: ?*anyopaque) void {
+pub fn spawnJob(fn_ptr: JobFn) void {
     acquire();
     if (worker_count == 0) {
-        // init inline
         release();
         init(4);
         acquire();
     }
-    queue.append(allocator, .{ .fn_ptr = fn_ptr, .arg = arg }) catch {
+    queue.append(allocator, .{ .fn_ptr = fn_ptr }) catch {
         release();
         return;
     };
@@ -107,11 +118,19 @@ pub export fn llts_pool_deinit() void {
     deinit();
 }
 
-pub export fn llts_pool_spawn(fn_ptr: usize, arg: usize) void {
-    spawn(@ptrFromInt(fn_ptr), if (arg == 0) null else @ptrFromInt(arg));
+pub export fn llts_pool_spawn(fn_ptr: usize) void {
+    spawnJob(@ptrFromInt(fn_ptr));
+}
+
+pub export fn spawn(fn_ptr: usize) void {
+    spawnJob(@ptrFromInt(fn_ptr));
 }
 
 pub export fn llts_pool_scope_wait() void {
+    scopeWait();
+}
+
+pub export fn scope_wait() void {
     scopeWait();
 }
 
