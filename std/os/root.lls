@@ -28,8 +28,6 @@
 # runtime call, which no longer folds.
 
 @const $linux = @import("os/linux");
-@const $core = @import("syscall/core");
-
 
 # Architecture the code is compiled for (`TargetArch`).
 pub @const $arch: TargetArch = @targetArch();
@@ -149,7 +147,7 @@ pub @func write(fd: Fd, data: []const u8): usize | OsError {
 }
 
 # Write all of `data`, retrying short writes.
-pub @func write_all(fd: Fd, data: []const u8): void | core.SyscallError {
+pub @func write_all(fd: Fd, data: []const u8): void | OsError {
     @switch (@targetOs()) {
         TargetOs.Linux => {
             return linux.write_all(fd, data);
@@ -173,7 +171,7 @@ pub @func seek(fd: Fd, offset: i64, whence: SeekWhence): i64 | OsError {
 }
 
 # Close a descriptor.
-pub @func close(fd: Fd): void | core.SyscallError {
+pub @func close(fd: Fd): void | OsError {
     @switch (@targetOs()) {
         TargetOs.Linux => {
             return linux.close(fd);
@@ -185,7 +183,7 @@ pub @func close(fd: Fd): void | core.SyscallError {
 }
 
 # Flush a descriptor's data to the storage device.
-pub @func fsync(fd: Fd): void | core.SyscallError {
+pub @func fsync(fd: Fd): void | OsError {
     @switch (@targetOs()) {
         TargetOs.Linux => {
             return linux.fsync(fd);
@@ -197,7 +195,7 @@ pub @func fsync(fd: Fd): void | core.SyscallError {
 }
 
 # Truncate or extend an open descriptor.
-pub @func truncate_file(fd: Fd, length: i64): void | core.SyscallError {
+pub @func truncate_file(fd: Fd, length: i64): void | OsError {
     @switch (@targetOs()) {
         TargetOs.Linux => {
             return linux.truncate_file(fd, length);
@@ -210,7 +208,7 @@ pub @func truncate_file(fd: Fd, length: i64): void | core.SyscallError {
 
 
 # Remove a file.
-pub @func unlink(path: string): void | core.SyscallError {
+pub @func unlink(path: string): void | OsError {
     @switch (@targetOs()) {
         TargetOs.Linux => {
             return linux.unlink(path);
@@ -222,7 +220,7 @@ pub @func unlink(path: string): void | core.SyscallError {
 }
 
 # Create a directory with default permissions (`0o755`).
-pub @func mkdir(path: string): void | core.SyscallError {
+pub @func mkdir(path: string): void | OsError {
     @switch (@targetOs()) {
         TargetOs.Linux => {
             return linux.mkdir(path);
@@ -234,7 +232,7 @@ pub @func mkdir(path: string): void | core.SyscallError {
 }
 
 # Remove an empty directory.
-pub @func rmdir(path: string): void | core.SyscallError {
+pub @func rmdir(path: string): void | OsError {
     @switch (@targetOs()) {
         TargetOs.Linux => {
             return linux.rmdir(path);
@@ -246,7 +244,7 @@ pub @func rmdir(path: string): void | core.SyscallError {
 }
 
 # Change the working directory.
-pub @func chdir(path: string): void | core.SyscallError {
+pub @func chdir(path: string): void | OsError {
     @switch (@targetOs()) {
         TargetOs.Linux => {
             return linux.chdir(path);
@@ -295,23 +293,27 @@ pub @func fstat(fd: Fd): Stat | OsError {
 
 
 # Terminate the process. Does not return.
-#
-# Written as a guard followed by the backend call rather than a switch: a
-# `: never` body must end in a noreturn call, and the analyser only accepts
-# that call in statement position.
 pub @func exit(code: ExitCode): never {
-    @if (@targetOs() != TargetOs.Linux) {
-        @fail("std/os: no backend for this platform yet");
+    @switch (@targetOs()) {
+        TargetOs.Linux => {
+            linux.exit(code);
+        },
+        @else => {
+            @fail("std/os: no backend for this platform yet");
+        },
     }
-    linux.exit(code);
 }
 
 # Abort the process with SIGABRT. Does not return.
 pub @func abort(): never {
-    @if (@targetOs() != TargetOs.Linux) {
-        @fail("std/os: no backend for this platform yet");
+    @switch (@targetOs()) {
+        TargetOs.Linux => {
+            linux.abort();
+        },
+        @else => {
+            @fail("std/os: no backend for this platform yet");
+        },
     }
-    linux.abort();
 }
 
 # Return the process ID of the calling process.

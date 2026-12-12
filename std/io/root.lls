@@ -17,10 +17,8 @@
 #   * `io.bytes` — `BytesReader` over a string cursor
 #
 # Helpers take `Reader`/`Writer` shapes, not `File`. See `docs/design/streams.md`.
-# Do not `@alias` an error set into this module and then write `void | Alias` —
-# spell `stream.IoError` at each signature instead. Prefer facade helpers
-# (`open`, `bytes_reader`, …) over statics on aliased types — `@alias` does not
-# forward static methods.
+# Prefer facade helpers (`open`, `bytes_reader`, …) over statics on aliased
+# types — `@alias` does not forward static methods.
 
 @const $core = @import("syscall/core");
 @const $alloc = @import("mem/alloc");

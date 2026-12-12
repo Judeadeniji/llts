@@ -65,7 +65,7 @@ pub @func write(fd: Fd, data: []const u8): usize | OsError {
 }
 
 # Write all of `data`, retrying short writes.
-pub @func write_all(fd: Fd, data: []const u8): void | sys.core.SyscallError {
+pub @func write_all(fd: Fd, data: []const u8): void | OsError {
     return sys.io.write_all(fd, data);
 }
 
@@ -75,38 +75,38 @@ pub @func seek(fd: Fd, offset: i64, whence: SeekWhence): i64 | OsError {
 }
 
 # Close a descriptor.
-pub @func close(fd: Fd): void | sys.core.SyscallError {
+pub @func close(fd: Fd): void | OsError {
     return sys.io.close(fd);
 }
 
 # Flush a descriptor's data to the storage device.
-pub @func fsync(fd: Fd): void | sys.core.SyscallError {
+pub @func fsync(fd: Fd): void | OsError {
     return sys.io.fsync(fd);
 }
 
 # Truncate or extend an open descriptor.
-pub @func truncate_file(fd: Fd, length: i64): void | sys.core.SyscallError {
+pub @func truncate_file(fd: Fd, length: i64): void | OsError {
     return sys.io.truncate_file(fd, length);
 }
 
 
 # Remove a file.
-pub @func unlink(path: string): void | sys.core.SyscallError {
+pub @func unlink(path: string): void | OsError {
     return sys.io.unlink(path);
 }
 
 # Create a directory with default permissions (`0o755`).
-pub @func mkdir(path: string): void | sys.core.SyscallError {
+pub @func mkdir(path: string): void | OsError {
     return sys.dir.mkdir(path, 0o755);
 }
 
 # Remove an empty directory.
-pub @func rmdir(path: string): void | sys.core.SyscallError {
+pub @func rmdir(path: string): void | OsError {
     return sys.dir.rmdir(path);
 }
 
 # Change the working directory.
-pub @func chdir(path: string): void | sys.core.SyscallError {
+pub @func chdir(path: string): void | OsError {
     return sys.dir.chdir(path);
 }
 

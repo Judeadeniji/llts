@@ -12,11 +12,15 @@ pub const CType = state_mod.CType;
 
 fn rejectForbiddenUnionArms(state: ?*state_mod.CompilerState, left: ir.Type, right: ir.Type) FromAstError!void {
     const has_error = ir.isErrorArm(left) or ir.isErrorArm(right);
+    // A forward `@alias` RHS is still a stub while function signatures are
+    // registered, so the other arm can be `unknown`. Defer the decision: the
+    // resolved signature is validated again once declarations are compiled.
+    const unresolved = ir.isUnknown(left) or ir.isUnknown(right);
     for ([_]ir.Type{ left, right }) |arm| {
         if (!ir.isForbiddenUnionArm(arm)) continue;
         // `void | E` is the error-union spelling for a fallible operation with
         // no success value. `void` on its own is still not a union arm.
-        if (arm == .void and has_error) continue;
+        if (ir.isVoid(arm) and (has_error or unresolved)) continue;
         const d = ir.displayType(arm);
         if (state) |st| {
             return compile_error.compileFailFmt(st, "'{s}' cannot appear in a union (or optional); '{s}' is not a value-carrying union arm", .{ d, d });
@@ -616,12 +620,14 @@ pub fn parseDisplayType(
             try arms.append(ta.allocator, try parseDisplayType(state, ta, part, cycle));
         }
         var has_error = false;
+        var unresolved = false;
         for (arms.items) |arm| {
             if (ir.isErrorArm(arm)) has_error = true;
+            if (ir.isUnknown(arm)) unresolved = true;
         }
         for (arms.items) |arm| {
             if (!ir.isForbiddenUnionArm(arm)) continue;
-            if (arm == .void and has_error) continue;
+            if (ir.isVoid(arm) and (has_error or unresolved)) continue;
             if (state) |st| {
                 const d = ir.displayType(arm);
                 return compile_error.compileFailFmt(st, "'{s}' cannot appear in a union (or optional); '{s}' is not a value-carrying union arm", .{ d, d });

@@ -6172,8 +6172,13 @@ fn checkFunction(
         }
     }
 
+    // Flow-based reachability, the way TypeScript reasons about `never`: a
+    // call to a `never` function (or `@fail`) terminates the path, so code
+    // after it is unreachable and cannot "fall through" the function.
+    const end_reachable = !(try computeNodeTerminationFresh(state, f.body));
+
     if (annotated) |a| {
-        if (a == .never and !nodeAlwaysNeverReturns(state, f.body)) {
+        if (a == .never and end_reachable) {
             return compiler_errors.compileFailFmt(state, "Function '{s}' is ': never' but can complete normally; every path must call a ': never' function or loop forever", .{f.name});
         }
     }
@@ -6184,7 +6189,7 @@ fn checkFunction(
             if (state.functions.get(f.name)) |def| ret_ir = def.return_ir;
         }
         if (ret_ir) |rt| {
-            if (!ir.isVoidSuccess(rt) and !ir.isNever(rt) and !nodeAlwaysReturns(state, f.body)) {
+            if (!ir.isVoidSuccess(rt) and !ir.isNever(rt) and end_reachable) {
                 // Point at the fall-through path: the last statement of the body
                 // (or the declaration when the body is empty).
                 var end_line: u32 = f.loc.line;
@@ -6202,13 +6207,6 @@ fn checkFunction(
             }
         }
     }
-}
-
-fn blockAlwaysReturns(state: *state_mod.CompilerState, block: ast.Block) bool {
-    for (block.statements) |s| {
-        if (nodeAlwaysReturns(state, s)) return true;
-    }
-    return false;
 }
 
 fn functionReturnsNever(state: *state_mod.CompilerState, func_name: []const u8) bool {
@@ -6250,76 +6248,22 @@ fn bodyHasValuedReturn(node: *ast.Node) bool {
     };
 }
 
+fn isFailCall(node: *ast.Node) bool {
+    if (node.* != .call) return false;
+    const callee = node.call.callee;
+    return callee.* == .primary and std.mem.eql(u8, callee.primary.name, "@fail");
+}
+
 fn callReturnsNever(state: *state_mod.CompilerState, node: *ast.Node) bool {
     if (node.* != .call) return false;
+    // `@fail` aborts compilation at this point, so no path through it reaches
+    // the fall-through check. Treat it as terminal like a `: never` call.
+    if (isFailCall(node)) return true;
     if (resolveCalleeName(state, &node.call)) |name| {
         if (functionReturnsNever(state, name)) return true;
     }
     if (state.type_ir_of_results.get(node)) |t| return ir.isNever(t);
     return false;
-}
-
-fn nodeAlwaysNeverReturns(state: *state_mod.CompilerState, node: *ast.Node) bool {
-    // A `: never` body is OK if every path ends in a never-call or `return neverExpr`.
-    return switch (node.*) {
-        .return_expr => |r| blk: {
-            if (r.return_value) |v| {
-                if (callReturnsNever(state, v)) break :blk true;
-                if (state.type_ir_of_results.get(v)) |t| break :blk ir.isNever(t);
-            }
-            break :blk false;
-        },
-        .block => |b| blk: {
-            if (b.statements.len == 0) break :blk false;
-            break :blk nodeAlwaysNeverReturns(state, b.statements[b.statements.len - 1]);
-        },
-        .if_expr => |ife| blk: {
-            // Comptime-specialized `@if`: only the live arm matters.
-            if (state.comptime_if_folds.get(node)) |go| {
-                if (go) break :blk nodeAlwaysNeverReturns(state, ife.body);
-                if (ife.else_body) |eb| break :blk nodeAlwaysNeverReturns(state, eb);
-                break :blk false;
-            }
-            if (ife.else_body) |eb| {
-                break :blk nodeAlwaysNeverReturns(state, ife.body) and nodeAlwaysNeverReturns(state, eb);
-            }
-            break :blk false;
-        },
-        .call => callReturnsNever(state, node),
-        else => callReturnsNever(state, node),
-    };
-}
-
-fn nodeAlwaysReturns(state: *state_mod.CompilerState, node: *ast.Node) bool {
-    return switch (node.*) {
-        .return_expr => true,
-        .block => |b| blockAlwaysReturns(state, b),
-        .if_expr => |ife| blk: {
-            // Comptime-specialized `@if`: only the live arm matters.
-            if (state.comptime_if_folds.get(node)) |go| {
-                if (go) break :blk nodeAlwaysReturns(state, ife.body);
-                if (ife.else_body) |eb| break :blk nodeAlwaysReturns(state, eb);
-                break :blk false;
-            }
-            if (ife.else_body) |eb| {
-                break :blk nodeAlwaysReturns(state, ife.body) and nodeAlwaysReturns(state, eb);
-            }
-            break :blk false;
-        },
-        .switch_expr => |sw| blk: {
-            // Comptime-specialized `@switch`: only the live prong runs.
-            if (state.comptime_switch_folds.get(node)) |live| {
-                if (live >= sw.prongs.len) break :blk false;
-                break :blk nodeAlwaysReturns(state, sw.prongs[live].body);
-            }
-            if (sw.prongs.len == 0) break :blk false;
-            for (sw.prongs) |p| {
-                if (!nodeAlwaysReturns(state, p.body)) break :blk false;
-            }
-            break :blk true;
-        },
-        else => false,
-    };
 }
 
 /// Visit every direct child expression/statement of `node`, discarding the
@@ -6377,8 +6321,61 @@ fn visitChildren(state: *state_mod.CompilerState, node: *ast.Node) error{OutOfMe
     }
 }
 
+fn isLiteralTrue(node: *ast.Node) bool {
+    return switch (node.*) {
+        .literal => |lit| lit.literal_type == .boolean and std.mem.eql(u8, lit.value, "true"),
+        else => false,
+    };
+}
+
+/// True when `body` contains a `break` that can leave the loop labelled
+/// `label`. An unlabelled break only leaves the innermost loop/switch, so it
+/// counts only outside any nested one.
+fn bodyBreaksLoop(body: *ast.Node, label: ?[]const u8) bool {
+    return scanBreak(body, label, false);
+}
+
+fn scanBreak(node: *ast.Node, label: ?[]const u8, nested: bool) bool {
+    switch (node.*) {
+        .break_expr => |br| {
+            if (br.label) |l| return if (label) |own| std.mem.eql(u8, l, own) else false;
+            return !nested;
+        },
+        .block => |b| {
+            for (b.statements) |s| if (scanBreak(s, label, nested)) return true;
+            return false;
+        },
+        .if_expr => |ife| {
+            if (scanBreak(ife.body, label, nested)) return true;
+            if (ife.else_body) |eb| return scanBreak(eb, label, nested);
+            return false;
+        },
+        // A nested loop/switch captures unlabelled breaks; labelled breaks
+        // that name this loop still escape it (handled above).
+        .for_expr => |f| return scanBreak(f.body, label, true),
+        .switch_expr => |sw| {
+            for (sw.prongs) |p| if (scanBreak(p.body, label, true)) return true;
+            return false;
+        },
+        else => return false,
+    }
+}
+
 pub fn computeNodeTermination(state: *state_mod.CompilerState, node: *ast.Node) error{OutOfMemory}!bool {
-    if (state.terminates.get(node)) |cached| return cached;
+    return computeNodeTerminationFrom(state, node, true);
+}
+
+/// Recompute termination, ignoring cached facts. A generic body is checked
+/// once per instantiation; the fold maps for `@if (T == …)` change between
+/// those checks, so the cached answer from another instance must not be reused.
+fn computeNodeTerminationFresh(state: *state_mod.CompilerState, node: *ast.Node) error{OutOfMemory}!bool {
+    return computeNodeTerminationFrom(state, node, false);
+}
+
+fn computeNodeTerminationFrom(state: *state_mod.CompilerState, node: *ast.Node, use_cache: bool) error{OutOfMemory}!bool {
+    if (use_cache) {
+        if (state.terminates.get(node)) |cached| return cached;
+    }
 
     const is_term = switch (node.*) {
         .return_expr, .break_expr, .continue_expr => blk: {
@@ -6393,40 +6390,48 @@ pub fn computeNodeTermination(state: *state_mod.CompilerState, node: *ast.Node) 
             var term = false;
             // No short-circuit: dead code after a terminator still gets facts.
             for (b.statements) |s| {
-                if (try computeNodeTermination(state, s)) term = true;
+                if (try computeNodeTerminationFrom(state, s, use_cache)) term = true;
             }
             break :blk term;
         },
         .if_expr => |ife| blk: {
-            _ = try computeNodeTermination(state, ife.condition);
-            if (ife.pipe_value) |pv| _ = try computeNodeTermination(state, pv);
+            _ = try computeNodeTerminationFrom(state, ife.condition, use_cache);
+            if (ife.pipe_value) |pv| _ = try computeNodeTerminationFrom(state, pv, use_cache);
             if (state.comptime_if_folds.get(node)) |go| {
-                if (go) break :blk try computeNodeTermination(state, ife.body);
-                if (ife.else_body) |eb| break :blk try computeNodeTermination(state, eb);
+                if (go) break :blk try computeNodeTerminationFrom(state, ife.body, use_cache);
+                if (ife.else_body) |eb| break :blk try computeNodeTerminationFrom(state, eb, use_cache);
                 break :blk false;
             }
-            const then_term = try computeNodeTermination(state, ife.body);
+            const then_term = try computeNodeTerminationFrom(state, ife.body, use_cache);
             const else_term = if (ife.else_body) |eb|
-                try computeNodeTermination(state, eb)
+                try computeNodeTerminationFrom(state, eb, use_cache)
             else
                 false;
             break :blk then_term and else_term;
         },
         .switch_expr => |sw| blk: {
-            _ = try computeNodeTermination(state, sw.condition);
+            _ = try computeNodeTerminationFrom(state, sw.condition, use_cache);
             // Comptime-specialized `@switch`: the live prong decides.
             if (state.comptime_switch_folds.get(node)) |live| {
                 if (live >= sw.prongs.len) break :blk false;
-                break :blk try computeNodeTermination(state, sw.prongs[live].body);
+                break :blk try computeNodeTerminationFrom(state, sw.prongs[live].body, use_cache);
             }
             var has_else = false;
             var all_term = sw.prongs.len > 0;
             for (sw.prongs) |p| {
                 if (p.is_else) has_else = true;
-                for (p.patterns) |pat| _ = try computeNodeTermination(state, pat);
-                if (!try computeNodeTermination(state, p.body)) all_term = false;
+                for (p.patterns) |pat| _ = try computeNodeTerminationFrom(state, pat, use_cache);
+                if (!try computeNodeTerminationFrom(state, p.body, use_cache)) all_term = false;
             }
             break :blk has_else and all_term;
+        },
+        .for_expr => |fe| blk: {
+            _ = try computeNodeTerminationFrom(state, fe.expr, use_cache);
+            _ = try computeNodeTerminationFrom(state, fe.body, use_cache);
+            // `@for (true)` with no `break` that leaves the loop never
+            // falls through — the same reasoning as `while (true)`.
+            if (!isLiteralTrue(fe.expr) or bodyBreaksLoop(fe.body, fe.label)) break :blk false;
+            break :blk true;
         },
         else => blk: {
             try visitChildren(state, node); // for/defer/call-like/leaf nodes

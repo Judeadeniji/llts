@@ -1089,12 +1089,14 @@ pub fn parseDisplayType(ta: TypeAlloc, s_in: []const u8) !Type {
             try arms.append(ta.allocator, try parseDisplayType(ta, part));
         }
         var has_error = false;
+        var unresolved = false;
         for (arms.items) |arm| {
             if (isErrorArm(arm)) has_error = true;
+            if (isUnknown(arm)) unresolved = true;
         }
         for (arms.items) |arm| {
             if (!isForbiddenUnionArm(arm)) continue;
-            if (arm == .void and has_error) continue;
+            if (isVoid(arm) and (has_error or unresolved)) continue;
             return error.CompileError;
         }
         return try ta.unionType(arms.items);

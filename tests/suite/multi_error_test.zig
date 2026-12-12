@@ -128,6 +128,23 @@ test "multi error: emitter reports both unsupported functions and never invokes 
     try expectMissing(res.stderr, "error: the following command failed");
 }
 
+test "multi error: @fail does not add a missing-return diagnostic" {
+    const allocator = std.testing.allocator;
+    const src =
+        \\@func pick(): i64 {
+        \\    @fail("unsupported arch");
+        \\}
+        \\pub @func main() { print(pick()); }
+    ;
+    var res = try runCli(allocator, src, &.{"run"});
+    defer res.deinit(allocator);
+
+    try std.testing.expectEqual(@as(u8, 1), res.code);
+    try expectContains(res.stderr, "unsupported arch");
+    try expectMissing(res.stderr, "must return a value on all control paths");
+    try expectContains(res.stderr, "Found 1 error in the same file");
+}
+
 test "multi error: emit-zig writes no partial unit when compilation fails" {
     const allocator = std.testing.allocator;
     const src =

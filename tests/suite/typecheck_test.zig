@@ -933,6 +933,117 @@ test "typecheck: @ptrFromInt accepts pointer types and integer addresses, reject
     try helpers.expectCompileFail(allocator, non_int);
 }
 
+test "typecheck: void union accepts an alias to an error set" {
+    const allocator = std.testing.allocator;
+    const src =
+        \\@error MyErr { A, B }
+        \\@alias E = MyErr;
+        \\@func f(ok: bool): void | E {
+        \\    @if (ok) { return; }
+        \\    return E.A;
+        \\}
+        \\pub @func main() {
+        \\    f(true)?;
+        \\}
+    ;
+    var analyzed = try helpers.analyzeSource(allocator, src, null, true);
+    defer analyzed.deinit();
+
+    // The deferred check must still reject an alias that is not an error set.
+    const bad =
+        \\@alias E = int;
+        \\@func f(): void | E { return; }
+        \\pub @func main() { f(); }
+    ;
+    try helpers.expectCompileFail(allocator, bad);
+}
+
+test "typecheck: : never accepts switch prongs returning noreturn calls" {
+    const allocator = std.testing.allocator;
+    const src =
+        \\@func die(msg: string): never {
+        \\    panic(msg);
+        \\}
+        \\@func f(n: i64): never {
+        \\    @switch (n) {
+        \\        0 => { return die("zero"); },
+        \\        @else => { return die("other"); },
+        \\    }
+        \\}
+        \\pub @func main() {
+        \\    f(0);
+        \\}
+    ;
+    var analyzed = try helpers.analyzeSource(allocator, src, null, true);
+    defer analyzed.deinit();
+}
+
+test "typecheck: code after a noreturn call is unreachable" {
+    const allocator = std.testing.allocator;
+    const src =
+        \\@func die(): never {
+        \\    panic("x");
+        \\}
+        \\@func f(): never {
+        \\    die();
+        \\    print("never runs");
+        \\}
+        \\@func g(): never {
+        \\    @if (true) {
+        \\        die();
+        \\    }
+        \\}
+        \\pub @func main() {
+        \\    die();
+        \\    print("never runs either");
+        \\}
+    ;
+    var analyzed = try helpers.analyzeSource(allocator, src, null, true);
+    defer analyzed.deinit();
+
+    // An infinite loop is a complete `: never` body and satisfies a value
+    // return without a trailing `return`.
+    const loops =
+        \\@func spin(): never {
+        \\    @for (true) {
+        \\    }
+        \\}
+        \\@func value(): i64 {
+        \\    @for (true) {
+        \\    }
+        \\}
+        \\pub @func main() {
+        \\    spin();
+        \\    print(value());
+        \\}
+    ;
+    var loop_analyzed = try helpers.analyzeSource(allocator, loops, null, true);
+    defer loop_analyzed.deinit();
+
+    // A `break` makes the loop exit, so the function can still fall through.
+    const breaks =
+        \\@func value(): i64 {
+        \\    @for (true) {
+        \\        break;
+        \\    }
+        \\}
+        \\pub @func main() { print(value()); }
+    ;
+    try helpers.expectCompileFail(allocator, breaks);
+
+    // A switch without an `@else` is not exhaustive, even when every written
+    // prong returns.
+    const partial =
+        \\@func value(n: i64): i64 {
+        \\    @switch (n) {
+        \\        0 => { return 1; },
+        \\    }
+        \\}
+        \\pub @func main() { print(value(0)); }
+    ;
+    try helpers.expectCompileFail(allocator, partial);
+}
+
 test "typecheck: @memcpy and @memset take writable buffers of one element type" {
     const allocator = std.testing.allocator;
     const ok_src =
