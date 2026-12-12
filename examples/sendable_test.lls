@@ -1,0 +1,8 @@
+@const $log = @import("log");
+
+pub @func main() {
+    $b = @sendable(i64);
+    log.info("sendable i64");
+    @if (b) { log.info("true"); } @else { log.info("false"); }
+    log.info("done");
+}

@@ -8,7 +8,7 @@ const compiler_map = std.StaticStringMap(void).initComptime(.{
     .{ "switch", {} }, .{ "struct", {} }, .{ "enum", {} }, .{ "error", {} }, .{ "type", {} }, .{ "alias", {} },
     .{ "extern", {} }, .{ "comptime", {} }, .{ "new", {} },
     // Intrinsics (see docs/intrinsics.md)
-    .{ "asm", {} }, .{ "as", {} }, .{ "typeOf", {} }, .{ "isError", {} }, .{ "sizeOf", {} }, .{ "alignOf", {} },
+    .{ "asm", {} }, .{ "as", {} }, .{ "typeOf", {} }, .{ "isError", {} }, .{ "sizeOf", {} }, .{ "sendable", {} }, .{ "alignOf", {} },
     .{ "zeroed", {} }, .{ "nameOf", {} }, .{ "fieldCount", {} }, .{ "fieldName", {} }, .{ "fieldType", {} },
     .{ "fieldOffset", {} }, .{ "addrOf", {} }, .{ "sliceOf", {} }, .{ "bytesOf", {} },
     .{ "fromBytes", {} }, .{ "ptrFromInt", {} }, .{ "memcpy", {} }, .{ "memset", {} }, .{ "fail", {} },

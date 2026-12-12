@@ -24,7 +24,7 @@ pub fn isSendable(state: *CompilerState, t: ir.Type, depth: u8) bool {
     if (depth > 8) return false;
     return switch (ir.peelDefined(t)) {
         .i8, .u8, .i16, .u16, .i32, .u32, .i64, .u64, .isize, .usize,
-        .f32, .f64, .fsize, .bool, .bool_lit, .void, .null,
+        .f32, .f64, .fsize, .bool_lit, .void, .null,
         .int_lit, .untyped_int, .untyped_float, .str_lit, .enum_, .enum_lit,
         .error_, .error_set, .error_lit, .type_ => true,
         .ptr => |p| blk: {
@@ -65,7 +65,7 @@ pub fn isSendable(state: *CompilerState, t: ir.Type, depth: u8) bool {
 fn isPrimitive(t: ir.Type) bool {
     return switch (t) {
         .i8, .u8, .i16, .u16, .i32, .u32, .i64, .u64, .isize, .usize,
-        .f32, .f64, .fsize, .bool, .bool_lit, .void, .null,
+        .f32, .f64, .fsize, .bool_lit, .void, .null,
         .int_lit, .untyped_int, .untyped_float, .str_lit, .enum_, .enum_lit,
         .error_, .error_set, .error_lit, .type_, .c_str => true,
         else => false,
@@ -91,7 +91,5 @@ fn structSendable(state: *CompilerState, name: []const u8, depth: u8) bool {
     while (it.next()) |entry| {
         if (!isSendable(state, entry.value_ptr.*, depth + 1)) return false;
     }
-    return true;
+        return true;
 }
-EOF
-echo written

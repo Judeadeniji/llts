@@ -6,6 +6,7 @@ const CompilerState = state_mod.CompilerState;
 const typecheck_root = @import("typecheck/root.zig");
 const ir = @import("typecheck/ir.zig");
 const from_ast = @import("typecheck/from_ast.zig");
+const sendability = @import("analyze/sendability.zig");
 
 const path = @import("path.zig");
 const modules = @import("modules.zig");
@@ -20,6 +21,7 @@ pub const Intrinsic = enum {
     typeOf,
     isError,
     sizeOf,
+    sendable,
     alignOf,
     zeroed,
     nameOf,
@@ -51,6 +53,7 @@ const intrinsics = std.StaticStringMap(Intrinsic).initComptime(.{
     .{ "@typeOf", .typeOf },
     .{ "@isError", .isError },
     .{ "@sizeOf", .sizeOf },
+    .{ "@sendable", .sendable },
     .{ "@alignOf", .alignOf },
     .{ "@zeroed", .zeroed },
     .{ "@nameOf", .nameOf },
@@ -96,6 +99,7 @@ pub fn arity(intr: Intrinsic) Arity {
         .typeOf => .{ .exact = 1 },
         .isError => .{ .exact = 1 },
         .sizeOf => .{ .exact = 1 },
+        .sendable => .{ .exact = 1 },
         .alignOf => .{ .exact = 1 },
         .zeroed => .{ .exact = 1 },
         .nameOf => .{ .exact = 1 },
@@ -201,6 +205,16 @@ pub fn typecheck(state: *CompilerState, env: *typecheck_root.Env, ta: ir.TypeAll
                 }
             }
             return ir.TInt;
+        },
+        .sendable => {
+            const arg = c.args[0];
+            const t = if (isTypeValueNode(state, env, arg))
+                try denotedType(state, env, ta, arg)
+            else
+                try typecheck_root.inferExpr(state, env, ta, arg);
+            const ok = sendability.isSendable(state, t, 0);
+            try state.sendable_results.put(call_node, ok);
+            return ir.TBool;
         },
         .alignOf => {
             const arg = c.args[0];

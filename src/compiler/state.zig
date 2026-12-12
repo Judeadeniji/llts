@@ -385,6 +385,8 @@ pub const CompilerState = struct {
     comptime_switch_folds: std.AutoHashMap(*ast.Node, usize),
     /// `@sizeOf(...)` resolved statically at typecheck (call node → bytes).
     size_of_results: std.AutoHashMap(*ast.Node, i32),
+    /// `@sendable(...)` resolved statically at typecheck (call node → bool).
+    sendable_results: std.AutoHashMap(*ast.Node, bool),
     /// `@alignOf(...)` resolved statically at typecheck (call node → alignment).
     align_of_results: std.AutoHashMap(*ast.Node, i32),
     /// `@nameOf` lowering plan per call node (variant spelling as declared).
@@ -675,6 +677,7 @@ pub fn create(allocator: std.mem.Allocator) !CompilerState {
         .comptime_if_folds = std.AutoHashMap(*ast.Node, bool).init(allocator),
         .comptime_switch_folds = std.AutoHashMap(*ast.Node, usize).init(allocator),
         .size_of_results = std.AutoHashMap(*ast.Node, i32).init(allocator),
+        .sendable_results = std.AutoHashMap(*ast.Node, bool).init(allocator),
         .align_of_results = std.AutoHashMap(*ast.Node, i32).init(allocator),
         .name_of_plans = std.AutoHashMap(*ast.Node, NameOfPlan).init(allocator),
         .field_count_results = std.AutoHashMap(*ast.Node, i32).init(allocator),
@@ -937,6 +940,7 @@ pub fn deinit(self: *CompilerState) void {
     self.comptime_if_folds.deinit();
     self.comptime_switch_folds.deinit();
     self.size_of_results.deinit();
+    self.sendable_results.deinit();
     self.align_of_results.deinit();
     self.name_of_plans.deinit();
     self.field_count_results.deinit();
