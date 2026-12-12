@@ -159,11 +159,11 @@ pub export fn llts_chan_close(ch: *u8) void {
 
 /// Block until at least one of `channels[0..n]` has data or is closed.
 /// Returns the index of a ready channel, or -1 if all are closed/empty.
-pub fn selectRecv(channels: [*]*Channel, n: usize, out_index: *i64) void {
+pub fn selectRecv(channels: [*]*u8, n: usize, out_index: *i64) void {
     while (true) {
         var i: usize = 0;
         while (i < n) : (i += 1) {
-            const ch = channels[i];
+            const ch: *Channel = @ptrCast(@alignCast(channels[i]));
             acquire(ch);
             const ready = ch.count > 0 or ch.closed;
             release(ch);
@@ -176,6 +176,6 @@ pub fn selectRecv(channels: [*]*Channel, n: usize, out_index: *i64) void {
     }
 }
 
-pub export fn llts_chan_select_recv(channels: [*]*Channel, n: usize, out_index: *i64) void {
+pub export fn llts_chan_select_recv(channels: [*]*u8, n: usize, out_index: *i64) void {
     selectRecv(channels, n, out_index);
 }

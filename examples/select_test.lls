@@ -1,0 +1,15 @@
+@const $conc = @import("concurrency");
+@const $log = @import("log");
+
+pub @func main() {
+    $ch1 = conc.Chan(i64).make(1);
+    $ch2 = conc.Chan(i64).make(1);
+    _ = ch1.send(10);
+    $arr: [2]*u8 = [ch1.handle, ch2.handle];
+    $idx = conc.select_recv(arr[0..2]);
+    log.info("selected");
+    _ = idx + 0;
+    ch1.close();
+    ch2.close();
+    log.info("done");
+}
