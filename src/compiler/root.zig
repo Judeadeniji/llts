@@ -54,7 +54,7 @@ pub fn analyze(
     if (opts.comptime_max_loop_iterations) |lim| {
         state.comptime_max_loop_iterations = lim;
     }
-    if (opts.target) |triple| state.setTargetTriple(triple);
+    if (opts.target) |triple| try state.setTargetTriple(triple);
     state.file = doc.path;
     state.source = doc.source;
     state.diag_path = doc.path;

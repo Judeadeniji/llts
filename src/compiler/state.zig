@@ -562,8 +562,9 @@ pub const CompilerState = struct {
     /// `x86_64-unknown-linux-gnu`, `wasm32-wasi`, …). Every token is scanned so
     /// a vendor component does not hide the OS; unrecognized parts map to
     /// `Unknown`.
-    pub fn setTargetTriple(self: *CompilerState, triple: []const u8) void {
-        self.target_triple = triple;
+    pub fn setTargetTriple(self: *CompilerState, triple: []const u8) !void {
+        if (self.target_triple.len > 0) self.allocator.free(@constCast(self.target_triple));
+        self.target_triple = try self.allocator.dupe(u8, triple);
 
         var arch: ?[]const u8 = null;
         var os: ?[]const u8 = null;
@@ -730,15 +731,15 @@ pub fn create(allocator: std.mem.Allocator) !CompilerState {
 
 /// Variants of the builtin `TargetArch` enum (see `@targetArch`).
 pub const target_arch_variants: []const []const u8 = &.{
-    "X86_64", "Aarch64", "X86", "Arm", "Riscv64", "Riscv32",
-    "Wasm32", "Wasm64", "PowerPc64", "PowerPc32", "S390x", "Unknown",
+    "X86_64", "Aarch64", "X86",       "Arm",       "Riscv64", "Riscv32",
+    "Wasm32", "Wasm64",  "PowerPc64", "PowerPc32", "S390x",   "Unknown",
 };
 
 /// Variants of the builtin `TargetOs` enum (see `@targetOs`).
 pub const target_os_variants: []const []const u8 = &.{
-    "Linux", "Macos", "Windows", "Freebsd", "Openbsd", "Netbsd",
-    "Dragonfly", "Solaris", "Android", "Ios", "Wasi", "Emscripten",
-    "Uefi", "Plan9", "Unknown",
+    "Linux",     "Macos",   "Windows", "Freebsd", "Openbsd", "Netbsd",
+    "Dragonfly", "Solaris", "Android", "Ios",     "Wasi",    "Emscripten",
+    "Uefi",      "Plan9",   "Unknown",
 };
 
 /// Variants of the builtin `TargetFamily` enum (see `@targetFamily`).
@@ -861,6 +862,7 @@ pub fn clearLastError(self: *CompilerState) void {
 
 /// Free compiler tables and owned source copies.
 pub fn deinit(self: *CompilerState) void {
+    if (self.target_triple.len > 0) self.allocator.free(@constCast(self.target_triple));
     if (self.toolchain) |tc| {
         tc.deinit();
         self.allocator.destroy(tc);

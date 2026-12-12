@@ -375,6 +375,7 @@ test "emitter: target intrinsics specialise per --target" {
         \\    @switch (@targetArch()) {
         \\        TargetArch.X86_64 => { return 1; },
         \\        TargetArch.Aarch64 => { return 2; },
+        \\        TargetArch.Wasm32 => { return 4; },
         \\        @else => { @fail("unsupported arch"); },
         \\    }
         \\}
