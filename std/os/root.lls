@@ -350,3 +350,78 @@ pub @func time(): i64 | OsError {
         },
     }
 }
+
+# A page-aligned anonymous memory mapping (`map_anon`).
+pub @alias Mapping = linux.Mapping;
+
+# View a mapping as a mutable byte slice.
+pub @func mapping_slice(m: Mapping): []u8 {
+    @switch (@targetOs()) {
+        TargetOs.Linux => {
+            return linux.mapping_slice(m);
+        },
+        @else => {
+            @fail("std/os: no backend for this platform yet");
+        },
+    }
+}
+
+# Size of a memory page in bytes.
+pub @func page_size(): usize {
+    @switch (@targetOs()) {
+        TargetOs.Linux => {
+            return linux.page_size();
+        },
+        @else => {
+            @fail("std/os: no backend for this platform yet");
+        },
+    }
+}
+
+# Map `len` bytes of anonymous, zero-filled, read-write memory.
+pub @func map_anon(len: usize): Mapping | OsError {
+    @switch (@targetOs()) {
+        TargetOs.Linux => {
+            return linux.map_anon(len);
+        },
+        @else => {
+            @fail("std/os: no backend for this platform yet");
+        },
+    }
+}
+
+# Release a mapping created by `map_anon`.
+pub @func unmap(m: Mapping): void | core.SyscallError {
+    @switch (@targetOs()) {
+        TargetOs.Linux => {
+            return linux.unmap(m);
+        },
+        @else => {
+            @fail("std/os: no backend for this platform yet");
+        },
+    }
+}
+
+# Fill `buf` with random bytes, returning how many were written.
+pub @func random(buf: []u8): usize | OsError {
+    @switch (@targetOs()) {
+        TargetOs.Linux => {
+            return linux.random(buf);
+        },
+        @else => {
+            @fail("std/os: no backend for this platform yet");
+        },
+    }
+}
+
+# Nanoseconds on the monotonic clock (unaffected by wall-clock changes).
+pub @func monotonic_ns(): i64 | OsError {
+    @switch (@targetOs()) {
+        TargetOs.Linux => {
+            return linux.monotonic_ns();
+        },
+        @else => {
+            @fail("std/os: no backend for this platform yet");
+        },
+    }
+}

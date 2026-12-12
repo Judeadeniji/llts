@@ -151,3 +151,44 @@ pub @func getenv(name: string): ?string {
 pub @func time(): i64 | OsError {
     return sys.time.time();
 }
+
+# A page-aligned anonymous mapping returned by `map_anon`.
+pub @struct Mapping {
+    pub addr: i64;
+    pub len: usize;
+}
+
+# View a mapping as a mutable byte slice.
+pub @func mapping_slice(m: Mapping): []u8 {
+    return @sliceOf(@ptrFromInt(*u8, m.addr), m.len);
+}
+
+# Size of a memory page in bytes.
+pub @func page_size(): usize {
+    return sys.memory.getpagesize();
+}
+
+# Map `len` bytes of anonymous, zero-filled, read-write memory.
+pub @func map_anon(len: usize): Mapping | sys.core.SyscallError {
+    $prot = sys.memory.PROT_READ | sys.memory.PROT_WRITE;
+    $flags = sys.memory.MAP_PRIVATE | sys.memory.MAP_ANONYMOUS;
+    $addr = sys.memory.mmap(0, len, prot, flags, -1, 0)?;
+    return Mapping { addr: @as(i64, addr), len: len };
+}
+
+# Release a mapping created by `map_anon`.
+pub @func unmap(m: Mapping): void | sys.core.SyscallError {
+    return sys.memory.munmap(@as(sys.memory.Address, m.addr), m.len);
+}
+
+# Fill `buf` with random bytes, returning how many were written.
+pub @func random(buf: []u8): usize | sys.core.SyscallError {
+    $n = sys.system.getrandom(buf, 0)?;
+    return @as(usize, n);
+}
+
+# Nanoseconds on the monotonic clock (unaffected by wall-clock changes).
+pub @func monotonic_ns(): i64 | sys.core.SyscallError {
+    $ts = sys.time.clock_gettime(sys.time.CLOCK_MONOTONIC)?;
+    return ts.tv_sec * 1000000000 + ts.tv_nsec;
+}
