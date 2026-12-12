@@ -28,6 +28,11 @@
 @const $process = @import("process");
 @const $str = @import("string");
 
+@extern "c" @func llts_test_note_failure(): void;
+@extern "c" @func llts_test_has_failure(): i64;
+@extern "c" @func llts_test_lock_output(): void;
+@extern "c" @func llts_test_unlock_output(): void;
+
 @const $LOG_CAP: i64 = 4096;
 
 @extern "c" @func llts_site_file_ptr(skip: u32): ?*u8;
@@ -41,7 +46,6 @@ $bench_ns: i64 = 1000000000;
 $repeat: i64 = 1;
 $failfast: bool = false;
 $short_mode: bool = false;
-$any_failed: bool = false;
 $suite: ?*Suite = null;
 # The file whose tests are running; a change starts a new output block.
 $current_file: string = "";
@@ -347,8 +351,10 @@ pub @func Exit(code: i64): never {
 
 @func onePass(c: Case) {
     @if (verbose) {
+        llts_test_lock_output();
         format.out("=== RUN   ");
         format.outLine(c.name);
+        llts_test_unlock_output();
     }
     $start = format.nowNs();
     $t = T{
@@ -361,8 +367,9 @@ pub @func Exit(code: i64): never {
     };
     c.run(&t);
     $elapsed = format.nowNs() - start;
+    llts_test_lock_output();
     @if (t.failed) {
-        any_failed = true;
+        llts_test_note_failure();
         format.resultLine("✗", c.name, 0, elapsed);
         t.flushLogs();
     } @else @if (t.skipped) {
@@ -370,6 +377,7 @@ pub @func Exit(code: i64): never {
     } @else {
         format.resultLine("✓", c.name, 0, elapsed);
     }
+    llts_test_unlock_output();
 }
 
 pub @func RunOne(c: Case) {
@@ -378,18 +386,20 @@ pub @func RunOne(c: Case) {
     }
     # One program holds every test file; the file header keeps the output
     # grouped the way a per-file run used to be.
+    llts_test_lock_output();
     @if (!str.eql(current_file, c.file)) {
         current_file = c.file;
         format.out("▶ ");
         format.outLine(c.file);
     }
+    llts_test_unlock_output();
     $rep: i64 = 0;
     @for (true) {
         @if (rep >= repeat) {
             break;
         }
         onePass(c);
-        @if (any_failed && failfast) {
+        @if (llts_test_has_failure() != 0 && failfast) {
             break;
         }
         rep = rep + 1;
@@ -426,7 +436,7 @@ pub @func RunBench(c: BenchCase) {
         c.run(&b);
         elapsed = format.nowNs() - b.timer_start;
         @if (b.failed) {
-            any_failed = true;
+            llts_test_note_failure();
             format.resultLine("✗", c.name, 0, elapsed);
             return;
         }
@@ -455,7 +465,7 @@ pub @func RunBench(c: BenchCase) {
 }
 
 pub @func FinishAll(): i64 {
-    @if (any_failed) {
+    @if (llts_test_has_failure() != 0) {
         format.outLine("FAIL");
         return 1;
     }

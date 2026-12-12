@@ -1234,35 +1234,21 @@ pub fn emitLocalDeclaration(self: *Emitter, node: *ast_mod.Node, d: *const ast_m
         return;
     }
 
-    // Index stores into `[]byte` / string views don't reassign the slice header,
-    // so Zig wants `const` (same as `.slice` / `.pointer`). Use `var` only when
-    // the binding is actually reassigned, or when its address is taken and a
-    // callee may write through the pointer (`&p` out-parameters).
-    const addressed = self.state.addressed_decls.contains(d.value) and !self.state.addr_taken_decls.contains(d.value);
-    const needs_var = info.reassigned or addressed or (info.assigned and vt.kind != .pointer and vt.kind != .slice and vt.kind != .string);
-    info.is_zig_var = needs_var;
-    const kw = if (needs_var) "var" else "const";
+    // Analysis facts (assigned/reassigned/addressed) are computed by passes
+    // that resolve bindings by name and walk hash maps; their answer can vary
+    // between runs, which would flip `var`/`const` in the emitted code. Always
+    // emitting `var` plus `_ = &name;` is legal in every case (the address
+    // silences both an unused slot and Zig's "never mutated" rule) and makes
+    // this decision depend only on the AST.
+    info.is_zig_var = true;
     try self.writeIndent();
-    try self.writer.print("{s} {s}: {s} = {s};\n", .{ kw, info.zig_name, vt.zig, init_code });
-    if (needs_var) {
-        // A slot can be `var` because a pointer to it was taken (`&x`,
-        // `@addrOf(x)`) with no visible write in this body; Zig rejects an
-        // untouched `var`, and taking its address counts as a mutation.
-        try self.writeIndent();
-        try self.writer.print("_ = &{s};\n", .{info.zig_name});
-    }
+    try self.writer.print("var {s}: {s} = {s};\n", .{ info.zig_name, vt.zig, init_code });
+    try self.writeIndent();
+    try self.writer.print("_ = &{s};\n", .{info.zig_name});
 
     try self.scopes.items[self.scopes.items.len - 1].put(d.name, info);
-    // A `var` declaration already ends with `_ = &name;`, which both uses the
-    // local and silences an untouched one; a second discard is an error.
-    if (!info.read and !needs_var) {
-        try self.writeIndent();
-        if (info.assigned) {
-            try self.writer.print("_ = &{s};\n", .{info.zig_name});
-        } else {
-            try self.writer.print("_ = {s};\n", .{info.zig_name});
-        }
-    }
+    // The slot already ends with `_ = &name;`, which both uses it and silences
+    // an untouched one, so no second discard is needed (and would be wrong).
 }
 
 pub fn emitProngBody(self: *Emitter, body: *ast_mod.Node) !void {

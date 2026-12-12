@@ -89,9 +89,9 @@ pub fn emitEntry(self: *Emitter) !void {
         \\    };
         \\    ctx.setTraceSites(lls_trace_sites[0..]);
         \\    ctx.activate();
-        \\    lls_active_ctx = &ctx;
+        \\    rt.test_runner.active_ctx = &ctx;
         \\    rt.process.init(&ctx, init.minimal.args) catch |err| lls_finish(err);
-        \\    defer lls_active_ctx = null;
+        \\    defer rt.test_runner.active_ctx = null;
         \\    defer ctx.deinit();
         \\    _ = lls_top_level(&ctx) catch |err| lls_finish(err);
         \\
@@ -211,31 +211,7 @@ pub fn emitFunction(self: *Emitter, name: []const u8, def: state_mod.FunctionDef
     try emitFramePrologue(self, name, file);
     try emitClosureEnvLocals(self, def.closure_ids.items);
 
-    // Parameters: copy mutable ones into locals; silence unread ones. Zig
-    // rejects an unused parameter and rejects `_ = param;` ("pointless discard
-    // of function parameter"), but accepts `_ = &param;`.
-    for (self.params.items) |p| {
-        const b = self.scopes.items[0].get(p.name).?;
-        const needs_var = b.reassigned or (b.assigned and p.kind != .pointer and p.kind != .slice and p.kind != .string);
-        if (needs_var) {
-            b.zig_name = try self.localName(p.name);
-            b.is_zig_var = true;
-            try self.writeIndent();
-            try self.writer.print("var {s}: {s} = {s};\n", .{ b.zig_name, p.zig, p.arg_name });
-            // Always take the address of a copied parameter. It silences an
-            // unread one, and it keeps Zig's "local variable is never mutated"
-            // rule quiet when the recorded facts over-approximate mutation (a
-            // method receiver that only writes through itself, for example).
-            try self.writeIndent();
-            try self.writer.print("_ = &{s};\n", .{b.zig_name});
-        } else {
-            // Always take the address of the parameter. Zig rejects an unused
-            // parameter, and `_ = param;` after this line would be a pointless
-            // discard, so the address form is the parameter's only discard.
-            try self.writeIndent();
-            try self.writer.print("_ = &{s};\n", .{p.arg_name});
-        }
-    }
+    try emitParameterCopies(self);
 
     const block = switch (f.body.*) {
         .block => |b| b,
@@ -437,28 +413,7 @@ fn emitSingleClosure(self: *Emitter, info: state_mod.ClosureInfo) !void {
         }
     }
 
-    // Parameters: copy mutable ones into locals; silence unread ones. Zig
-    // rejects an unused parameter and rejects `_ = param;` ("pointless discard
-    // of function parameter"), but accepts `_ = &param;`.
-    for (self.params.items) |p| {
-        const b = self.scopes.items[0].get(p.name).?;
-        const needs_var = b.reassigned or (b.assigned and p.kind != .pointer and p.kind != .slice and p.kind != .string);
-        if (needs_var) {
-            b.zig_name = try self.localName(p.name);
-            try self.writeIndent();
-            try self.writer.print("var {s}: {s} = {s};\n", .{ b.zig_name, p.zig, p.arg_name });
-            // See the matching site above: the address keeps both Zig's unused
-            // and never-mutated rules satisfied for the copied parameter.
-            try self.writeIndent();
-            try self.writer.print("_ = &{s};\n", .{b.zig_name});
-        } else {
-            // Always take the address of the parameter. Zig rejects an unused
-            // parameter, and `_ = param;` after this line would be a pointless
-            // discard, so the address form is the parameter's only discard.
-            try self.writeIndent();
-            try self.writer.print("_ = &{s};\n", .{p.arg_name});
-        }
-    }
+    try emitParameterCopies(self);
 
     const block = switch (f.body.*) {
         .block => |b| b,
@@ -527,7 +482,7 @@ fn emitCCallbackClosureSlots(self: *Emitter) !void {
             try self.writer.print("arg_{d}: {s}", .{ i, p_zig });
         }
         try self.writer.print(") callconv(.c) {s} {{\n", .{slot.ret_zig});
-        try self.writer.writeAll("    const ctx = lls_active_ctx orelse ");
+        try self.writer.writeAll("    const ctx = rt.test_runner.active_ctx orelse ");
         if (std.mem.eql(u8, slot.ret_zig, "void")) {
             try self.writer.writeAll("return;\n");
             try self.writer.writeAll("    const cb = ");
@@ -595,16 +550,16 @@ fn emitCCallbackThunk(self: *Emitter, fn_name: []const u8) !void {
     const joined_args = try std.mem.join(a, ", ", arg_names.items);
     if (std.mem.eql(u8, ret_zig, "void")) {
         if (joined_args.len == 0) {
-            try self.writer.print("    if (lls_active_ctx) |ctx| {{ _ = {s}(ctx) catch {{}}; }}\n", .{zig_fn});
+            try self.writer.print("    if (rt.test_runner.active_ctx) |ctx| {{ _ = {s}(ctx) catch {{}}; }}\n", .{zig_fn});
         } else {
-            try self.writer.print("    if (lls_active_ctx) |ctx| {{ _ = {s}(ctx, {s}) catch {{}}; }}\n", .{ zig_fn, joined_args });
+            try self.writer.print("    if (rt.test_runner.active_ctx) |ctx| {{ _ = {s}(ctx, {s}) catch {{}}; }}\n", .{ zig_fn, joined_args });
         }
     } else {
         const fallback = try zeroValue(self, ret);
         if (joined_args.len == 0) {
-            try self.writer.print("    if (lls_active_ctx) |ctx| {{ return {s}(ctx) catch {s}; }}\n", .{ zig_fn, fallback });
+                        try self.writer.print("    if (rt.test_runner.active_ctx) |ctx| {{ return {s}(ctx) catch {s}; }}\n", .{zig_fn, fallback});
         } else {
-            try self.writer.print("    if (lls_active_ctx) |ctx| {{ return {s}(ctx, {s}) catch {s}; }}\n", .{ zig_fn, joined_args, fallback });
+            try self.writer.print("    if (rt.test_runner.active_ctx) |ctx| {{ return {s}(ctx, {s}) catch {s}; }}\n", .{ zig_fn, joined_args, fallback });
         }
         try self.writer.print("    return {s};\n", .{fallback});
     }
@@ -656,7 +611,7 @@ fn emitTrampoline(self: *Emitter, fn_name: []const u8) !void {
 }
 
 pub fn emitGlobalDecls(self: *Emitter) !void {
-    try self.writer.writeAll("pub var lls_active_ctx: ?*rt.Context = null;\n\n");
+
     const a = self.arena.allocator();
     var names: std.ArrayList([]const u8) = .empty;
     var it = self.globals.keyIterator();
@@ -927,6 +882,37 @@ pub fn functionReturnType(self: *Emitter, name: []const u8, def: state_mod.Funct
         return self.failAt(def.node, "native backend does not support return type '{s}'", .{display});
     }
     return t;
+}
+
+/// Give every value parameter its own `var` local, always.
+///
+/// Whether a body mutates a parameter is recorded by the analysis passes,
+/// which resolve bindings by name and walk hash maps; that answer can change
+/// from run to run, and the emitted code must not. Copying unconditionally is
+/// legal in every case (a parameter is immutable in Zig, so a body that
+/// assigns to one needs a local anyway) and makes the output depend only on
+/// the AST.
+///
+/// The copy doubles as the parameter's use, and `_ = &local` silences Zig's
+/// "local variable is never mutated" rule, so this pair is all a parameter
+/// needs.
+fn emitParameterCopies(self: *Emitter) !void {
+    for (self.params.items) |p| {
+        const b = self.scopes.items[0].get(p.name).?;
+        // Function values and module names have no representation to copy.
+        const copyable = p.kind != .func and b.fn_key == null and b.module_path == null;
+        if (!copyable) {
+            try self.writeIndent();
+            try self.writer.print("_ = &{s};\n", .{p.arg_name});
+            continue;
+        }
+        b.zig_name = try self.localName(p.name);
+        b.is_zig_var = true;
+        try self.writeIndent();
+        try self.writer.print("var {s}: {s} = {s};\n", .{ b.zig_name, p.zig, p.arg_name });
+        try self.writeIndent();
+        try self.writer.print("_ = &{s};\n", .{b.zig_name});
+    }
 }
 
 pub fn prepareFunction(

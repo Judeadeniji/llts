@@ -76,7 +76,7 @@ pub const ShadowStack = struct {
 
 /// The active context's shadow stack (the runtime is single-threaded). Set by
 /// `Context.activate`; the trap path reads it even from ctx-less op helpers.
-pub var active: ?*ShadowStack = null;
+pub threadlocal var active: ?*ShadowStack = null;
 
 fn siteAt(skip: u32) ?Site {
     const stack = active orelse return null;

@@ -31,12 +31,14 @@ pub fn analyze(state: *state_mod.CompilerState, doc: *ast.Document) !void {
     // call sites. The walk is idempotent (it only ever ORs flags in), so repeat
     // it until nothing new is learned. Bounded by the number of pointer params
     // in the program; the cap is a safety net, not the expected trip count.
+    // Run every round regardless of whether the address-taken counts moved.
+    // The counts only track pointer params/decls; the read/assigned/reassigned
+    // flags (and therefore codegen's `var` vs `const` choice) can still grow
+    // in later rounds. Stopping early made the final flag set depend on how
+    // fast the counts converged, which varied between runs.
     var round: usize = 0;
     while (round < 8) : (round += 1) {
-        const before = state.addr_taken_decls.count() + state.addr_taken_params.count() + state.escaping_params.count();
         try walkProgram(state, doc);
-        const after = state.addr_taken_decls.count() + state.addr_taken_params.count() + state.escaping_params.count();
-        if (after == before) break;
     }
 
     try recordClosureParams(state);
@@ -45,30 +47,46 @@ pub fn analyze(state: *state_mod.CompilerState, doc: *ast.Document) !void {
     // Synchronize closure captures with addr_taken facts: any capture that is mutated
     // must have its declaration in addr_taken_decls (boxed in immortal heap cell), and any
     // capture whose declaration is addr_taken must capture by pointer (is_mutated = true).
-    var cit = state.closures.valueIterator();
-    while (cit.next()) |info| {
-        if (info.enclosing_fn == null) {
-            info.escapes = true;
-        }
-        for (info.captures) |*cap| {
-            var bit = state.binding_facts.keyIterator();
-            while (bit.next()) |decl_node| {
-                if (decl_node.*.* == .declaration) {
-                    if (std.mem.eql(u8, decl_node.*.declaration.name, cap.name)) {
-                        if (cap.is_mutated) {
-                            try state.addr_taken_decls.put(decl_node.*.declaration.value, {});
-                        } else if (state.addr_taken_decls.contains(decl_node.*.declaration.value)) {
-                            cap.is_mutated = true;
-                        }
-                        if (info.escapes) {
-                            if (state.closures.getPtr(decl_node.*.declaration.value)) |cap_info| {
+    // This pass only ever ORs flags in, but it reads flags it also writes:
+    // a capture marked mutable here can make the enclosing closure escape, and
+    // that in turn marks further declarations. `state.closures` is keyed by
+    // pointer, so its iteration order differs between runs; a single pass would
+    // therefore stop at a different point each time. Repeating until nothing
+    // changes makes the result depend on the graph, not the iteration order.
+    var sync_round: usize = 0;
+    while (sync_round < 8) : (sync_round += 1) {
+        var changed = false;
+        var cit = state.closures.valueIterator();
+        while (cit.next()) |info| {
+            if (info.enclosing_fn == null and !info.escapes) {
+                info.escapes = true;
+                changed = true;
+            }
+            for (info.captures) |*cap| {
+                var bit = state.binding_facts.keyIterator();
+                while (bit.next()) |decl_node| {
+                    if (decl_node.*.* != .declaration) continue;
+                    if (!std.mem.eql(u8, decl_node.*.declaration.name, cap.name)) continue;
+                    const decl_value = decl_node.*.declaration.value;
+                    if (cap.is_mutated) {
+                        const entry = try state.addr_taken_decls.getOrPut(decl_value);
+                        if (!entry.found_existing) changed = true;
+                    } else if (state.addr_taken_decls.contains(decl_value)) {
+                        cap.is_mutated = true;
+                        changed = true;
+                    }
+                    if (info.escapes) {
+                        if (state.closures.getPtr(decl_value)) |cap_info| {
+                            if (!cap_info.escapes) {
                                 cap_info.escapes = true;
+                                changed = true;
                             }
                         }
                     }
                 }
             }
         }
+        if (!changed) break;
     }
 }
 

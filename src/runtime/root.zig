@@ -28,6 +28,7 @@ const print_mod = @import("print.zig");
 const process_mod = @import("process.zig");
 const widths_mod = @import("widths.zig");
 const trace_mod = @import("trace.zig");
+const test_mod = @import("test.zig");
 
 pub const Context = context_mod.Context;
 pub const FrameMark = context_mod.Context.FrameMark;
@@ -42,6 +43,7 @@ pub const print = print_mod;
 pub const process = process_mod;
 pub const widths = widths_mod;
 pub const trace = trace_mod;
+pub const test_runner = test_mod;
 
 pub const Width = widths_mod.Width;
 
@@ -78,4 +80,5 @@ test {
     _ = @import("print.zig");
     _ = @import("widths.zig");
     _ = @import("trace.zig");
+    _ = @import("test.zig");
 }
