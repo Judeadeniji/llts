@@ -627,6 +627,14 @@ pub fn emitCall(self: *Emitter, node: *ast_mod.Node, c: *const ast_mod.Call) any
             }
             return emitZeroed(self, node, try self.valueType(node));
         }
+        if (std.mem.eql(u8, intrinsic, "@uninit")) {
+            if (c.args.len != 1) return self.failAt(node, "@uninit expects 1 argument", .{});
+            if (self.state.uninit_results.get(node) == null) {
+                return self.failAt(node, "native backend cannot determine the @uninit type", .{});
+            }
+            const vt = try self.valueType(node);
+            return std.fmt.allocPrint(a, "@as({s}, undefined)", .{vt.zig});
+        }
         if (std.mem.eql(u8, intrinsic, "@nameOf")) {
             if (c.args.len != 1) return self.failAt(node, "@nameOf expects 1 argument", .{});
             const plan = self.state.name_of_plans.get(node) orelse {
@@ -1392,17 +1400,22 @@ pub fn emitExpr(self: *Emitter, node: *ast_mod.Node) anyerror![]const u8 {
                 if (bind_peeled == .union_) {
                     if (self.recordedType(node)) |rec_t| {
                         const rec_peeled = ir.peelDefined(rec_t);
-                        if (rec_peeled != .union_) {
-                            // Error unions lower to `rt.err.Result(T)` (`.ok` /
-                            // `.err`), not a user tagged union. Narrowed uses
-                            // from `@isError(x)` / `@else` must project those
-                            // fields — never `ensureUnionType` arm names.
-                            if (ir.isErrorUnion(bind_peeled)) {
+                        // Error unions lower to `rt.err.Result(T)` (`.ok` /
+                        // `.err`), not a user tagged union. Narrowed uses
+                        // from `@isError(x)` / `@else` must project those
+                        // fields — never `ensureUnionType` arm names. This
+                        // applies even when the narrowed type is itself a
+                        // union (e.g. an optional success arm of a combined
+                        // optional+error union).
+                        if (ir.isErrorUnion(bind_peeled)) {
+                            if (!ir.typeEquals(rec_peeled, bind_peeled)) {
                                 if (ir.isErrorArm(rec_peeled) or rec_peeled == .error_) {
                                     return std.fmt.allocPrint(self.arena.allocator(), "({s}.err)", .{resolved.zig_name});
                                 }
                                 return std.fmt.allocPrint(self.arena.allocator(), "({s}.ok)", .{resolved.zig_name});
                             }
+                        }
+                        if (rec_peeled != .union_) {
                             // A flow-narrowed optional (`x != null` guards this
                             // use) is not a user union: the variable still holds
                             // a Zig optional, so unwrap the payload. Flow
@@ -2170,7 +2183,7 @@ fn emitValueCoercedFrom(self: *Emitter, node: *ast_mod.Node, src_override: ?ValT
         const inner = try emitValueCoercedMode(self, node, success.*, force);
         return std.fmt.allocPrint(a, ".{{ .ok = {s} }}", .{inner});
     }
-    if (src.may_error) {
+    if (src.may_error and !(target.kind == .optional and target.payload != null and target.payload.?.kind == .error_value and src.kind == .error_value)) {
         return self.failAt(node, "error-union value must be handled with '?' first", .{});
     }
     if (target.kind == .func) {
@@ -2619,8 +2632,17 @@ pub fn emitMemberAccess(self: *Emitter, node: *ast_mod.Node, m: *const ast_mod.M
                 }
             }
         }
+        // If flow narrowing already reduced the object to a single arm, the
+        // emitted expression is that arm's payload (a struct), so a direct
+        // field access is correct; the union projection above would switch on
+        // the payload struct and fail to compile.
         if (union_vt) |uvt| {
-            return emitUnionFieldAccess(self, node, m, uvt, deref, m.property.primary.name);
+            const obj_vt = self.valueType(m.object) catch null;
+            if (obj_vt == null or obj_vt.?.kind != .union_) {
+                // narrowed (or unknown): fall through to normal field access
+            } else {
+                return emitUnionFieldAccess(self, node, m, uvt, deref, m.property.primary.name);
+            }
         }
     }
     const target = (try resolveMemberField(self, node, m)) orelse {

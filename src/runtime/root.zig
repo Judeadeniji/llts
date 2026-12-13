@@ -31,6 +31,8 @@ const trace_mod = @import("trace.zig");
 const test_mod = @import("test.zig");
 const chan_mod = @import("chan.zig");
 const pool_mod = @import("pool.zig");
+const coro_mod = @import("coro.zig");
+const netpoll_mod = @import("netpoll.zig");
 
 pub const Context = context_mod.Context;
 pub const FrameMark = context_mod.Context.FrameMark;
@@ -48,12 +50,16 @@ pub const trace = trace_mod;
 pub const test_runner = test_mod;
 pub const chan = chan_mod;
 pub const pool = pool_mod;
+pub const coro = coro_mod;
+pub const netpoll = netpoll_mod;
 
 // Retain concurrency runtime exports even when generated code only calls them
 // via `extern fn` (which does not reference the `rt` module's fields).
 comptime {
     _ = chan_mod.llts_chan_create;
     _ = pool_mod.llts_pool_spawn;
+    _ = coro_mod.llts_coro_spawn;
+    _ = netpoll_mod.llts_netpoll_create;
 }
 
 pub const Width = widths_mod.Width;
@@ -94,4 +100,6 @@ test {
     _ = @import("test.zig");
     _ = @import("chan.zig");
     _ = @import("pool.zig");
+    _ = @import("coro.zig");
+    _ = @import("netpoll.zig");
 }

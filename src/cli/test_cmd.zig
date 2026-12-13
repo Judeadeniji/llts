@@ -674,31 +674,37 @@ pub fn execute(ctx: zli.CommandContext) !void {
     // (with a live timer on a TTY). The program's own output is not captured:
     // tests stream their lines as they finish, which is what tells the user a
     // slow suite is still moving.
-    const started = io.sys.nanoTimestamp();
-    const code = pipeline.runNativeSourceCaptured(
-        alloc,
-        "test",
-        source,
-        release,
-        strict,
-        &.{},
-        comptime_iters,
-        zig_bin,
-        target,
-        native_cpu,
-        opt,
-        runtime_path,
-        zig_args,
-        true,
-        null,
-    ) catch 1;
-    const elapsed = formatSeconds(alloc, @intCast(io.sys.nanoTimestamp() - started)) catch "";
-    defer if (elapsed.len > 0) alloc.free(elapsed);
+    var progress: io.Progress = .{
+        .enabled = true,
+        .summary = "ran",
+        .path = target_label,
+    };
+    var compile_ns: u64 = 0;
+    var run_ns: u64 = 0;
+    const code = llts.pipeline.runNativeBinary(alloc, "test", source, &.{}, .{
+        .debug = !release,
+        .strict = strict,
+        .comptime_max_loop_iterations = comptime_iters,
+        .zig_bin = zig_bin,
+        .target = target,
+        .native_cpu = native_cpu,
+        .zig_optimize = opt,
+        .runtime_path = runtime_path,
+        .zig_args = zig_args,
+        .progress = if (progress.enabled) &progress else null,
+        .capture_stdout = null,
+        .compile_ns = &compile_ns,
+        .run_ns = &run_ns,
+    }) catch 1;
+    const compile_elapsed = formatSeconds(alloc, compile_ns) catch "";
+    defer if (compile_elapsed.len > 0) alloc.free(compile_elapsed);
+    const run_elapsed = formatSeconds(alloc, run_ns) catch "";
+    defer if (run_elapsed.len > 0) alloc.free(run_elapsed);
 
     if (code == 0) {
-        io.printStdout("ok  \t{s}\t{s}\n", .{ target_label, elapsed });
+        io.printStdout("ok  \t{s}\tcompile {s}, run {s}\n", .{ target_label, compile_elapsed, run_elapsed });
     } else {
-        io.printStdout("FAIL\t{s}\t{s}\n", .{ target_label, elapsed });
+        io.printStdout("FAIL\t{s}\tcompile {s}, run {s}\n", .{ target_label, compile_elapsed, run_elapsed });
     }
     std.process.exit(if (code == 0) 0 else 1);
 }

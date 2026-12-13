@@ -136,3 +136,169 @@ Loop ran ${count} times; want 3
         t.Error("Loop yields after N iterations");
     }
 }
+
+pub @func TestTCleanup(t: *tt.T) {
+    $ran: bool = false;
+    $fake = tt.T{
+        name: "fake",
+        failed: false,
+        skipped: false,
+        depth: 0,
+        logs: @zeroed([4096]u8),
+        log_len: 0,
+        cleanup: @func(): void { },
+    };
+    fake.Cleanup(@func(): void {
+        ran = true;
+    });
+    fake.cleanup();
+    @if (!ran) {
+        t.Error("Cleanup did not run");
+    }
+}
+
+pub @func TestTName(t: *tt.T) {
+    $fake = tt.T{
+        name: "fake/name",
+        failed: false,
+        skipped: false,
+        depth: 0,
+        logs: @zeroed([4096]u8),
+        log_len: 0,
+        cleanup: @func(): void { },
+    };
+    @if (!str.eql(fake.Name(), "fake/name")) {
+        t.Error("Name returns wrong value");
+    }
+}
+
+pub @func TestTTempDir(t: *tt.T) {
+    $fake = tt.T{
+        name: "fake",
+        failed: false,
+        skipped: false,
+        depth: 0,
+        logs: @zeroed([4096]u8),
+        log_len: 0,
+        cleanup: @func(): void { },
+    };
+    $dir = fake.TempDir();
+    @if (dir.len == 0) {
+        t.Error("TempDir returns empty");
+    }
+}
+
+pub @func TestBName(t: *tt.T) {
+    $b = tt.B{
+        name: "bench/name",
+        N: 1,
+        failed: false,
+        skipped: false,
+        depth: 0,
+        timer_start: 0,
+        loop_i: 0,
+        cleanup: @func(): void { },
+    };
+    @if (!str.eql(b.Name(), "bench/name")) {
+        t.Error("B.Name returns wrong value");
+    }
+}
+
+pub @func TestTFailed(t: *tt.T) {
+    $fake = tt.T{
+        name: "fake",
+        failed: false,
+        skipped: false,
+        depth: 0,
+        logs: @zeroed([4096]u8),
+        log_len: 0,
+        cleanup: @func(): void { },
+    };
+    @if (fake.Failed()) {
+        t.Error("fresh T reports failed");
+    }
+    fake.Fail();
+    @if (!fake.Failed()) {
+        t.Error("Fail does not set Failed");
+    }
+}
+
+pub @func TestTSkippedFlag(t: *tt.T) {
+    $fake = tt.T{
+        name: "fake",
+        failed: false,
+        skipped: false,
+        depth: 0,
+        logs: @zeroed([4096]u8),
+        log_len: 0,
+        cleanup: @func(): void { },
+    };
+    @if (fake.Skipped()) {
+        t.Error("fresh T reports skipped");
+    }
+    fake.SkipNow();
+    @if (!fake.Skipped()) {
+        t.Error("SkipNow does not set Skipped");
+    }
+}
+
+pub @func TestTRunFailurePropagates(t: *tt.T) {
+    $parent = tt.T{
+        name: "parent",
+        failed: false,
+        skipped: false,
+        depth: 0,
+        logs: @zeroed([4096]u8),
+        log_len: 0,
+        cleanup: @func(): void { },
+    };
+    $ok = parent.Run("child", @func(c: *tt.T) {
+        c.Fail();
+    });
+    @if (ok) {
+        t.Error("Run reports a failing child as passed");
+    }
+    @if (!parent.Failed()) {
+        t.Error("a failing child does not fail the parent");
+    }
+}
+
+pub @func TestBFailed(t: *tt.T) {
+    $b = tt.B{
+        name: "bench",
+        N: 1,
+        failed: false,
+        skipped: false,
+        depth: 0,
+        timer_start: 0,
+        loop_i: 0,
+        cleanup: @func(): void { },
+    };
+    @if (b.Failed()) {
+        t.Error("fresh B reports failed");
+    }
+    b.Fail();
+    @if (!b.Failed()) {
+        t.Error("B.Fail does not set Failed");
+    }
+}
+
+pub @func TestBLoopZero(t: *tt.T) {
+    $b = tt.B{
+        name: "bench",
+        N: 0,
+        failed: false,
+        skipped: false,
+        depth: 0,
+        timer_start: 0,
+        loop_i: 0,
+        cleanup: @func(): void { },
+    };
+    $count: i64 = 0;
+    @for (b.Loop()) {
+        count = count + 1;
+    }
+    @if (count != 0) {
+        t.Error("Loop runs with N=0");
+    }
+}

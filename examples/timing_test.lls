@@ -1,0 +1,11 @@
+@const $os = @import("os");
+@const $log = @import("log");
+
+pub @func main() {
+    $v = os.monotonic_ns();
+    @if (@isError(v)) {
+        log.info("error");
+    } @else {
+        print(v);
+    }
+}

@@ -1,0 +1,10 @@
+@const $log = @import("log");
+@extern "c" @func scope_wait(): void;
+
+pub @func main() {
+    @spawn(@func(): void {
+        log.info("spawned");
+    });
+    scope_wait();
+    log.info("done");
+}

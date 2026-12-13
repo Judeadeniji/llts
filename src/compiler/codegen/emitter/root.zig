@@ -861,6 +861,20 @@ pub const Emitter = struct {
                     vt.may_error = true;
                     return vt;
                 }
+                if (success == null and has_error and has_null) {
+                    const payload = try a.create(ValType);
+                    payload.* = .{
+                        .kind = .error_value,
+                        .clean = "error",
+                        .zig = "rt.err.Error",
+                        .display = "error",
+                    };
+                    vt.kind = .optional;
+                    vt.payload = payload;
+                    vt.zig = "?rt.err.Error";
+                    vt.display = display;
+                    return vt;
+                }
                 const uinfo = try self.ensureUnionType(node, display);
                 vt.kind = .union_;
                 vt.clean = display;

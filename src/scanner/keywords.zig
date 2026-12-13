@@ -9,7 +9,7 @@ const compiler_map = std.StaticStringMap(void).initComptime(.{
     .{ "extern", {} }, .{ "comptime", {} }, .{ "new", {} },
     // Intrinsics (see docs/intrinsics.md)
     .{ "asm", {} }, .{ "as", {} }, .{ "typeOf", {} }, .{ "isError", {} }, .{ "sizeOf", {} }, .{ "sendable", {} }, .{ "spawn", {} }, .{ "alignOf", {} },
-    .{ "zeroed", {} }, .{ "nameOf", {} }, .{ "fieldCount", {} }, .{ "fieldName", {} }, .{ "fieldType", {} },
+    .{ "zeroed", {} }, .{ "uninit", {} }, .{ "nameOf", {} }, .{ "fieldCount", {} }, .{ "fieldName", {} }, .{ "fieldType", {} },
     .{ "fieldOffset", {} }, .{ "addrOf", {} }, .{ "sliceOf", {} }, .{ "bytesOf", {} },
     .{ "fromBytes", {} }, .{ "ptrFromInt", {} }, .{ "memcpy", {} }, .{ "memset", {} }, .{ "fail", {} },
     .{ "targetArch", {} }, .{ "targetOs", {} }, .{ "targetFamily", {} },

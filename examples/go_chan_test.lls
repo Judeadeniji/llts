@@ -1,0 +1,17 @@
+@const $conc = @import("concurrency");
+@const $log = @import("log");
+
+pub @func main() {
+    $ch = conc.Chan(string).make(2);
+
+    _ = ch.send("first");
+    _ = ch.send("second");
+    ch.close();
+
+    # range over channel until null
+    $msg = ch.recv();
+    @for (msg != null) {
+        @if (msg) |m| { log.info(m); }
+        msg = ch.recv();
+    }
+}

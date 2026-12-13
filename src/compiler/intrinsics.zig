@@ -25,6 +25,7 @@ pub const Intrinsic = enum {
     spawn,
     alignOf,
     zeroed,
+    uninit,
     nameOf,
     fieldCount,
     fieldName,
@@ -58,6 +59,7 @@ const intrinsics = std.StaticStringMap(Intrinsic).initComptime(.{
     .{ "@spawn", .spawn },
     .{ "@alignOf", .alignOf },
     .{ "@zeroed", .zeroed },
+    .{ "@uninit", .uninit },
     .{ "@nameOf", .nameOf },
     .{ "@fieldCount", .fieldCount },
     .{ "@fieldName", .fieldName },
@@ -105,6 +107,7 @@ pub fn arity(intr: Intrinsic) Arity {
         .spawn => .{ .exact = 1 },
         .alignOf => .{ .exact = 1 },
         .zeroed => .{ .exact = 1 },
+        .uninit => .{ .exact = 1 },
         .nameOf => .{ .exact = 1 },
         .fieldCount => .{ .exact = 1 },
         .fieldName => .{ .exact = 2 },
@@ -143,6 +146,39 @@ pub fn checkArity(state: *CompilerState, intr: Intrinsic, name: []const u8, got:
             }
         },
     }
+}
+
+fn hasSpawnExtern(state: *CompilerState) bool {
+    var it = state.externs.iterator();
+    while (it.next()) |entry| {
+        if (std.mem.eql(u8, entry.value_ptr.symbol, "spawn")) return true;
+    }
+    return false;
+}
+
+fn synthesizeSpawnExtern(state: *CompilerState, call_node: *ast.Node) !void {
+    const ret_ptr = try state.allocator.create(ir.Type);
+    ret_ptr.* = ir.TVoid;
+    const params_ir = try state.allocator.alloc(ir.Type, 0);
+    const func_ir = ir.Type{ .func = .{ .params = params_ir, .ret = ret_ptr, .variadic = false, .param_is_optional = &.{} } };
+
+    const ext_params = try state.allocator.alloc(state_mod.ExternParam, 1);
+    ext_params[0] = .{ .name = "task", .ctype = .{ .func_ptr = func_ir } };
+
+    const info = state_mod.ExternInfo{
+        .source_name = "spawn",
+        .symbol = "spawn",
+        .abi = "c",
+        .kind = .func,
+        .params = ext_params,
+        .ret = .{ .scalar = ir.TVoid },
+        .data_type = null,
+        .is_c_variadic = false,
+        .is_public = false,
+        .loc = call_node.loc(),
+        .node = call_node,
+    };
+    try state.externs.put("spawn", info);
 }
 
 pub fn typecheck(state: *CompilerState, env: *typecheck_root.Env, ta: ir.TypeAlloc, intr: Intrinsic, call_node: *ast.Node, c: *const ast.Call) !ir.Type {
@@ -222,6 +258,11 @@ pub fn typecheck(state: *CompilerState, env: *typecheck_root.Env, ta: ir.TypeAll
         .spawn => {
             if (c.args.len != 1) return compile_errors.compileFailFmt(state, "@spawn expects 1 argument", .{});
             _ = try typecheck_root.inferExpr(state, env, ta, c.args[0]);
+            // Ensure a `spawn` extern exists even when std/concurrency is not
+            // imported, so @spawn works standalone.
+            if (!hasSpawnExtern(state)) {
+                try synthesizeSpawnExtern(state, call_node);
+            }
             var it = state.externs.iterator();
             while (it.next()) |entry| {
                 if (std.mem.eql(u8, entry.value_ptr.symbol, "spawn")) {
@@ -256,6 +297,17 @@ pub fn typecheck(state: *CompilerState, env: *typecheck_root.Env, ta: ir.TypeAll
             try checkZeroable(state, t, call_node.loc(), env.current_struct);
             try ensureZeroLayout(state, t);
             try state.zeroed_results.put(call_node, t);
+            return t;
+        },
+        .uninit => {
+            const arg = c.args[0];
+            if (!isTypeValueNode(state, env, arg)) {
+                _ = try typecheck_root.inferExpr(state, env, ta, arg);
+                return compile_errors.compileFailFmt(state, "@uninit expects a type argument", .{});
+            }
+            const t = try denotedType(state, env, ta, arg);
+            try ensureZeroLayout(state, t);
+            try state.uninit_results.put(call_node, t);
             return t;
         },
         .fieldCount, .fieldName, .fieldType, .fieldOffset => {

@@ -1,0 +1,7 @@
+@error TaskError { Fail }
+@type R = i64 | TaskError;
+
+pub @func main() {
+    $x: R = 0;
+    _ = x;
+}

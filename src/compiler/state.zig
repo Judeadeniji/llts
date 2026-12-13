@@ -399,6 +399,8 @@ pub const CompilerState = struct {
     field_offset_results: std.AutoHashMap(*ast.Node, i32),
     /// `@zeroed(T)` resolved type per call node (checked zeroable at typecheck).
     zeroed_results: std.AutoHashMap(*ast.Node, ir.Type),
+    /// `@uninit(T)` resolved type per call node (uninitialized storage, no zero check).
+    uninit_results: std.AutoHashMap(*ast.Node, ir.Type),
     for_is_cond: std.AutoHashMap(*const ast.For, void),
     /// Function name → true when the function may add bytes to the frame or
     /// immortal arena, directly or through any resolved callee. Populated by
@@ -684,6 +686,7 @@ pub fn create(allocator: std.mem.Allocator) !CompilerState {
         .field_name_results = std.AutoHashMap(*ast.Node, []const u8).init(allocator),
         .field_offset_results = std.AutoHashMap(*ast.Node, i32).init(allocator),
         .zeroed_results = std.AutoHashMap(*ast.Node, ir.Type).init(allocator),
+        .uninit_results = std.AutoHashMap(*ast.Node, ir.Type).init(allocator),
         .for_is_cond = std.AutoHashMap(*const ast.For, void).init(allocator),
         .alloc_facts = std.StringHashMap(bool).init(allocator),
         .binding_facts = std.AutoHashMap(*ast.Node, BindingFacts).init(allocator),
@@ -947,6 +950,7 @@ pub fn deinit(self: *CompilerState) void {
     self.field_name_results.deinit();
     self.field_offset_results.deinit();
     self.zeroed_results.deinit();
+    self.uninit_results.deinit();
     self.for_is_cond.deinit();
     self.alloc_facts.deinit();
     self.binding_facts.deinit();

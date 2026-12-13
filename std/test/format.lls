@@ -40,11 +40,40 @@ pub @func resultLine(mark: string, name: string, depth: i64, ns: i64) {
     out("\n");
 }
 
-# Go's fmtDuration: seconds with two decimals.
+# Adaptive duration: ns / us / ms / s.
 pub @func outDuration(ns: i64) {
+    out(" (");
+    @if (ns < 1000) {
+        outInt(ns);
+        out("ns)");
+        return;
+    }
+    @if (ns < 1000000) {
+        $us = ns / 1000;
+        $us_frac = (ns % 1000) / 10;
+        outInt(us);
+        out(".");
+        @if (us_frac < 10) {
+            out("0");
+        }
+        outInt(us_frac);
+        out("us)");
+        return;
+    }
+    @if (ns < 1000000000) {
+        $ms = ns / 1000000;
+        $ms_frac = (ns % 1000000) / 10000;
+        outInt(ms);
+        out(".");
+        @if (ms_frac < 10) {
+            out("0");
+        }
+        outInt(ms_frac);
+        out("ms)");
+        return;
+    }
     $secs = ns / 1000000000;
     $centis = (ns % 1000000000) / 10000000;
-    out(" (");
     outInt(secs);
     out(".");
     @if (centis < 10) {

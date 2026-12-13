@@ -97,6 +97,7 @@ pub fn sizeOfNamedType(state: *state_mod.CompilerState, type_name: []const u8) i
     if (std.mem.startsWith(u8, bare, "@func(")) return 8;
     if (state.typedefs.get(bare)) |td| return sizeOfNamedType(state, td.underlying);
     if (state.enums.contains(bare)) return 8; // tag-only i64
+    if (state.error_sets.contains(bare)) return 16; // rt.err.Error is a slice
     if (from_ast.lookupStruct(state, bare)) |sd| return sd.size;
     if (state.structs.get(bare)) |sd| return sd.size;
     // Fixed array `[N]T` with named/nested element type
@@ -127,7 +128,34 @@ pub fn sizeOfType(state: *state_mod.CompilerState, t: ir.Type) !?i32 {
             if (from_ast.lookupStruct(state, disp)) |sd| break :blk sd.size;
             break :blk 8;
         },
-        .union_ => if (ir.optionalPayload(t)) |payload| try sizeOfType(state, payload) else 8,
+        .union_ => blk: {
+            // Error unions lower to `rt.err.Result(success)` (a tagged union of
+            // the success type and `rt.err.Error`), not to a bare optional or
+            // a generic 8-byte union. Size it accordingly so channel buffers
+            // and @sizeOf agree with the emitted Zig type.
+            var has_error = false;
+            for (t.union_) |arm| {
+                if (ir.isErrorArm(arm)) { has_error = true; break; }
+            }
+            if (has_error) {
+                var succ_size: i32 = 0;
+                for (t.union_) |arm| {
+                    if (ir.isErrorArm(arm)) continue;
+                    const sz = (try sizeOfType(state, arm)) orelse 8;
+                    if (sz > succ_size) succ_size = sz;
+                }
+                if (succ_size == 0) succ_size = 8;
+                const max_sz = @max(succ_size, 16);
+                // tag (1 byte) plus payload, aligned to 8
+                const total = max_sz + 1;
+                const aligned = @divTrunc(total + 7, 8) * 8;
+                break :blk aligned;
+            }
+            if (ir.optionalPayload(t)) |payload| {
+                break :blk try sizeOfType(state, payload);
+            }
+            break :blk 8;
+        },
         .array => |arr| blk: {
             // Fixed array `[N]T` has concrete static size N * sizeOf(T).
             if (arr.length) |len| {
@@ -138,7 +166,8 @@ pub fn sizeOfType(state: *state_mod.CompilerState, t: ir.Type) !?i32 {
             break :blk 16;
         },
         .str_lit => 16,
-        .enum_, .enum_lit, .c_str, .tuple, .ptr, .func, .error_, .error_set, .error_lit => 8,
+        .enum_, .enum_lit, .c_str, .tuple, .ptr, .func => 8,
+        .error_, .error_set, .error_lit => 16,
         .unknown, .never, .type_ => null,
     };
 }

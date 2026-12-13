@@ -4327,6 +4327,12 @@ fn inferCall(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAlloc, call_
         return compiler_errors.compileFailFmt(state, "Unknown intrinsic '{s}'", .{name});
     }
 
+    // A method call on a local binding must never be mistaken for a module
+    // path: `c.send(...)` where `c` is a local value is a method call even when
+    // its type IR is not recorded (e.g. non-zeroable element types).
+    const local_receiver_method = c.callee.* == .member and c.callee.member.object.* == .primary and
+        env.isLocalBinding(c.callee.member.object.primary.name);
+    if (!local_receiver_method) {
     if (resolveCalleeName(state, c)) |callee_name| {
         if (c.callee.* == .member and c.callee.member.property.* == .primary) {
             const mem = &c.callee.member;
@@ -4360,6 +4366,7 @@ fn inferCall(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAlloc, call_
             }
             return try inferGenericCall(state, env, ta, call_node, c, callee_name, template, null);
         }
+    }
     }
 
     // `T(x)` cast sugar ≡ `@as(T, x)` when T is a type and not a function.
@@ -4437,7 +4444,7 @@ fn inferCall(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAlloc, call_
 
     const method = try resolveMethodCallee(state, env, ta, c);
     if (method) |m| try noteInstanceMethodUse(state, m.name);
-    const name: ?[]const u8 = if (method) |m| m.name else resolveCalleeName(state, c);
+    const name: ?[]const u8 = if (method) |m| m.name else if (local_receiver_method) null else resolveCalleeName(state, c);
 
     // Generic struct method: `box.get(i64)`. The receiver is an implicit
     // leading argument of the instance, not one of `c.args`.

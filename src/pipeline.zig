@@ -40,6 +40,10 @@ pub const EmitZigOptions = struct {
     /// When set, the compiled program's stdout is appended here instead of being
     /// written through. Parallel test runs use it to keep one block per file.
     capture_stdout: ?*std.ArrayList(u8) = null,
+    /// Optional out-parameter for the Zig compile time (ns).
+    compile_ns: ?*u64 = null,
+    /// Optional out-parameter for the program run time (ns).
+    run_ns: ?*u64 = null,
 
     pub const EmitMode = enum {
         bin,
@@ -576,6 +580,7 @@ pub fn runNativeBinary(
     try build_args.append(allocator, try std.fmt.bufPrint(&out_flag_buf, "-femit-bin={s}", .{bin_path}));
     try appendZigModules(allocator, &build_args, options, root_flag, rt_flag);
 
+    const compile_start = io.sys.nanoTimestamp();
     const built = blk: {
         progressBeginWaiting(options, "compiling");
         defer progressEnd(options);
@@ -620,7 +625,9 @@ pub fn runNativeBinary(
         break :blk false;
     };
     if (!built) return error.NativeBuildFailed;
+    if (options.compile_ns) |p| p.* = @intCast(io.sys.nanoTimestamp() - compile_start);
 
+    const run_start = io.sys.nanoTimestamp();
     progressBeginWaiting(options, "running");
     const code: u8 = blk: {
         defer progressEnd(options);
@@ -677,7 +684,8 @@ pub fn runNativeBinary(
             },
         };
     };
-    if (code == 0) progressDone(options);
+    if (options.run_ns) |p| p.* = @intCast(io.sys.nanoTimestamp() - run_start);
+    if (code == 0 and options.compile_ns == null) progressDone(options);
     return code;
 }
 

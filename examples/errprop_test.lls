@@ -1,0 +1,29 @@
+@const $conc = @import("concurrency");
+@const $log = @import("log");
+
+@struct Result {
+    pub ok: bool;
+    pub value: i64;
+}
+
+pub @func main() {
+    $ch = conc.Chan(Result).make(1);
+    @spawn(@func(): void {
+        $r = Result{ ok: false, value: 0 };
+        _ = ch.send(r);
+    });
+    $res = ch.recv();
+    @if (res != null) {
+        $v = res.?;
+        @if (v.ok) {
+            log.info("got value");
+        } @else {
+            log.info("got error");
+        }
+    } @else {
+        log.info("no result");
+    }
+    ch.close();
+    conc.scope_wait();
+    log.info("done");
+}
