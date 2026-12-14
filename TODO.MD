@@ -16,8 +16,8 @@ mean. This blocks further language work and is tracked in
 - [ ] **B** — `ir.Type` nominal payloads are `DeclId`; `typeEquals` by ID
 - [ ] **C** — generic instances keyed by `(template DeclId, canonical args)`
 - [ ] **D** — scope-based name resolution; delete suffix heuristics
-- [ ] **E** — `@shared` capability replaces `isChannelType`/`isChannelSendMethod`
-- [ ] **F** — `@task_spawn` effect replaces all `"spawn"` symbol/path matches
+- [ ] **E** — well-known `DeclId` capability replaces `isChannelType`/`isChannelSendMethod` (no new syntax)
+- [ ] **F** — well-known `DeclId` spawn effect replaces all `"spawn"` symbol/path matches
 - [ ] **G** — per-node fact memoization (no re-inference, no duplicate closures)
 - [ ] **H** — provenance/ownership types; remove string literal/`@const` stopgap
 - [ ] **I** — identity lint + vendored-std regression test

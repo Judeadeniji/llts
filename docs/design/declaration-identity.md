@@ -113,7 +113,9 @@ the operation's meaning; the fix is that the *result* is an ID.
    is the std directory name.
 6. **Third-party primitives are impossible.** A user `Mutex`, `Atomic`, or a
    second channel library can never declare itself safe, because the only way to
-   be safe is to be spelled like std's `Chan`.
+   be safe is to be spelled like std's `Chan`. The identity fix unblocks this
+   (a `DeclId` can be trusted); a user-facing marker to opt in is deliberately
+   deferred (§5).
 
 ---
 
@@ -266,7 +268,7 @@ is deleted. Any display string is fetched with
 `struct_instance` decls carry the layout in `state.structs` keyed by their own
 `DeclId`, and `decl.template` points at the source declaration. Capability
 lookup for an instance is `decls.get(instance.template).flags` (or the instance's
-own flags, copied at instantiation) — so `Chan(i64)` inherits `@shared` from
+own flags, copied at instantiation) — so `Chan(i64)` inherits the capability from
 `Chan(T)` without any spelling match.
 
 ### 4.3 Generic instantiation identity
@@ -311,7 +313,8 @@ pub const Binding = struct {
 stores `DeclId` per exported name. Alias chains terminate at the source
 declaration, so `@import("concurrency") as conc`, a re-export, or a vendored copy
 all yield the same `DeclId` and therefore the same capabilities/effects. This is
-TypeScript's `resolveAlias`, and it is what makes `@task_spawn` survive renaming.
+TypeScript's `resolveAlias`, and it is what makes the recorded spawn effect
+survive renaming.
 
 ### 4.5 Capabilities (sendability)
 
@@ -319,24 +322,28 @@ Rules, in order:
 
 1. primitives (including `u1`/`bool`), and structs/enums/arrays/tuples/unions
    whose components are sendable → sendable;
-2. a `struct_instance` whose **template** carries `flags.shared_handle` →
-   sendable, regardless of fields (trusted assertion: `@shared`);
+2. a `struct_instance` whose **template** is registered as a shared handle in the
+   well-known table (§5) → sendable, regardless of fields;
 3. anything containing `*T`, `[]T`, `@func` with captures, or an unresolved
    frame-borrowing provenance → not sendable;
 4. `@const`-backed strings and string literals remain allowed (I8 stopgap).
 
-`Chan` declares `@shared`; the compiler has no knowledge of `Chan`. A
-user-defined type with the same structure must say `@shared` itself, so it can
-never be trusted by accident — and a user-defined `Mutex` *can* be trusted
-deliberately.
+The table is populated from declaration identity, so no analysis "knows
+`Chan`" — it knows the `DeclId` of the one declaration that the std bootstrap
+resolved. A user-defined type with the same structure is not trusted. Deliberate
+opt-in for third-party synchronization primitives is a later marker/conformance
+feature; until then only the std declarations are trusted (documented
+limitation, §5).
 
 ### 4.6 Effects (spawn and transfer)
 
-- `@task_spawn @extern "c" @func spawn(task: @func(): void);` — `ExternInfo.effect`
-  (or `Decl.flags.task_spawn`) is set at declaration registration.
-- `@transfers_sendable @func send(self: *Chan(T), value: T): bool;` — the call site
-  checks argument 0 against the callee declaration's flag. This removes
-  `::send` suffix matching while keeping the diagnostic at the call site.
+- The std bootstrap records the `DeclId` of the `spawn` extern in the well-known
+  table with the `task_spawn` effect. The front end validates argument 0 as a
+  `() -> void` task whose captures are sendable.
+- The same table records `send`/`try_send` with the `transfers_sendable` effect:
+  the call site checks argument 0 (the payload, not the `self: *Chan(T)`
+  receiver) against the callee declaration. This removes `::send` suffix
+  matching while keeping the diagnostic at the call site.
 - `@spawn` lowers to a fixed runtime symbol **constant** (`llts_pool_spawn`),
   not "find the extern named spawn". `spawn_facts`, `callMaySpawn`, async-callback
   lowering, and reachability all read the recorded effect from the callee's
@@ -355,50 +362,79 @@ structured field (`Decl.parent != null`, or a `QualifiedName` record), not
 
 ---
 
-## 5. Syntax decisions
+## 5. Registering capabilities and effects (no new syntax)
 
-Declaration attributes are parsed as a prefix in the same place `pub` is handled
-(`parser/stmt.zig` → `parseStatement`, keyword branch), and stored as flags on
-the declaration node (next to the existing `is_public`), then recorded in
-`Decl.flags` during registration.
+**Decision: no declaration attributes, no decorators, no new user-facing syntax
+in this workstream.** The language surface stays exactly as it is today
+(`@spawn`, `conc.*`, `Chan(T)`); only the compiler's internal representation
+changes.
 
-```llts
-@shared
-@struct Chan(T: type) {
-    handle: *u8;
-    …methods…
-}
+Capabilities and effects are recorded in one **well-known declaration table**,
+keyed by `DeclId`:
 
-@task_spawn
-@extern "c" @func spawn(task: @func(): void);
-
-@transfers_sendable
-@func send(self: *Chan(T), value: T): bool { … }
+```zig
+pub const WellKnown = struct {
+    /// std/concurrency `Chan` — capability: trusted shared handle.
+    chan: ?DeclId = null,
+    /// std/concurrency `spawn` extern — effect: task boundary.
+    spawn: ?DeclId = null,
+    /// std/concurrency `send` / `try_send` — effect: argument 0 transfers.
+    send: ?DeclId = null,
+    try_send: ?DeclId = null,
+};
 ```
+
+- It is filled by exactly one bootstrap pass (`registerWellKnownDecls`) after the
+  concurrency module is loaded. That function resolves the module's **own
+  declaration namespace** (already a name → `DeclId` map) and stores IDs.
+- This is the only place in the compiler where a well-known declaration is
+  identified by a spelling. It runs once per compile. Every analysis afterwards
+  — sendability, spawn validation, async lowering, `spawn_facts`, reachability —
+  compares `DeclId`s only.
+- If the module is not imported, the fields stay null and the feature is simply
+  unavailable; `@spawn` still lowers through the fixed runtime symbol constant,
+  so it does not depend on the table.
+- A user module that defines its own `Chan`, `spawn`, or `send` gets a different
+  `DeclId` and is therefore never trusted, regardless of its name.
+
+This is the **lang-item pattern**: rustc's `lang_items`, TSC's well-known
+symbols, Zig's `@import("builtin")` declarations. Every compiler must know a
+handful of bootstrap declarations. The defect being fixed is not "the compiler
+knows `Chan`" — it is "every analysis re-derives that knowledge from a mangled
+string". One bootstrap binding to an ID is acceptable; per-analysis name
+matches are not.
+
+**Deliberately deferred (not now):**
+
+- *Declaration attributes (`@shared`, `@task_spawn`, …)* — user-visible syntax
+  with a decorator feel; it also front-loads grammar/keyword surface before the
+  identity substrate exists. If it ever lands, it is **sugar that writes into
+  this same `WellKnown`/`DeclFlags` table**, requiring no analysis changes.
+- *A marker/conformance system for third-party sync types* (`Mutex`, `Atomic`, a
+  second channel library). The ID-keyed table is the substrate such a system
+  would populate; writing the surface twice (table now, attributes later) is the
+  mistake to avoid.
+- *Std-path gating* — rejected; the identity check already prevents spoofing.
 
 **Rejected alternatives**
 
-- *Matching names / std-prefix gating* — the status quo; silently path-dependent
+- *Keep matching names in analyses* — the status quo; silently path-dependent
   and spoofable.
-- *Interface/marker conformance (`Chan(T): Shared`)* — attractive and Swift-like,
-  but LLTS has no trait/interface dispatch yet; adding one here would be a
-  second, larger language feature. `DeclFlags` is the minimal substrate that a
-  future conformance system can be built on (a conformance is just a flag plus a
-  witness).
-- *`@sendable` as the type capability* — already an expression intrinsic
-  (`@sendable(x)`); reusing the spelling in declaration position is a footgun.
-  `@shared` names the property (a shareable handle), not the check.
-- *Std-only trust* — blocks third-party synchronization primitives. Trust is
-  spelled explicitly and is visible in review; a lint can flag `@shared` outside
-  `std/` as a warning rather than a hard gate.
+- *Add attributes now* — rejected by the maintainer: decorator-like surface,
+  not understood yet, and unnecessary while the identity substrate is being
+  built.
+- *`Chan(T): Shared` conformance* — Swift-like and attractive, but LLTS has no
+  trait/interface dispatch; it is a second, larger language feature. `DeclFlags`
+  plus the well-known table is the minimal substrate a future conformance system
+  can build on.
 
 ---
 
 ## 6. Migration plan
 
 Every phase leaves `zig build` and `zig build runtime-test` green. Phases A–D are
-the identity workstream; E–F are concurrency semantics (an in-flight change
-lands these first against `StructId`/`ExternInfo` and is re-keyed in A/E); G–H
+the identity workstream; E–F are concurrency semantics, registered through the
+ID-keyed well-known table (no new syntax) and re-keyed onto `DeclId` in A; G–H
 are follow-ons; I is the guardrail.
 
 ### Phase A — identity substrate (no behavior change)
@@ -457,16 +493,19 @@ are follow-ons; I is the guardrail.
 
 1. `isSendable` consults `Decl.flags.shared_handle` via ID; delete
    `isChannelType()`.
-2. Mark `Chan` with `@shared`; generic instances inherit the template flag.
-3. Delete `isChannelSendMethod()`; enforce either in std's generic `send` via an
-   instantiation-time assertion or via `@transfers_sendable` + call-site check
-   resolved by `DeclId`.
+2. Register `Chan`'s `DeclId` as a shared handle in the well-known table during
+   the std bootstrap; generic instances inherit the template's flag through
+   `decl.template`.
+3. Delete `isChannelSendMethod()`; check argument 0 at the call site against the
+   well-known `send`/`try_send` `DeclId`s (or an instantiation-time assertion
+   inside std if that evaluates per concrete instantiation).
 4. Tests: spoofed `Chan` (not sendable), vendored/aliased std (still sendable and
    still checked), wrapper struct composition, `Chan(i64)` round-trip.
 
 ### Phase F — spawn effect
 
-1. Parse the attribute; record `effect`/`task_spawn` on the extern declaration.
+1. Register the std `spawn` extern's `DeclId` with the `task_spawn` effect in the
+   bootstrap; no parser or grammar change.
 2. Replace all six `symbol == "spawn"` sites and the two `source_name` checks;
    make `@spawn` lower to the runtime symbol constant.
 3. Delete the symbol/substring logic in `spawn_facts` and `callMaySpawn`; the
@@ -554,7 +593,8 @@ Fast, targeted, per the repo's rule (the full suite is too slow locally):
 - [ ] No generic instance key or callable name is derived from a display string.
 - [ ] No call target is resolved by suffix or shortest-prefix heuristics.
 - [ ] No sendability/spawn decision reads a type name, symbol, or file path.
-- [ ] `Chan` is sendable only because its declaration says `@shared`.
+- [ ] `Chan` is sendable only because its `DeclId` is registered as a shared
+      handle in the well-known table.
 - [ ] The spawn effect survives rename, alias, re-export, and vendoring.
 - [ ] A user type spelled `concurrency.lls::Chan(...)` is not trusted.
 - [ ] The identity lint passes; no new name-based semantic checks exist.
@@ -567,10 +607,10 @@ Fast, targeted, per the repo's rule (the full suite is too slow locally):
 
 | Site | Phase | Action |
 |---|---|---|
-| `analyze/sendability.zig` `isChannelType` | E | delete; use `Decl.flags.shared_handle` |
+| `analyze/sendability.zig` `isChannelType` | E | delete; `Decl.flags.shared_handle` via well-known `DeclId` |
 | `analyze/sendability.zig` `isSendableNode` | H | delete after provenance; keep as documented stopgap |
-| `typecheck/root.zig` `isChannelSendMethod` | E | delete; `@transfers_sendable` or std assertion |
-| `typecheck/root.zig` `validateSpawnTask` gating | F | gate on `task_spawn` effect |
+| `typecheck/root.zig` `isChannelSendMethod` | E | delete; well-known `send`/`try_send` `DeclId` effect |
+| `typecheck/root.zig` `validateSpawnTask` gating | F | gate on well-known `spawn` `DeclId`'s effect |
 | `typecheck/root.zig` `moduleOfFuncName` | D | `Decl.parent` |
 | `analyze/spawn_facts.zig` symbol check | F | effect bit over `DeclId` edges |
 | `codegen/emitter/stmt.zig` `callMaySpawn` | F | callee effect |
