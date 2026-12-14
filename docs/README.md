@@ -86,7 +86,10 @@ subsystems they cover.
   Why semantic decisions (sendability, spawn effects, type identity, call
   targets) must be made from declaration IDs rather than mangled names, how
   TypeScript/Rust/Swift/Zig solve it, and the phased migration that makes the
-  name-based defects unwriteable. **Blocking for further language work.**
+  name-based defects unwriteable. Also specifies the **`std`-optional**
+  requirement: language-level types and primitives, so a third-party async
+  package has the same capabilities as `std`. **Blocking for further language
+  work.**
 
 - [**Go-Style Concurrency (CSP Tasks, Channels & `select`)**](design/csp-concurrency.md)  
   Thread-pool CSP vs. M:N green threads, sendability under LLTS's frame arena,

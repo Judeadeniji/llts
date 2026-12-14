@@ -11,6 +11,11 @@ done, name-based semantic checks are not merely absent — they are *unwriteable
 because the IR no longer carries the string at the point where the decision is
 made.
 
+A second, equally binding requirement governs §5: **`std` is optional.** The
+language must work without the shipped libraries, and a third-party async
+package must be able to provide tasks and channels with the same capabilities as
+`std`. No analysis may know a `std` declaration.
+
 ---
 
 ## 0. Why this blocks everything else
@@ -48,7 +53,7 @@ Derived, and each independently enforceable:
 | # | Invariant | Enforced by |
 |---|---|---|
 | I1 | `ir.Type`'s nominal payloads are declaration IDs, not strings | type system: no string to compare |
-| I2 | Capabilities (sendable/shared) and effects (spawn, transfer) are declaration metadata looked up by ID | `Decl.flags`, `ExternInfo.effect` |
+| I2 | Capabilities and effects are carried by language types and primitives (sendable constraint, escaping task type, intrinsic spawn), never by knowing a library's declarations | type system; no `std` references (§5) |
 | I3 | Aliases and re-exports resolve to the **target declaration**, never re-derive meaning from spelling | `Binding.target: DeclId` |
 | I4 | Generic instances are keyed by `(template DeclId, arguments)` — a canonical encoding, not a display string | instance interner |
 | I5 | Names are *one-way output*: a printer may produce them, no analysis may parse them | convention + lint |
@@ -59,6 +64,13 @@ Derived, and each independently enforceable:
 I1–I7 are this workstream. I8 is the separate provenance workstream that removes
 the literal/`@const` string exemptions; it is named here so the stopgap is
 explicit rather than accidental.
+
+**A second, equally binding requirement sits alongside the contract: `std` is
+optional.** The language must work without the shipped libraries, and a
+third-party async package must be able to provide tasks and channels with the
+same capabilities as `std`. That means no analysis may know a `std` declaration.
+§5 specifies the language primitives that this requires; the library-specific
+bootstrap must not exist even as a "temporary" design.
 
 ---
 
@@ -113,9 +125,11 @@ the operation's meaning; the fix is that the *result* is an ID.
    is the std directory name.
 6. **Third-party primitives are impossible.** A user `Mutex`, `Atomic`, or a
    second channel library can never declare itself safe, because the only way to
-   be safe is to be spelled like std's `Chan`. The identity fix unblocks this
-   (a `DeclId` can be trusted); a user-facing marker to opt in is deliberately
-   deferred (§5).
+   be safe is to be spelled like std's `Chan`. Worse, `@spawn` itself fails
+   without `std/concurrency`: "`@spawn` requires importing std/concurrency".
+   The language currently cannot express "this handle is shareable" or "this
+   closure escapes" at all, which is why both `std` and third-party libraries are
+   stuck; §5 makes both language-level concepts.
 
 ---
 
@@ -322,32 +336,34 @@ Rules, in order:
 
 1. primitives (including `u1`/`bool`), and structs/enums/arrays/tuples/unions
    whose components are sendable → sendable;
-2. a `struct_instance` whose **template** is registered as a shared handle in the
-   well-known table (§5) → sendable, regardless of fields;
+2. a shared/opaque handle type — a pointer whose provenance is runtime-owned, not
+   a frame — → sendable, regardless of the pointee (phase J);
 3. anything containing `*T`, `[]T`, `@func` with captures, or an unresolved
    frame-borrowing provenance → not sendable;
 4. `@const`-backed strings and string literals remain allowed (I8 stopgap).
 
-The table is populated from declaration identity, so no analysis "knows
-`Chan`" — it knows the `DeclId` of the one declaration that the std bootstrap
-resolved. A user-defined type with the same structure is not trusted. Deliberate
-opt-in for third-party synchronization primitives is a later marker/conformance
-feature; until then only the std declarations are trusted (documented
-limitation, §5).
+Rule 2 is what makes `struct Chan(T) { handle: Shared(T) }` structurally sendable
+without any library-specific knowledge. **Interim:** until rule 2 exists,
+`Chan` is recognized through the current type-name check, confined to one
+bootstrap and marked `TODO(phase J)`; it is debt, not the model.
 
 ### 4.6 Effects (spawn and transfer)
 
-- The std bootstrap records the `DeclId` of the `spawn` extern in the well-known
-  table with the `task_spawn` effect. The front end validates argument 0 as a
-  `() -> void` task whose captures are sendable.
-- The same table records `send`/`try_send` with the `transfers_sendable` effect:
-  the call site checks argument 0 (the payload, not the `self: *Chan(T)`
-  receiver) against the callee declaration. This removes `::send` suffix
-  matching while keeping the diagnostic at the call site.
-- `@spawn` lowers to a fixed runtime symbol **constant** (`llts_pool_spawn`),
-  not "find the extern named spawn". `spawn_facts`, `callMaySpawn`, async-callback
-  lowering, and reachability all read the recorded effect from the callee's
-  `DeclId`/`ExternInfo`.
+- **`@spawn` is a language intrinsic.** It lowers to the compiler runtime's spawn
+  entry (`llts_pool_spawn`) as a fixed constant. No extern lookup, no required
+  import. `spawn_facts`, `callMaySpawn`, and reachability read the intrinsic, not a
+  callee name.
+- **Escaping closures are a type.** A parameter of escaping task type (working
+  name `@task(): void`) says the callee may invoke the closure after it returns.
+  That type — not the callee's spelling — selects heap/immortal environment
+  allocation, async-callback lowering, and capture sendability. Any package's
+  `go`/timer/executor extern gets identical treatment (phase J).
+- **Transfers are constraints.** `Chan(T: sendable)` makes argument 0 of
+  `send`/`try_send` sendable-checked at the call site because of the *type*, not
+  because the method is named `send` (phase J).
+
+**Interim:** `validateSpawnTask` is gated on the current symbol match, and
+`send`/`try_send` on the current name check; both are removed by J.
 
 ### 4.7 Where strings are still allowed
 
@@ -362,71 +378,73 @@ structured field (`Decl.parent != null`, or a `QualifiedName` record), not
 
 ---
 
-## 5. Registering capabilities and effects (no new syntax)
+## 5. `std` is optional: language primitives, not library declarations
 
-**Decision: no declaration attributes, no decorators, no new user-facing syntax
-in this workstream.** The language surface stays exactly as it is today
-(`@spawn`, `conc.*`, `Chan(T)`); only the compiler's internal representation
-changes.
+**Requirement.** `std` is an ordinary package. A project may decline to use it,
+and may obtain tasks, channels, and async from a third-party package with the
+same capabilities as `std`. Concretely: no analysis may know any declaration from
+`std` — or from any other package.
 
-Capabilities and effects are recorded in one **well-known declaration table**,
-keyed by `DeclId`:
+**Invariant S.** The compiler knows language *types* and *primitives*. It never
+knows library *declarations*.
 
-```zig
-pub const WellKnown = struct {
-    /// std/concurrency `Chan` — capability: trusted shared handle.
-    chan: ?DeclId = null,
-    /// std/concurrency `spawn` extern — effect: task boundary.
-    spawn: ?DeclId = null,
-    /// std/concurrency `send` / `try_send` — effect: argument 0 transfers.
-    send: ?DeclId = null,
-    try_send: ?DeclId = null,
-};
-```
+Today the coupling is real, not theoretical:
 
-- It is filled by exactly one bootstrap pass (`registerWellKnownDecls`) after the
-  concurrency module is loaded. That function resolves the module's **own
-  declaration namespace** (already a name → `DeclId` map) and stores IDs.
-- This is the only place in the compiler where a well-known declaration is
-  identified by a spelling. It runs once per compile. Every analysis afterwards
-  — sendability, spawn validation, async lowering, `spawn_facts`, reachability —
-  compares `DeclId`s only.
-- If the module is not imported, the fields stay null and the feature is simply
-  unavailable; `@spawn` still lowers through the fixed runtime symbol constant,
-  so it does not depend on the table.
-- A user module that defines its own `Chan`, `spawn`, or `send` gets a different
-  `DeclId` and is therefore never trusted, regardless of its name.
+| Need | Today | Where it breaks |
+|---|---|---|
+| Spawning | `@spawn` searches `state.externs` for symbol `spawn` | fails with "`@spawn` requires importing std/concurrency" |
+| A closure invoked after the call returns | inferred from the callee's *source name* containing `"spawn"` | any third-party `go`/timer/event-loop extern gets synchronous lowering and a dangling env |
+| Channel payload transfer | callee name ends with `::send` | a third-party channel gets no sendability check |
+| Shared handle is sendable | type name `concurrency.lls::Chan(` | a third-party handle is rejected; a spoof is trusted |
+| `std` precedence | shipped libraries outrank declared deps | a project cannot vendor/replace `concurrency` by name |
 
-This is the **lang-item pattern**: rustc's `lang_items`, TSC's well-known
-symbols, Zig's `@import("builtin")` declarations. Every compiler must know a
-handful of bootstrap declarations. The defect being fixed is not "the compiler
-knows `Chan`" — it is "every analysis re-derives that knowledge from a mangled
-string". One bootstrap binding to an ID is acceptable; per-analysis name
-matches are not.
+The fix is not a better registry of `std` declarations (that was an earlier draft
+of this section, and it is **rejected**: a well-known table still privileges one
+package and leaves third-party async libraries unrecognizable). Each semantic
+need has a **language-level** answer:
 
-**Deliberately deferred (not now):**
+1. **`@spawn` is a true intrinsic.** It lowers to the compiler runtime symbol
+   directly; it does not look up an extern, so it works with no imports at all.
+   `std/concurrency`'s `spawn` becomes optional sugar, not the definition.
+2. **Escaping task type.** A closure that may be invoked after the call returns
+   (spawn, timer, event loop, async executor) needs a type that says so — an
+   escaping function type (working name `@task(): void`). Then *any* library can
+   declare `@extern "c" @func go(task: @task(): void)` and receive identical
+   lowering: heap/immortal environment, sendable captures. The compiler keys off
+   the *type*, not a name.
+3. **`sendable` as a generic constraint.** `Chan(T: sendable)` lets *any* library
+   require sendable payloads; the compiler enforces it at instantiation. This is
+   a type-system constraint, not a declaration annotation. (Rust's `T: Send`,
+   Swift's `Sendable`.)
+4. **A shared/opaque handle type.** A handle whose provenance is runtime-owned
+   (`Shared(T)` or an opaque pointer type) is sendable by construction, so
+   `struct Chan(T) { handle: Shared(T) }` is structurally sendable with no marker
+   and no `std` knowledge. This is the provenance work (§ phase H) narrowed to
+   the case concurrency needs.
+5. **Package parity.** Declared dependencies must outrank shipped libraries, so a
+   project can vendor and replace `concurrency`; and a package must be able to
+   ship its own native support code (the concurrency pool/channel implementation
+   must not be welded into the compiler runtime for every program).
 
-- *Declaration attributes (`@shared`, `@task_spawn`, …)* — user-visible syntax
-  with a decorator feel; it also front-loads grammar/keyword surface before the
-  identity substrate exists. If it ever lands, it is **sugar that writes into
-  this same `WellKnown`/`DeclFlags` table**, requiring no analysis changes.
-- *A marker/conformance system for third-party sync types* (`Mutex`, `Atomic`, a
-  second channel library). The ID-keyed table is the substrate such a system
-  would populate; writing the surface twice (table now, attributes later) is the
-  mistake to avoid.
-- *Std-path gating* — rejected; the identity check already prevents spoofing.
+**Interim debt, explicitly scheduled for removal.** Until (2)–(4) exist, the
+current checks remain (`isChannelType`, `isChannelSendMethod`, `symbol ==
+"spawn"`). If they are confined to one bootstrap function, that function is
+marked `TODO(phase J)` and must not grow; it is debt, not architecture. It may
+not be cited as the way LLTS does sendability, and it must not appear in any new
+analysis.
 
-**Rejected alternatives**
+**Deferred, not rejected:** declaration attributes or a conformance system, as
+sugar over (2)–(4) if the language ever grows traits. They would be *available to
+every package equally*; nothing about them is `std`-specific.
 
-- *Keep matching names in analyses* — the status quo; silently path-dependent
-  and spoofable.
-- *Add attributes now* — rejected by the maintainer: decorator-like surface,
-  not understood yet, and unnecessary while the identity substrate is being
-  built.
-- *`Chan(T): Shared` conformance* — Swift-like and attractive, but LLTS has no
-  trait/interface dispatch; it is a second, larger language feature. `DeclFlags`
-  plus the well-known table is the minimal substrate a future conformance system
-  can build on.
+## 5.1 Why not a well-known table
+
+A table keyed by `DeclId` that records "this is std's `Chan`/`spawn`/`send`"
+does fix the *string matching*, but it makes `std` part of the language
+semantics: a third-party async library is permanently unrecognizable, `std`
+becomes unremovable, and any rename of a shipped declaration becomes a semantic
+change. It is the same defect at one remove. The ID substrate (§4) stands on its
+own; capability and effect semantics must come from types.
 
 ---
 
@@ -489,30 +507,47 @@ are follow-ons; I is the guardrail.
 4. Test: two modules defining `parse`; unqualified use is diagnosed, qualified
    use binds correctly; adding a module cannot change an existing binding.
 
-### Phase E — capability (sendability)
+### Phase E — capability (sendability), interim
 
-1. `isSendable` consults `Decl.flags.shared_handle` via ID; delete
-   `isChannelType()`.
-2. Register `Chan`'s `DeclId` as a shared handle in the well-known table during
-   the std bootstrap; generic instances inherit the template's flag through
-   `decl.template`.
-3. Delete `isChannelSendMethod()`; check argument 0 at the call site against the
-   well-known `send`/`try_send` `DeclId`s (or an instantiation-time assertion
-   inside std if that evaluates per concrete instantiation).
-4. Tests: spoofed `Chan` (not sendable), vendored/aliased std (still sendable and
+1. Keep behavior; confine the `Chan` recognition to one bootstrap that stores its
+   `DeclId` (instances inherit through `decl.template`) and mark that function
+   `TODO(phase J)`. Do not extend it and do not cite it as the model.
+2. Delete `isChannelSendMethod()` only when the `sendable` constraint (J2)
+   replaces it; until then leave the existing check in place.
+3. Tests: spoofed `Chan` (not sendable), vendored/aliased std (still sendable and
    still checked), wrapper struct composition, `Chan(i64)` round-trip.
 
-### Phase F — spawn effect
+### Phase F — spawn, interim
 
-1. Register the std `spawn` extern's `DeclId` with the `task_spawn` effect in the
-   bootstrap; no parser or grammar change.
-2. Replace all six `symbol == "spawn"` sites and the two `source_name` checks;
-   make `@spawn` lower to the runtime symbol constant.
-3. Delete the symbol/substring logic in `spawn_facts` and `callMaySpawn`; the
-   transitive closure is computed over `DeclId` call edges with the effect bit.
-4. Tests: renamed/re-exported spawn extern still gets capture checks and loop
-   rewind protection; unmarked C symbol named `spawn` is treated as an ordinary
-   call.
+1. Make `@spawn` lower to the runtime symbol constant (`llts_pool_spawn`) with no
+   extern lookup, so it works in a file with **no imports**. This alone removes
+   the `std` dependency for spawning.
+2. Gate capture validation on the intrinsic itself, not on a callee name.
+3. Leave the remaining `source_name` async-lowering heuristic marked
+   `TODO(phase J)`; J replaces it with the escaping task type.
+4. Tests: `@spawn` with no `@import`; renamed/re-exported spawn extern still gets
+   capture checks and loop rewind protection; an unrelated C symbol named `spawn`
+   is an ordinary call.
+
+### Phase J — `std` optional parity (language primitives)
+
+1. **Escaping task type.** A distinct function type (working name
+   `@task(): void`) meaning "may be invoked after the call returns". Heap/immortal
+   environment, sendable captures; it — not a name — drives async-callback
+   lowering and task validation for any callee.
+2. **`sendable` generic constraint.** `Chan(T: sendable)` enforced at
+   instantiation, usable by any package. Replaces the `::send` check.
+3. **Shared/opaque handle type.** Runtime-owned provenance, sendable by
+   construction; `Chan` uses it; deletes the phase E interim bootstrap.
+4. **Import parity.** Declared dependencies outrank shipped libraries so a project
+   can vendor and replace `concurrency`; verify no compiler path assumes `std`
+   exists.
+5. **Runtime split.** `chan`/`pool` leave the always-linked runtime; a package can
+   ship its own native support code (extend `llts.mod`). The compiler runtime keeps
+   only language essentials (traps, allocation, print, threads).
+6. Tests: concurrency examples compiled with `std` removed and with a vendored
+   `concurrency` under another name; a third-party task/channel built only on
+   language primitives; `@spawn` in a file with no imports.
 
 ### Phase G — per-node facts
 
@@ -557,6 +592,10 @@ Fast, targeted, per the repo's rule (the full suite is too slow locally):
   (must fail) and a sendable one (must pass);
 - determinism: compile the same program twice with different reachability
   filters; emitted Zig must be byte-identical;
+- std-optional: `@spawn` in a file with no imports; a copy of `std/concurrency`
+  vendored under another package name and used by bare import; a mock third-party
+  task/channel library built only on the language primitives (phase J); build with
+  `std` absent from the sysroot;
 - performance: record a baseline `llts build examples/…` wall time before phase B
   and compare after each phase.
 
@@ -583,6 +622,13 @@ Fast, targeted, per the repo's rule (the full suite is too slow locally):
    covers the build; the LSP uses the same state, so the fix applies.
 7. **Deferred:** full `InternPool`-style type interning (perf), provenance (H),
    a real conformance/trait system (future; `DeclFlags` is the seed).
+8. **`std`-optional parity is a language requirement, not a cleanup.** A
+   library-specific well-known table would re-create the defect at one remove.
+   The interim bootstrap in E must stay single, marked, and be deleted by J.
+9. **Package-native support code** is the riskiest part of J: today `llts.mod`
+   only lists path deps, so a third-party async library cannot ship a pool,
+   netpoller, or coroutine runtime. Extending the manifest (and the link step) is
+   required for "bring your own async library", not optional polish.
 
 ---
 
@@ -593,10 +639,14 @@ Fast, targeted, per the repo's rule (the full suite is too slow locally):
 - [ ] No generic instance key or callable name is derived from a display string.
 - [ ] No call target is resolved by suffix or shortest-prefix heuristics.
 - [ ] No sendability/spawn decision reads a type name, symbol, or file path.
-- [ ] `Chan` is sendable only because its `DeclId` is registered as a shared
-      handle in the well-known table.
-- [ ] The spawn effect survives rename, alias, re-export, and vendoring.
+- [ ] `@spawn` compiles in a file with no imports; `std` is not required.
+- [ ] Sendability follows a shared/opaque handle type and a `sendable` constraint,
+      not a declaration table.
+- [ ] The spawn effect survives rename, alias, re-export, and vendoring — for a
+      third-party task library as well as `std`.
 - [ ] A user type spelled `concurrency.lls::Chan(...)` is not trusted.
+- [ ] Declared dependencies can replace a shipped library by name.
+- [ ] The compiler runtime contains no std concurrency implementation.
 - [ ] The identity lint passes; no new name-based semantic checks exist.
 - [ ] `zig build`, `zig build runtime-test`, and the targeted native/fixture
       tests pass with deterministic output.
@@ -607,16 +657,18 @@ Fast, targeted, per the repo's rule (the full suite is too slow locally):
 
 | Site | Phase | Action |
 |---|---|---|
-| `analyze/sendability.zig` `isChannelType` | E | delete; `Decl.flags.shared_handle` via well-known `DeclId` |
+| `analyze/sendability.zig` `isChannelType` | E→J | interim: single bootstrap `TODO(J)`; deleted by the shared-handle type |
 | `analyze/sendability.zig` `isSendableNode` | H | delete after provenance; keep as documented stopgap |
-| `typecheck/root.zig` `isChannelSendMethod` | E | delete; well-known `send`/`try_send` `DeclId` effect |
-| `typecheck/root.zig` `validateSpawnTask` gating | F | gate on well-known `spawn` `DeclId`'s effect |
+| `typecheck/root.zig` `isChannelSendMethod` | J | delete; `sendable` constraint on `Chan(T)` |
+| `typecheck/root.zig` `validateSpawnTask` gating | F→J | gate on the intrinsic; escaping task type replaces the heuristic |
 | `typecheck/root.zig` `moduleOfFuncName` | D | `Decl.parent` |
-| `analyze/spawn_facts.zig` symbol check | F | effect bit over `DeclId` edges |
-| `codegen/emitter/stmt.zig` `callMaySpawn` | F | callee effect |
-| `codegen/emitter/expr.zig` spawn lookup + `source_name` | F | extern effect + symbol constant |
-| `intrinsics.zig` spawn extern lookup | F | declared effect |
-| `reachability.zig` spawn lookup + suffix scan | D/F | effect; scope resolution |
+| `analyze/spawn_facts.zig` symbol check | F | intrinsic, over `DeclId` call edges |
+| `codegen/emitter/stmt.zig` `callMaySpawn` | F | intrinsic + task type |
+| `codegen/emitter/expr.zig` spawn lookup + `source_name` | F→J | runtime constant; task type drives callback lowering |
+| `intrinsics.zig` spawn extern lookup | F | delete; intrinsic lowers directly |
+| `reachability.zig` spawn lookup + suffix scan | D/F | intrinsic; scope resolution |
+| `src/package/resolve.zig` shipped-lib precedence | J | declared deps first |
+| `src/runtime/root.zig` chan/pool retention | J | split out of the always-linked runtime |
 | `typecheck/ir.zig` `typeEquals` | B | ID equality |
 | `generics.zig` `memoKey`, `instanceName` | C | canonical instance key |
 | `typecheck/from_ast.zig` `uniqueSuffixKey` | D | scope resolution |
