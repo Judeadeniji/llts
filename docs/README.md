@@ -76,3 +76,31 @@ Welcome to the documentation for LLTS — a small systems language with a compac
 
 - [**Inline Assembly Guide**](inline-assembly.md)  
   Reference for the `@asm` intrinsic in the native backend, including constraints, clobbers, register operands, and verified Linux x86-64 examples.
+
+## Architecture & Design Notes
+
+Internal design notes for compiler and runtime work. These are normative for the
+subsystems they cover.
+
+- [**Declaration Identity, Capabilities & Effects**](design/declaration-identity.md)  
+  Why semantic decisions (sendability, spawn effects, type identity, call
+  targets) must be made from declaration IDs rather than mangled names, how
+  TypeScript/Rust/Swift/Zig solve it, and the phased migration that makes the
+  name-based defects unwriteable. **Blocking for further language work.**
+
+- [**Go-Style Concurrency (CSP Tasks, Channels & `select`)**](design/csp-concurrency.md)  
+  Thread-pool CSP vs. M:N green threads, sendability under LLTS's frame arena,
+  structured scopes, and the runtime/compiler phases for `@spawn` and `Chan(T)`.
+
+- [**Allocators**](design/allocators.md)  
+  The unified `Allocator` interface, page primitive, bump/arena allocators, and
+  the size-class freelist heap.
+
+- [**Runtime Memory**](design/runtime-memory.md)  
+  Frame arenas, immortal storage, and the lifetime model the runtime relies on.
+
+- [**Streams**](design/streams.md)  
+  Stream primitives and their integration with buffers and I/O.
+
+- [**Double Pointers**](design/double-pointers.md)  
+  Semantics and lowering of `**T`.

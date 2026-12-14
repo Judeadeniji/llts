@@ -2,6 +2,26 @@
 
 Zig implementation. The TypeScript prototype/reference is [`llts-js`](../llts-js).
 
+## 🚧 Blocking: Compiler Semantic Identity
+
+Semantic decisions must follow **declarations**, not mangled names. Today
+sendability, spawn effects, nominal type identity, and call targets are inferred
+from strings (`"concurrency.lls::Chan("`, `symbol == "spawn"`,
+`source_name` substrings, suffix-based name resolution) — so renames, aliases,
+re-exports, vendoring, and same-named modules silently change what programs
+mean. This blocks further language work and is tracked in
+[`docs/design/declaration-identity.md`](docs/design/declaration-identity.md).
+
+- [ ] **A** — `DeclId`/`DeclTable` substrate (identity currency, no behavior change)
+- [ ] **B** — `ir.Type` nominal payloads are `DeclId`; `typeEquals` by ID
+- [ ] **C** — generic instances keyed by `(template DeclId, canonical args)`
+- [ ] **D** — scope-based name resolution; delete suffix heuristics
+- [ ] **E** — `@shared` capability replaces `isChannelType`/`isChannelSendMethod`
+- [ ] **F** — `@task_spawn` effect replaces all `"spawn"` symbol/path matches
+- [ ] **G** — per-node fact memoization (no re-inference, no duplicate closures)
+- [ ] **H** — provenance/ownership types; remove string literal/`@const` stopgap
+- [ ] **I** — identity lint + vendored-std regression test
+
 ## ✅ Current Capabilities
 
 ### Lexer (Scanner)
