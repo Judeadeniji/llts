@@ -107,3 +107,7 @@ subsystems they cover.
 
 - [**Double Pointers**](design/double-pointers.md)  
   Semantics and lowering of `**T`.
+
+- [**Target-Typed Declaration Literals (`::name`)**](design/decl-literals.md)  
+  A proposed short form for enum variants, error members, constants, and
+  static functions, resolved from the type the context expects.
