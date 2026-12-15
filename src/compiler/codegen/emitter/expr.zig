@@ -391,7 +391,13 @@ fn closureCallbackSlot(self: *Emitter, node: *ast_mod.Node, arg: *ast_mod.Node, 
     // a null function pointer, not a trampoline that filters everything out.
     if (ct == .optional_func_ptr) {
         const target = try self.externCTypeValType(node, ct);
-        return @as(?[]const u8, try std.fmt.allocPrint(a, "@as({s}, if ({s} != null) {s} else null)", .{ target.zig, slot.slot, slot.tramp }));
+        // Async slots are queues, not optionals: "no callback" is an empty
+        // queue (checked after the pending fill has run, before the call).
+        const cond: []const u8 = if (slot.async)
+            try std.fmt.allocPrint(a, "{s}.items.len > 0", .{slot.slot})
+        else
+            try std.fmt.allocPrint(a, "{s} != null", .{slot.slot});
+        return @as(?[]const u8, try std.fmt.allocPrint(a, "@as({s}, if ({s}) {s} else null)", .{ target.zig, cond, slot.tramp }));
     }
     return slot.tramp;
 }

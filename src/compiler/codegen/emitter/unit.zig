@@ -479,13 +479,43 @@ fn emitCCallbackClosureSlots(self: *Emitter) !void {
             const inner = if (std.mem.startsWith(u8, slot.slot_zig, "?")) slot.slot_zig[1..] else slot.slot_zig;
             try self.writer.print("var {s}: std.ArrayList({s}) = .empty;\n", .{ slot.slot, inner });
             try self.writer.print("var {s}_mtx: std.atomic.Mutex = .unlocked;\n", .{slot.slot});
-            try self.writer.print("fn {s}() callconv(.c) void {{\n", .{slot.tramp});
-            try self.writer.writeAll("    const ctx = rt.test_runner.active_ctx orelse return;\n");
+            // The trampoline must match the C callback signature exactly —
+            // parameterized `@task(X): R` parameters forward their C
+            // arguments (and produce the return value) just like the
+            // synchronous trampoline below; only the storage differs
+            // (a locked queue instead of a single slot).
+            try self.writer.print("fn {s}(", .{slot.tramp});
+            for (slot.params.items, 0..) |p_zig, i| {
+                if (i > 0) try self.writer.writeAll(", ");
+                try self.writer.print("arg_{d}: {s}", .{ i, p_zig });
+            }
+            try self.writer.print(") callconv(.c) {s} {{\n", .{slot.ret_zig});
+            try self.writer.writeAll("    const ctx = rt.test_runner.active_ctx orelse ");
+            const fallback: ?[]const u8 = if (std.mem.eql(u8, slot.ret_zig, "void")) null else try zeroValue(self, slot.ret);
+            if (fallback) |fb| {
+                try self.writer.print("return {s};\n", .{fb});
+            } else {
+                try self.writer.writeAll("return;\n");
+            }
             try self.writer.writeAll("    while (!");
             try self.writer.print("{s}_mtx.tryLock()) std.Thread.yield() catch {{}};\n", .{slot.slot});
             try self.writer.print("    const cb = if ({s}.items.len > 0) {s}.orderedRemove(0) else null;\n", .{ slot.slot, slot.slot });
             try self.writer.print("    {s}_mtx.unlock();\n", .{slot.slot});
-            try self.writer.writeAll("    if (cb) |c| c.call(ctx, c.env) catch {};\n}\n\n");
+            if (fallback) |fb| {
+                try self.writer.writeAll("    if (cb) |c| return c.call(ctx, c.env");
+                for (slot.params.items, 0..) |_, i| {
+                    try self.writer.print(", arg_{d}", .{i});
+                }
+                try self.writer.print(") catch {s};\n", .{fb});
+                try self.writer.print("    return {s};\n", .{fb});
+            } else {
+                try self.writer.writeAll("    if (cb) |c| c.call(ctx, c.env");
+                for (slot.params.items, 0..) |_, i| {
+                    try self.writer.print(", arg_{d}", .{i});
+                }
+                try self.writer.writeAll(") catch {};\n");
+            }
+            try self.writer.writeAll("}\n\n");
             continue;
         }
         try self.writer.print("var {s}: {s} = null;\n", .{ slot.slot, slot.slot_zig });
