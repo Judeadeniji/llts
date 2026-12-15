@@ -641,7 +641,7 @@ fn kindDiscrimFact(
     const ename = resolveVariantEnum(state, variant_node.?) orelse return false;
 
     // Build variant → struct map for the union.
-    const disp = try ir.displayTypeAlloc(ta.allocator, &state.decls, peeled);
+    const disp = try ir.displayTypeQualifiedAlloc(ta.allocator, &state.decls, peeled);
     var info = (try from_ast.discrimVariantMap(state, ta.allocator, disp)) orelse return false;
     defer info.map.deinit();
 
@@ -873,7 +873,7 @@ fn inferRhsType(
             // `User { … }` → `User` (resolveStructName never emits diagnostics).
             if (si.type_expr) |te| {
                 if (from_ast.resolveStructName(state, te)) |sn| {
-                    const sid = state.structDeclId(sn) catch return ir.TUnknown;
+                    const sid = state.structIdByName(sn) orelse (state.structDeclId(sn) catch return ir.TUnknown);
                     return .{ .struct_ = sid };
                 }
             }
@@ -1053,7 +1053,7 @@ pub fn analyze(
                         if (cur.get(sn)) |subj_t| {
                             const peeled = ir.peelDefined(subj_t);
                             if (peeled == .union_) {
-                                const disp = try ir.displayTypeAlloc(ta.allocator, &state.decls, peeled);
+                                const disp = try ir.displayTypeQualifiedAlloc(ta.allocator, &state.decls, peeled);
                                 if (try from_ast.discrimVariantMap(state, ta.allocator, disp)) |found| {
                                     var info = found;
                                     defer info.map.deinit();

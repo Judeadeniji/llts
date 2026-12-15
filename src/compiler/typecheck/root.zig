@@ -59,8 +59,8 @@ pub fn typeOfConstValue(state: *state_mod.CompilerState, ta: ir.TypeAlloc, val: 
             return try ta.tupleType(types);
         },
         .struct_val => |s| {
-            if (state.structDefByName(s.type_name)) |_| {
-                return ir.Type{ .struct_ = try state.structDeclId(s.type_name) };
+            if (state.structIdByName(s.type_name)) |sid| {
+                return ir.Type{ .struct_ = sid };
             }
             var fields = try ta.allocator.alloc(ir.ShapeField, s.fields.count());
             var it = s.fields.iterator();
@@ -1723,7 +1723,7 @@ fn kindSwitchNarrowing(
     var obj_t = env.lookup(subject) orelse return null;
     if (obj_t == .defined) obj_t = obj_t.defined.underlying.*;
     if (obj_t != .union_) return null;
-    const disp = try ownDisplay(state, obj_t);
+    const disp = try ownDisplayQualified(state, obj_t);
     const info = (try from_ast.discrimVariantMap(state, state.allocator, disp)) orelse return null;
     return .{ .subject = subject, .enum_name = info.enum_name, .map = info.map };
 }
@@ -1791,7 +1791,7 @@ fn resolveMethodSelfType(
     has_annotation: bool,
     annotated: ir.Type,
 ) TypecheckError!ir.Type {
-    const sid = try state.structDeclId(struct_name);
+    const sid = state.structIdByName(struct_name) orelse try state.structDeclId(struct_name);
     const bare: ir.Type = .{ .struct_ = sid };
     if (!has_annotation) return try ta.ptrType(bare);
     if (annotated == .struct_ and annotated.struct_ == sid) return annotated;
@@ -2918,7 +2918,7 @@ fn inferMemberExprCore(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAl
             // Error unions (`T | error`) still allow gradual field access.
             if (ft == .unknown) {
                 const d = try ownDisplay(state, field_obj);
-                if (try from_ast.discrimVariantMap(state, state.allocator, d)) |info_owned| {
+                if (try from_ast.discrimVariantMap(state, state.allocator, try ownDisplayQualified(state, field_obj))) |info_owned| {
                     var info2 = info_owned;
                     info2.map.deinit();
                     return compiler_errors.compileFailFmt(state, "Field '{s}' is not available on all arms of '{s}' (narrow with @switch on .kind)", .{ m.property.primary.name, d });
@@ -5578,7 +5578,7 @@ fn inferStructInit(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAlloc,
     if (is_typedef) {
         return try from_ast.resolveNamedType(struct_name, state, ta);
     }
-    return .{ .struct_ = try state.structDeclId(struct_name) };
+    return .{ .struct_ = state.structIdByName(struct_name) orelse try state.structDeclId(struct_name) };
 }
 
 /// Check `{ … }` field values against a named struct's fields (and, under

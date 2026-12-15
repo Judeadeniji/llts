@@ -41,7 +41,7 @@ pub fn isSendable(state: *CompilerState, t: ir.Type, depth: u8) bool {
             // proof that it is immortal/heap rather than frame-local.
             break :blk false;
         },
-        .struct_ => |id| structSendable(state, state.declName(id), depth + 1),
+        .struct_ => |id| structSendable(state, id, depth + 1),
         .tuple => |items| blk: {
             for (items) |it| if (!isSendable(state, it, depth + 1)) break :blk false;
             break :blk true;
@@ -107,9 +107,9 @@ fn enclosureSendable(state: *CompilerState, node: *const ast.Node, depth: u8) bo
     return true;
 }
 
-fn structSendable(state: *CompilerState, name: []const u8, depth: u8) bool {
+fn structSendable(state: *CompilerState, id: state_mod.DeclId, depth: u8) bool {
     if (depth > 8) return false;
-    const sd = state.structDefByName(name) orelse return false;
+    const sd = state.structDefById(id) orelse return false;
     if (sd.field_irs.count() == 0) return true;
     var it = sd.field_irs.iterator();
     while (it.next()) |entry| {

@@ -299,17 +299,30 @@ fn emitExternFixedArg(self: *Emitter, node: *ast_mod.Node, arg: *ast_mod.Node, c
     }
 }
 
+/// Strip a leading `<module>::` binder-key prefix from a cached `@typeOf`
+/// display (defense in depth for the fallback when no IR was recorded):
+/// qualified spellings must never reach user output as a type name.
+/// Only a module-looking prefix (path characters with a `.` or `/`) is
+/// stripped, and only the first segment — nested generic arguments keep
+/// whatever form the recorder produced (the short-name pass owns that).
+fn cleanTypeOfDisplay(s: []const u8) []const u8 {
+    const idx = std.mem.indexOf(u8, s, "::") orelse return s;
+    const prefix = s[0..idx];
+    if (prefix.len == 0) return s;
+    for (prefix) |c| {
+        const ok = std.ascii.isAlphanumeric(c) or c == '_' or c == '.' or c == '/' or c == '-';
+        if (!ok) return s;
+    }
+    if (std.mem.indexOfScalar(u8, prefix, '.') == null and std.mem.indexOfScalar(u8, prefix, '/') == null) return s;
+    return s[idx + 2 ..];
+}
+
 fn emitExternFuncPtrArg(self: *Emitter, node: *ast_mod.Node, arg: *ast_mod.Node, ct: state_mod.CType) ![]const u8 {
     const a = self.arena.allocator();
     if (isNullLiteral(arg)) return "null";
     if (arg.* == .primary and (arg.primary.kind == .identifier or arg.primary.kind == .register)) {
         const raw_name = arg.primary.name;
-        const target_fn: ?[]const u8 = if (self.state.hasFuncExact(raw_name))
-            raw_name
-        else if (self.state.fn_aliases.get(raw_name)) |aliased|
-            aliased
-        else
-            null;
+        const target_fn: ?[]const u8 = self.staticFnKeyForName(raw_name);
         if (target_fn) |fn_name| {
             try self.c_callbacks_needed.put(fn_name, {});
             const zig_fn = try self.fnName(fn_name);
@@ -415,12 +428,7 @@ fn emitExternVararg(self: *Emitter, node: *ast_mod.Node, arg: *ast_mod.Node) ![]
         .func => {
             if (arg.* == .primary and (arg.primary.kind == .identifier or arg.primary.kind == .register)) {
                 const raw_name = arg.primary.name;
-                const target_fn: ?[]const u8 = if (self.state.hasFuncExact(raw_name))
-                    raw_name
-                else if (self.state.fn_aliases.get(raw_name)) |aliased|
-                    aliased
-                else
-                    null;
+                const target_fn: ?[]const u8 = self.staticFnKeyForName(raw_name);
                 if (target_fn) |fn_name| {
                     try self.c_callbacks_needed.put(fn_name, {});
                     const zig_fn = try self.fnName(fn_name);
@@ -582,7 +590,7 @@ pub fn emitCall(self: *Emitter, node: *ast_mod.Node, c: *const ast_mod.Call) any
             const disp = if (self.recordedType(node)) |t|
                 try ir.displayTypeAlloc(a, &self.state.decls, t)
             else
-                self.state.type_of_results.get(node) orelse "unknown";
+                cleanTypeOfDisplay(self.state.type_of_results.get(node) orelse "unknown");
             return self.zigString(disp);
         }
         if (std.mem.eql(u8, intrinsic, "@targetArch")) {
@@ -2349,12 +2357,7 @@ fn emitValueCoercedFrom(self: *Emitter, node: *ast_mod.Node, src_override: ?ValT
         if (target.payload != null and std.mem.indexOf(u8, target.payload.?.zig, "callconv(.c)") != null) {
             if (node.* == .primary and (node.primary.kind == .identifier or node.primary.kind == .register)) {
                 const raw_name = node.primary.name;
-                const target_fn: ?[]const u8 = if (self.state.hasFuncExact(raw_name))
-                    raw_name
-                else if (self.state.fn_aliases.get(raw_name)) |aliased|
-                    aliased
-                else
-                    null;
+                const target_fn: ?[]const u8 = self.staticFnKeyForName(raw_name);
                 if (target_fn) |fn_name| {
                     try self.c_callbacks_needed.put(fn_name, {});
                     const zig_fn = try self.fnName(fn_name);

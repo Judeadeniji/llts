@@ -504,8 +504,9 @@ fn missingTypeArgs(state: *state_mod.CompilerState, name: []const u8) FromAstErr
 
 pub fn resolveNamedType(name: []const u8, state: ?*state_mod.CompilerState, ta: ir.TypeAlloc) FromAstError!ir.Type {
     if (state) |st| {
-        const t = try ir.namedType(&st.decls, name);
-        if (t != .struct_) return t;
+        // Probe without interning: `namedType` would mint a def-less twin
+        // under the short spelling alongside the canonical declaration.
+        if (ir.namedTypeScalar(name)) |t| return t;
         if (st.hasTypedefExact(name)) {
             return try resolveTypedef(st, ta, name, null);
         }
@@ -810,8 +811,9 @@ pub fn parseDisplayType(
             .not_found => {},
         }
         // Builtins / widths before struct table (`string` is also a layout struct).
-        const builtin = try ir.namedType(&st.decls, s);
-        if (builtin != .struct_) return builtin;
+        // Non-interning probe (see `resolveNamedType`): scalars return here,
+        // everything else falls through to scoped declaration resolution.
+        if (ir.namedTypeScalar(s)) |builtin| return builtin;
         if (std.mem.lastIndexOfScalar(u8, s, '.')) |dot| {
             const ename = s[0..dot];
             const vname = s[dot + 1 ..];

@@ -670,20 +670,10 @@ pub const CompilerState = struct {
         return ext.kind == .data;
     }
 
-    /// Intern the identity of the struct declared under `name`. Never parsed
-    /// out of a type spelling: the declaration sites are the only callers.
-    pub fn structId(self: *CompilerState, name: []const u8) std.mem.Allocator.Error!StructId {
-        // Prefer existing .struct_instance (instantiated generic) over .struct_t,
-        // ensuring one canonical id per binder name.
-        if (self.decls.lookup(.struct_instance, name)) |id| return id;
-        if (self.decls.lookup(.struct_t, name)) |id| return id;
-        return self.decls.intern(.struct_t, name, null);
-    }
-
     /// Identity of the declaration `(kind, name)`, interned on first sight.
     /// Registration/binding sites only — analyses must not mint identities
-    /// from spellings they merely encounter. (Phase A populates this from
-    /// `structId()`; phases B–D move the remaining kinds here.)
+    /// from spellings they merely encounter (see `structDeclId` below and
+    /// the def-aware `structIdByName` for resolution sites).
     pub fn declIdFor(self: *CompilerState, kind: DeclKind, name: []const u8) !DeclId {
         return self.decls.intern(kind, name, null);
     }
@@ -1527,7 +1517,7 @@ fn putStruct(state: *CompilerState, name: []const u8, fields: []const struct { [
         try specs.append(state.allocator, .{ .name = f[0], .type_name = f[1] });
     }
     const laid = try layout.layoutFields(state.allocator, specs.items);
-    const sid = try state.structId(name);
+    const sid = try state.structDeclId(name);
     try state.structs.put(sid, .{ .id = sid, .name = name, .size = laid.size, .offsets = laid.offsets, .types = types, .field_irs = field_irs });
 }
 

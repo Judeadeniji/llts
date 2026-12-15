@@ -65,7 +65,7 @@ pub fn compileStruct(state: *CompilerState, s: *const ast.StructDecl, origin: ?*
         });
     }
     const laid = try layout.layoutFieldsWithState(state, state.allocator, field_list.items);
-    const sid0 = try state.structId(s.name);
+    const sid0 = try state.structDeclId(s.name);
     if (state.structs.fetchRemove(sid0)) |kv| {
         var old = kv.value;
         old.offsets.deinit();

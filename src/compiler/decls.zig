@@ -35,15 +35,6 @@ pub const DeclKind = enum {
     error_variant,
 };
 
-/// Internal semantic facts recorded on a declaration. Capabilities and
-/// effects are *not* declaration flags: they come from language types
-/// (`@task` escaping parameters, `Shared` handles, `sendable` constraints)
-/// so any package gets them equally. This table only records compiler
-/// bookkeeping facts, read by analyses through `DeclId`.
-pub const DeclFlags = packed struct {
-    is_entry: bool = false,
-};
-
 pub const Decl = struct {
     id: DeclId,
     kind: DeclKind,
@@ -59,7 +50,6 @@ pub const Decl = struct {
     /// declarations). Analyses that need the originating declaration follow
     /// this link.
     template: ?DeclId = null,
-    flags: DeclFlags = .{},
 };
 
 /// Interning table of declarations. `Decl` records are arena-allocated one
@@ -141,10 +131,6 @@ pub const DeclTable = struct {
         return self.by_key.get(key);
     }
 
-    pub fn setFlags(self: *DeclTable, id: DeclId, flags: DeclFlags) void {
-        if (self.get(id)) |d| d.flags = flags;
-    }
-
     /// Display name for an identity; empty for unknown ids.
     pub fn displayName(self: *const DeclTable, id: DeclId) []const u8 {
         const d = self.get(id) orelse return "";
@@ -176,11 +162,9 @@ test "DeclTable instance inherits through template link" {
     defer table.deinit();
 
     const tmpl = try table.intern(.struct_t, "chanpkg::Queue", null);
-    table.setFlags(tmpl, .{ .is_entry = true });
     const inst = try table.intern(.struct_instance, "chanpkg::Queue(i64)", null);
     table.setTemplate(inst, tmpl);
 
     const d = table.get(inst).?;
     try std.testing.expectEqual(tmpl, d.template.?);
-    try std.testing.expect(table.get(d.template.?).?.flags.is_entry);
 }

@@ -1042,6 +1042,18 @@ pub const Emitter = struct {
         return null;
     }
 
+    /// Static function key for a bare primary name used as a function
+    /// value: a devirtualized local alias resolves through its binding,
+    /// a real local binding (parameter/local/capture holding a closure)
+    /// shadows the program-wide name tables entirely, and only an
+    /// unshadowed name may fall back to `hasFuncExact` / `fn_aliases`.
+    pub fn staticFnKeyForName(self: *Emitter, name: []const u8) ?[]const u8 {
+        if (self.localFnKey(name)) |k| return k;
+        if (self.bindingShadowsName(name)) return null;
+        if (self.state.hasFuncExact(name)) return name;
+        return self.state.fn_aliases.get(name);
+    }
+
     /// True when the outermost name in a static path is a runtime value
     /// binding (local or global), which therefore shadows any module alias a
     /// different module registered under the same bare key.
@@ -1109,10 +1121,7 @@ pub const Emitter = struct {
     /// Used to materialize / coerce first-class function values from modules.
     pub fn resolveStaticFunctionKey(self: *Emitter, node: *ast_mod.Node) ?[]const u8 {
         if (node.* == .primary and (node.primary.kind == .identifier or node.primary.kind == .register)) {
-            const n = node.primary.name;
-            if (self.state.hasFuncExact(n)) return n;
-            if (self.state.fn_aliases.get(n)) |aliased| return aliased;
-            return null;
+            return self.staticFnKeyForName(node.primary.name);
         }
         if ((path_mod.tryResolveStaticPath(self.state, node) catch null)) |key| {
             if (self.state.hasFuncExact(key)) return key;

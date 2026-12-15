@@ -240,7 +240,7 @@ fn registerStructNames(state: *state_mod.CompilerState, doc: *ast.Document) !voi
                 try generics.registerStructTemplate(state, s);
                 continue;
             }
-            const node_sid = try state.structId(s.struct_decl.name);
+            const node_sid = try state.structDeclId(s.struct_decl.name);
             try state.struct_nodes.put(node_sid, s);
             // A module can be parsed again after its declarations were already
             // laid out (import order interleaves parsing and compilation). Keep
@@ -249,7 +249,7 @@ fn registerStructNames(state: *state_mod.CompilerState, doc: *ast.Document) !voi
             if (state.structDefByName(s.struct_decl.name)) |existing| {
                 if (existing.field_names.len > 0 or existing.size > 0) continue;
             }
-            const sid = try state.structId(s.struct_decl.name);
+            const sid = try state.structDeclId(s.struct_decl.name);
             try state.structs.put(sid, .{
                 .name = s.struct_decl.name,
                 .id = sid,
