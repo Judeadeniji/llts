@@ -3131,7 +3131,7 @@ fn inferAssignmentExpr(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAl
         // the variable (`x = null` inside `if (x != null)`).
         if (env.lookupDeclared(a.left.primary.name)) |existing| {
             try requireAssignFrom(state, val, existing, "assignment", a.right);
-            if (ir.isEscapingFunc(existing)) {
+            if (ir.unionContainsEscapingFunc(existing)) {
                 try validateEscapingTaskArg(state, env, a.right, val);
             }
             assigned_ty = existing;
@@ -3162,7 +3162,7 @@ fn inferAssignmentExpr(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAl
                         return compiler_errors.compileFailFmt(state, "Tuple field .{s} out of range (len {d})", .{ mem.property.primary.name, field_obj.tuple.len });
                     }
                     try requireAssignFrom(state, val, field_obj.tuple[@intCast(ci)], "assignment to tuple field", a.right);
-                    if (ir.isEscapingFunc(field_obj.tuple[@intCast(ci)])) {
+                    if (ir.unionContainsEscapingFunc(field_obj.tuple[@intCast(ci)])) {
                         try validateEscapingTaskArg(state, env, a.right, val);
                     }
                     assigned_ty = field_obj.tuple[@intCast(ci)];
@@ -3177,7 +3177,7 @@ fn inferAssignmentExpr(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAl
                         }
                     }
                     try requireAssignFrom(state, val, field_obj.array.elem.*, "assignment to array element", a.right);
-                    if (ir.isEscapingFunc(field_obj.array.elem.*)) {
+                    if (ir.unionContainsEscapingFunc(field_obj.array.elem.*)) {
                         try validateEscapingTaskArg(state, env, a.right, val);
                     }
                     assigned_ty = field_obj.array.elem.*;
@@ -3201,7 +3201,7 @@ fn inferAssignmentExpr(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAl
                         if (try resolveModuleMemberType(state, ta, mod_path, mem.property.primary.name)) |mt| {
                             try recordExprType(state, a.left, mt);
                             try requireAssignFrom(state, val, mt, "assignment to field", a.right);
-                            if (ir.isEscapingFunc(mt)) {
+                            if (ir.unionContainsEscapingFunc(mt)) {
                                 try validateEscapingTaskArg(state, env, a.right, val);
                             }
                             assigned_ty = mt;
@@ -3243,7 +3243,7 @@ fn inferAssignmentExpr(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAl
                     noteFieldTypeDecl(state, sname, mem.property.primary.name, ft);
                     return err;
                 };
-                if (ir.isEscapingFunc(ft)) {
+                if (ir.unionContainsEscapingFunc(ft)) {
                     try validateEscapingTaskArg(state, env, a.right, val);
                 }
                 assigned_ty = ft;
@@ -3265,7 +3265,7 @@ fn inferAssignmentExpr(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAl
                 };
                 try recordExprType(state, a.left, field_type);
                 try requireAssignFrom(state, val, field_type, "assignment to field", a.right);
-                if (ir.isEscapingFunc(field_type)) {
+                if (ir.unionContainsEscapingFunc(field_type)) {
                     try validateEscapingTaskArg(state, env, a.right, val);
                 }
                 assigned_ty = field_type;
@@ -3297,7 +3297,7 @@ fn inferAssignmentExpr(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAl
             // (hover) and codegen can resolve the assignment target.
             try recordExprType(state, a.left, obj_t.array.elem.*);
             try requireAssignFrom(state, val, obj_t.array.elem.*, "assignment to index", a.right);
-            if (ir.isEscapingFunc(obj_t.array.elem.*)) {
+            if (ir.unionContainsEscapingFunc(obj_t.array.elem.*)) {
                 try validateEscapingTaskArg(state, env, a.right, val);
             }
             assigned_ty = obj_t.array.elem.*;
@@ -3309,7 +3309,7 @@ fn inferAssignmentExpr(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAl
                 const elem_t = obj_t.tuple[@intCast(ci)];
                 try recordExprType(state, a.left, elem_t);
                 try requireAssignFrom(state, val, elem_t, "assignment to tuple index", a.right);
-                if (ir.isEscapingFunc(elem_t)) {
+                if (ir.unionContainsEscapingFunc(elem_t)) {
                     try validateEscapingTaskArg(state, env, a.right, val);
                 }
                 assigned_ty = elem_t;
@@ -3326,7 +3326,7 @@ fn inferAssignmentExpr(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAl
             const pointee = peeled.ptr.*;
             try recordExprType(state, a.left, pointee);
             try requireAssignFrom(state, val, pointee, "assignment through pointer", a.right);
-            if (ir.isEscapingFunc(pointee)) {
+            if (ir.unionContainsEscapingFunc(pointee)) {
                 try validateEscapingTaskArg(state, env, a.right, val);
             }
             assigned_ty = pointee;
@@ -4379,18 +4379,34 @@ fn validateTaskCaptures(
     fail_message: []const u8,
 ) TypecheckError!void {
     if (ir.involvesUnknown(arg_type)) return;
-    // A value already typed `@task` was vetted where it was created (its
-    // environment is immortal by construction); forwarding it needs no
-    // re-check. This is what lets a wrapper pass its `@task` parameter on.
-    const peeled = ir.peelDefined(arg_type);
-    if (peeled == .func and peeled.func.escaping) return;
+    // `null` carries no closure, so there is nothing to validate.
+    if (arg.* == .literal and arg.literal.literal_type == .null) return;
+    // A value already typed `@task` (or `?@task`) was vetted where it was
+    // created (its environment is immortal by construction); forwarding it
+    // needs no re-check. This is what lets a wrapper pass its `@task`
+    // parameter on.
+    if (ir.escapingOrNullOnly(arg_type)) return;
+    // A value whose type cannot hold a function at all (a plain data arm of
+    // the slot's union) carries no closure to validate.
+    if (!ir.typeContainsFunc(arg_type)) return;
     // A bare reference to a top-level function is not a closure: it has no
     // captured environment, so there is nothing to send. Anything else (a
     // closure literal or a value that could hold one) goes through the capture
     // check, where a non-literal value is conservatively rejected.
-    const named_fn = switch (arg.*) {
-        .primary => |p| state.hasFuncExact(p.name) and !env.isLocalBinding(p.name),
-        else => false,
+    const named_fn = blk: {
+        if (arg.* == .primary) {
+            break :blk state.hasFuncExact(arg.primary.name) and !env.isLocalBinding(arg.primary.name);
+        }
+        // Module-qualified static function (`mod.worker`): exempt when the
+        // path resolves to a registered function and the root of the path
+        // is not a local binding shadowing the module alias.
+        if (path.tryResolveStaticPath(state, arg) catch null) |p| {
+            var root = arg;
+            while (root.* == .member) root = root.member.object;
+            if (root.* == .primary and env.isLocalBinding(root.primary.name)) break :blk false;
+            break :blk state.hasFuncExact(p);
+        }
+        break :blk false;
     };
     if (!named_fn and !sendability.isSpawnArgSendable(state, arg, arg_type, 0)) {
         return compiler_errors.compileFailFmt(state, "{s}", .{fail_message});
@@ -4697,7 +4713,7 @@ fn inferCall(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAlloc, call_
                         arg_failed = true;
                         noteFnDecl(state, name.?, "'{s}' is declared here", .{name.?});
                     }
-                    if (ir.isEscapingFunc(params.items[i + self_skip])) {
+                    if (ir.unionContainsEscapingFunc(params.items[i + self_skip])) {
                         validateEscapingTaskArg(state, env, c.args[i], at.ty) catch {
                             arg_failed = true;
                         };
@@ -4758,7 +4774,7 @@ fn inferCall(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAlloc, call_
                         arg_failed = true;
                         noteFnDecl(state, name.?, "'{s}' is declared here", .{name.?});
                     }
-                    if (ir.isEscapingFunc(params.items[i])) {
+                    if (ir.unionContainsEscapingFunc(params.items[i])) {
                         validateEscapingTaskArg(state, env, c.args[i], at.ty) catch {
                             arg_failed = true;
                         };
@@ -4993,15 +5009,19 @@ fn inferTypeArgsFromValues(
                 requires_sendable = generics.paramRequiresSendable(tp);
             }
         }
-        if (!is_type_param or bound.contains(pname)) continue;
+        if (!is_type_param) continue;
         const t = try inferExpr(state, env, ta, a);
+        // Every argument bound to a sendable type parameter is checked,
+        // not just the one that first binds it: a later runtime string must
+        // not ride through on an earlier string literal's exception.
+        if (requires_sendable and !ir.involvesUnknown(t) and !sendability.isSendableNode(state, a, t, 0, env.isLocalBinding(if (a.* == .primary) a.primary.name else ""))) {
+            const d = try ownDisplay(state, t);
+            return compiler_errors.compileFailFmt(state, "Type argument '{s}' of '{s}' must be sendable, got '{s}'", .{ pname, shown, d });
+        }
+        if (bound.contains(pname)) continue;
         if (ir.involvesUnknown(t)) {
             noteDiag(state, a);
             return compiler_errors.compileFailFmt(state, "Cannot infer type argument '{s}' of '{s}': the argument's type is unknown", .{ pname, shown });
-        }
-        if (requires_sendable and !sendability.isSendableNode(state, a, t, 0, env.isLocalBinding(if (a.* == .primary) a.primary.name else ""))) {
-            const d = try ownDisplay(state, t);
-            return compiler_errors.compileFailFmt(state, "Type argument '{s}' of '{s}' must be sendable, got '{s}'", .{ pname, shown, d });
         }
         try bound.put(pname, .{
             .qualified = try ownDisplayQualified(state, t),
@@ -5336,7 +5356,7 @@ fn inferGenericCall(
                 arg_failed = true;
                 noteFnDecl(state, inst, "'{s}' is declared here", .{ir.cleanTypeName(name)});
             }
-            if (ir.isEscapingFunc(params.items[i + offset])) {
+            if (ir.unionContainsEscapingFunc(params.items[i + offset])) {
                 validateEscapingTaskArg(state, env, a, at.ty) catch {
                     arg_failed = true;
                 };
@@ -5386,7 +5406,7 @@ fn checkFuncValueCall(
         var ctx_buf: [96]u8 = undefined;
         const ctx = std.fmt.bufPrint(&ctx_buf, "argument {d}", .{i + 1}) catch "argument";
         try requireAssignFrom(state, at, f.params[i], ctx, c.args[i]);
-        if (ir.isEscapingFunc(f.params[i])) {
+        if (ir.unionContainsEscapingFunc(f.params[i])) {
             try validateEscapingTaskArg(state, env, c.args[i], at);
         }
     }
@@ -5642,7 +5662,7 @@ fn checkInitAgainstStruct(
             noteFieldTypeDecl(state, struct_name, field.name, expected);
             failed = true;
         }
-        if (ir.isEscapingFunc(expected)) {
+        if (ir.unionContainsEscapingFunc(expected)) {
             validateEscapingTaskArg(state, env, field.value, got) catch {
                 failed = true;
             };
@@ -5752,7 +5772,7 @@ fn checkInitAgainstShape(
         var ctx_buf: [128]u8 = undefined;
         const ctx = std.fmt.bufPrint(&ctx_buf, "Field '{s}' of '{s}'", .{ field.name, display }) catch "Field";
         try requireAssignFrom(state, got, exp, ctx, field.value);
-        if (ir.isEscapingFunc(exp)) {
+        if (ir.unionContainsEscapingFunc(exp)) {
             try validateEscapingTaskArg(state, env, field.value, got);
         }
     }
@@ -5929,7 +5949,7 @@ fn checkStmt(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAlloc, node:
                             for (al.elements) |el| {
                                 const elem_type = try inferExpr(state, env, ta, el);
                                 try requireAssignAt(state, elem_type, exp.array.elem.*, ctx, d.loc, el);
-                                if (ir.isEscapingFunc(exp.array.elem.*)) {
+                                if (ir.unionContainsEscapingFunc(exp.array.elem.*)) {
                                     try validateEscapingTaskArg(state, env, el, elem_type);
                                 }
                             }
@@ -5938,7 +5958,7 @@ fn checkStmt(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAlloc, node:
                     }
                 }
                 if (!contextually_typed) try requireAssignAt(state, value_type, annot, ctx, d.loc, d.value);
-                if (ir.isEscapingFunc(annot)) {
+                if (ir.unionContainsEscapingFunc(annot)) {
                     try validateEscapingTaskArg(state, env, d.value, value_type);
                 }
                 // Contextual typing: initializer / uses see the annotation width for codegen,
@@ -5960,7 +5980,7 @@ fn checkStmt(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAlloc, node:
                 // rebinding a name previously declared `@task` is a store
                 // into an escaping slot, exactly like an annotated decl.
                 if (env.lookupDeclared(d.name)) |prev| {
-                    if (ir.isEscapingFunc(prev)) {
+                    if (ir.unionContainsEscapingFunc(prev)) {
                         try validateEscapingTaskArg(state, env, d.value, value_type);
                     }
                 }
@@ -6085,7 +6105,7 @@ fn checkStmt(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAlloc, node:
                         noteDeclaredReturn(state, env, er);
                         return err;
                     };
-                    if (ir.isEscapingFunc(er)) {
+                    if (ir.unionContainsEscapingFunc(er)) {
                         try validateEscapingTaskArg(state, env, v, t);
                     }
                 } else {

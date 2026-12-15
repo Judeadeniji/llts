@@ -1067,6 +1067,12 @@ pub fn typecheckCast(state: *CompilerState, env: *typecheck_root.Env, ta: ir.Typ
     const target = try from_ast.typeFromAst(type_node, state, ta);
     const src = try typecheck_root.inferExpr(state, env, ta, value);
     try checkAsCast(state, src, target, value);
+    // A cast that manufactures an escaping `@task` type from a plain `@func`
+    // value must not skip capture validation: the value is flowing into an
+    // escaping slot here (already-`@task` values are exempt inside).
+    if (ir.unionContainsEscapingFunc(target)) {
+        try typecheck_root.validateEscapingTaskArg(state, env, value, src);
+    }
     // An untyped numeric is display-equal to its default (`@as(i64, 1)` reports
     // i64) but the cast still pins the value's type, so it is not redundant.
     if (!ir.involvesUnknown(src) and !ir.involvesUnknown(target) and !ir.isUntypedNumeric(src) and isSameExactType(src, target)) {

@@ -87,7 +87,8 @@ pub fn isSendableNode(state: *CompilerState, node: *const ast.Node, t: ir.Type, 
 /// environment; the type alone does not name the capture types, so inspect the
 /// registered closure literal when we have one.
 pub fn isSpawnArgSendable(state: *CompilerState, node: *const ast.Node, t: ir.Type, depth: u8) bool {
-    if (ir.peelDefined(t) != .func) return false;
+    const peeled = ir.peelDefined(t);
+    if (peeled != .func and peeled != .union_) return false;
     if (node.* != .function_decl) {
         // A closure held in a variable could carry arbitrary captures. Without
         // a resolved literal we cannot prove the environment is sendable.

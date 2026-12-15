@@ -238,6 +238,67 @@ pub fn isEscapingFunc(t: Type) bool {
     return false;
 }
 
+/// True when `t` is, or (through `@type` wrappers and union arms) contains,
+/// an escaping `@task` function type: a value of this type may be invoked
+/// as a task, so capture validation must run wherever a value flows into a
+/// slot of this type. Descends unions only — aggregate slots (`[N]@task`,
+/// shape fields) are validated element-wise at their own gates.
+pub fn unionContainsEscapingFunc(t: Type) bool {
+    return unionContainsEscapingFuncRec(t, 0);
+}
+
+fn unionContainsEscapingFuncRec(t: Type, depth: u8) bool {
+    if (depth > 32) return false;
+    return switch (peelDefined(t)) {
+        .func => |f| f.escaping,
+        .union_ => |arms| blk: {
+            for (arms) |arm| if (unionContainsEscapingFuncRec(arm, depth + 1)) break :blk true;
+            break :blk false;
+        },
+        else => false,
+    };
+}
+
+/// True when `t` is, or (through `@type` wrappers and union arms)
+/// contains, a function type at all: values of such a type may hold a
+/// closure whose captures need checking. Plain data arms of a union slot
+/// (e.g. the `i64` in `@task(): void | i64`) are not functions.
+pub fn typeContainsFunc(t: Type) bool {
+    return typeContainsFuncRec(t, 0);
+}
+
+fn typeContainsFuncRec(t: Type, depth: u8) bool {
+    if (depth > 32) return false;
+    return switch (peelDefined(t)) {
+        .func => true,
+        .union_ => |arms| blk: {
+            for (arms) |arm| if (typeContainsFuncRec(arm, depth + 1)) break :blk true;
+            break :blk false;
+        },
+        else => false,
+    };
+}
+
+/// True when every value of `t` is either null or an escaping `@task`
+/// function: such values were capture-validated when they were created, so
+/// forwarding them into another escaping slot needs no re-check.
+pub fn escapingOrNullOnly(t: Type) bool {
+    return escapingOrNullOnlyRec(t, 0);
+}
+
+fn escapingOrNullOnlyRec(t: Type, depth: u8) bool {
+    if (depth > 32) return false;
+    const p = peelDefined(t);
+    if (p == .null) return true;
+    if (p == .func) return p.func.escaping;
+    if (optionalPayload(p)) |payload| return escapingOrNullOnlyRec(payload, depth + 1);
+    if (p == .union_) {
+        for (p.union_) |arm| if (!escapingOrNullOnlyRec(arm, depth + 1)) return false;
+        return true;
+    }
+    return false;
+}
+
 /// True when a value carries no frame/immortal reference: scalars and literal
 /// singletons. Aggregates, slices, pointers, and closures do. Shared by the
 /// allocation facts and the emitter's loop-watermark decision.
@@ -945,10 +1006,12 @@ pub fn isSubtype(a: Type, b: Type) bool {
             else => false,
         },
         .func => |bf| switch (a) {
-            // `@func` and `@task` are mutually assignable: escaping is a
-            // demand on the *creation* site (env lifetime + captures),
-            // checked where a value flows into an escaping parameter, not
-            // a property that distinguishes function values afterwards.
+            // `@func` and `@task` are mutually assignable at the top level:
+            // escaping is a demand on the *creation* site (env lifetime +
+            // captures), checked where a value flows into an escaping slot.
+            // Parameter positions are the exception (see `funcSubtype`):
+            // weakening an inner `@task` demand to `@func` would launder
+            // unvalidated closures past every call-site gate.
             .func => |af| funcSubtype(af, bf),
             .union_ => |arms| subtypeAll(arms, b),
             .defined => false,
@@ -1050,6 +1113,11 @@ fn funcSubtype(a: anytype, b: anytype) bool {
     if (a.params.len != b.params.len) return false;
     if (!isSubtype(a.ret.*, b.ret.*)) return false;
     for (a.params, b.params) |ap, bp| {
+        // A parameter position must not weaken an escaping demand: if the
+        // supplied function demands `@task` but the expected type only
+        // promises `@func`, values the caller passes are checked against
+        // the weakened type and never capture-validated.
+        if (unionContainsEscapingFunc(ap) and !unionContainsEscapingFunc(bp)) return false;
         if (!isSubtype(bp, ap)) return false;
     }
     return true;
