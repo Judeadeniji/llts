@@ -4466,7 +4466,14 @@ fn inferCall(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAlloc, call_
     // its type IR is not recorded (e.g. non-zeroable element types).
     const local_receiver_method = c.callee.* == .member and c.callee.member.object.* == .primary and
         env.isLocalBinding(c.callee.member.object.primary.name);
-    if (!local_receiver_method) {
+    // A primary callee bound in the local environment (parameter, local,
+    // capture) is a function-value call. It must not be resolved through
+    // the program-wide `fn_aliases` table, where an unrelated same-named
+    // local alias in another function would hijack it; without this guard
+    // the outcome depends on typecheck order across modules. Declared
+    // functions are not env bindings, so they are unaffected.
+    const shadowed_primary = c.callee.* == .primary and env.lookup(c.callee.primary.name) != null;
+    if (!local_receiver_method and !shadowed_primary) {
     if (resolveCalleeName(state, c)) |callee_name| {
         if (c.callee.* == .member and c.callee.member.property.* == .primary) {
             const mem = &c.callee.member;
@@ -4578,7 +4585,7 @@ fn inferCall(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAlloc, call_
 
     const method = try resolveMethodCallee(state, env, ta, c);
     if (method) |m| try noteInstanceMethodUse(state, m.name);
-    const name: ?[]const u8 = if (method) |m| m.name else if (local_receiver_method) null else resolveCalleeName(state, c);
+    const name: ?[]const u8 = if (method) |m| m.name else if (local_receiver_method or shadowed_primary) null else resolveCalleeName(state, c);
 
     // Generic struct method: `box.get(i64)`. The receiver is an implicit
     // leading argument of the instance, not one of `c.args`.

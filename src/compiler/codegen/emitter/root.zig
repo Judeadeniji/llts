@@ -1018,6 +1018,30 @@ pub const Emitter = struct {
         return null;
     }
 
+    /// True when `name` resolves to a real value binding in the current
+    /// scope chain (parameter, local, closure capture, or module-level
+    /// value) that holds a closure at runtime, in which case name-table
+    /// resolutions (`hasFuncExact`, `fn_aliases`) must not override it:
+    /// those tables are keyed by bare name across the whole program, so an
+    /// unrelated same-named alias in another function would hijack the
+    /// reference. Devirtualized alias bindings (`fn_key != null`, e.g.
+    /// `$f = add;`) are not shadows — they resolve through `localFnKey`.
+    pub fn bindingShadowsName(self: *Emitter, name: []const u8) bool {
+        if (self.lookupBindingOptional(name)) |b| return b.fn_key == null;
+        if (self.globals.get(name)) |g| return g.fn_key == null;
+        return false;
+    }
+
+    /// The devirtualized target of the binding `name` resolves to in the
+    /// current scope chain (a local alias such as `$f = add;`), if any.
+    /// This is the scope-correct replacement for consulting `fn_aliases`
+    /// by bare name at a use site.
+    pub fn localFnKey(self: *Emitter, name: []const u8) ?[]const u8 {
+        if (self.lookupBindingOptional(name)) |b| return b.fn_key;
+        if (self.globals.get(name)) |g| return g.fn_key;
+        return null;
+    }
+
     /// True when the outermost name in a static path is a runtime value
     /// binding (local or global), which therefore shadows any module alias a
     /// different module registered under the same bare key.

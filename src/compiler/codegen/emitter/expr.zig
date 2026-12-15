@@ -1033,6 +1033,18 @@ pub fn emitCall(self: *Emitter, node: *ast_mod.Node, c: *const ast_mod.Call) any
         }
     }
 
+    // A primary callee bound in the local environment (parameter, local,
+    // capture, or module-level value) is a function-value call. It must
+    // never be re-resolved through the program-wide name tables below:
+    // `fn_aliases` is keyed by bare name, so an unrelated same-named local
+    // alias in another function (e.g. `$f = add;` in a test) would hijack
+    // the call and emit this site calling the wrong function entirely.
+    // Direct calls the front end vetted are already recorded in
+    // `call_targets` (consulted first); reaching the name-table fallback
+    // with a local binding means a genuine value call.
+    const callee_shadowed = c.callee.* == .primary and self.bindingShadowsName(c.callee.primary.name);
+    const callee_fn_key = if (c.callee.* == .primary) self.localFnKey(c.callee.primary.name) else null;
+
     var target_name: ?[]const u8 = null;
     if (self.state.call_targets.get(node)) |t| {
         target_name = t.key;
@@ -1040,9 +1052,14 @@ pub fn emitCall(self: *Emitter, node: *ast_mod.Node, c: *const ast_mod.Call) any
         target_name = t.key;
     } else if (self.state.generic_calls.get(node)) |gc| {
         target_name = gc.instance;
-    } else if (c.callee.* == .primary and self.state.hasFuncExact(c.callee.primary.name)) {
+    } else if (callee_fn_key) |fk| {
+        // Local alias binding (`$f = add;`): devirtualize through the
+        // binding's own key, resolved in this scope — never `fn_aliases`
+        // by bare name.
+        target_name = fk;
+    } else if (c.callee.* == .primary and !callee_shadowed and self.state.hasFuncExact(c.callee.primary.name)) {
         target_name = c.callee.primary.name;
-    } else if (c.callee.* == .primary and self.state.fn_aliases.get(c.callee.primary.name) != null) {
+    } else if (c.callee.* == .primary and !callee_shadowed and self.state.fn_aliases.get(c.callee.primary.name) != null) {
         target_name = self.state.fn_aliases.get(c.callee.primary.name);
     }
     if (target_name) |name| {
@@ -1449,10 +1466,20 @@ pub fn emitExpr(self: *Emitter, node: *ast_mod.Node) anyerror![]const u8 {
                     }
                 }
             }
-            if (self.state.hasFuncExact(p.name) or self.state.fn_aliases.get(p.name) != null) {
+            // Materialize a declared function as a closure value — unless the
+            // name is bound locally to a real closure value
+            // (parameter/local/capture), in which case `resolved` already
+            // denotes that binding and must win over the program-wide name
+            // tables (see `bindingShadowsName`). A devirtualized alias
+            // binding materializes through its own scope-resolved key.
+            const materialize_name: ?[]const u8 = self.localFnKey(p.name) orelse blk: {
+                if (self.bindingShadowsName(p.name)) break :blk null;
+                if (self.state.hasFuncExact(p.name)) break :blk p.name;
+                break :blk self.state.fn_aliases.get(p.name);
+            };
+            if (materialize_name) |fn_name| {
                 if (self.recordedType(node)) |rec_ir| {
                     if (ir.peelDefined(rec_ir) == .func) {
-                        const fn_name = if (self.state.hasFuncExact(p.name)) p.name else self.state.fn_aliases.get(p.name).?;
                         try self.trampolines_needed.put(fn_name, {});
                         const vt = try self.valueType(node);
                         const zname = try self.fnName(fn_name);
