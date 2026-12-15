@@ -1781,7 +1781,18 @@ fn funcTypeOfName(state: *state_mod.CompilerState, ta: ir.TypeAlloc, func_name: 
     if (!try fnParamTypes(state, ta, func_name, &params, &rest, &variadic)) return null;
     const ret = try fnReturnType(state, ta, func_name);
     const def = state.funcDefByName(func_name) orelse return null;
-    return try ta.funcType(params.items, ret, variadic, def.param_is_optional);
+    var param_is_optional: std.ArrayList(bool) = .empty;
+    defer param_is_optional.deinit(ta.allocator);
+    try param_is_optional.appendSlice(ta.allocator, def.param_is_optional);
+    // Mirror closure/annotated func types: a variadic function's type
+    // carries its rest parameter as a trailing slice parameter, so call
+    // checking through a function value can recover the rest element type
+    // (and validate `@task` rest captures).
+    if (rest) |r| {
+        try params.append(ta.allocator, r);
+        try param_is_optional.append(ta.allocator, false);
+    }
+    return try ta.funcType(params.items, ret, variadic, param_is_optional.items);
 }
 
 fn resolveMethodSelfType(
@@ -4734,6 +4745,11 @@ fn inferCall(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAlloc, call_
                                 arg_failed = true;
                                 noteFnDecl(state, name.?, "'{s}' is declared here", .{name.?});
                             }
+                            if (ir.unionContainsEscapingFunc(r.array.elem.*)) {
+                                validateEscapingTaskArg(state, env, c.args[i], at.ty) catch {
+                                    arg_failed = true;
+                                };
+                            }
                         }
                     }
                 }
@@ -4794,6 +4810,11 @@ fn inferCall(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAlloc, call_
                             if (!try assignRec(state, at.ty, r.array.elem.*, ctx, c.args[i])) {
                                 arg_failed = true;
                                 noteFnDecl(state, name.?, "'{s}' is declared here", .{name.?});
+                            }
+                            if (ir.unionContainsEscapingFunc(r.array.elem.*)) {
+                                validateEscapingTaskArg(state, env, c.args[i], at.ty) catch {
+                                    arg_failed = true;
+                                };
                             }
                         }
                     }
@@ -5376,15 +5397,25 @@ fn checkFuncValueCall(
 ) TypecheckError!void {
     const f = fn_ty.func;
     const named_count = f.params.len;
+    // A variadic function value carries its rest parameter as a trailing
+    // slice parameter; arguments from that slot on are rest elements,
+    // checked (and capture-validated) against the slice's element type.
+    const rest_elem: ?ir.Type = blk: {
+        if (!f.variadic or named_count == 0) break :blk null;
+        const last = ir.peelDefined(f.params[named_count - 1]);
+        if (last == .array and last.array.length == null) break :blk last.array.elem.*;
+        break :blk null;
+    };
+    const fixed_count = if (rest_elem != null) named_count - 1 else named_count;
     const any_annotated = blk: {
-        for (f.params) |p| {
+        for (f.params[0..fixed_count]) |p| {
             if (p != .unknown) break :blk true;
         }
         break :blk false;
     };
     // Count required (non-optional) parameters for minimum arity check
     var required_count: usize = 0;
-    for (f.params, 0..) |_, i| {
+    for (f.params[0..fixed_count], 0..) |_, i| {
         if (f.param_is_optional.len > i and f.param_is_optional[i]) {
             // optional param - doesn't count toward required
         } else {
@@ -5399,7 +5430,7 @@ fn checkFuncValueCall(
         const d = try ownDisplay(state, fn_ty);
         return compiler_errors.compileFailFmt(state, "Function value '{s}' expected at most {d} arguments, got {d}", .{ d, named_count, c.args.len });
     }
-    const ncheck = @min(c.args.len, named_count);
+    const ncheck = @min(c.args.len, fixed_count);
     var i: usize = 0;
     while (i < ncheck) : (i += 1) {
         const at = try inferExpr(state, env, ta, c.args[i]);
@@ -5411,7 +5442,15 @@ fn checkFuncValueCall(
         }
     }
     while (i < c.args.len) : (i += 1) {
-        _ = try inferExpr(state, env, ta, c.args[i]);
+        const at = try inferExpr(state, env, ta, c.args[i]);
+        if (rest_elem) |elem| {
+            var ctx_buf: [96]u8 = undefined;
+            const ctx = std.fmt.bufPrint(&ctx_buf, "argument {d}", .{i + 1}) catch "argument";
+            try requireAssignFrom(state, at, elem, ctx, c.args[i]);
+            if (ir.unionContainsEscapingFunc(elem)) {
+                try validateEscapingTaskArg(state, env, c.args[i], at);
+            }
+        }
     }
 }
 
@@ -5440,10 +5479,13 @@ fn constIntIndex(node: *ast.Node) !?i64 {
 fn inferArrayLiteral(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAlloc, a: ast.ArrayLiteral) TypecheckError!ir.Type {
     if (a.type_annotation) |ann| {
         const declared = try from_ast.typeFromAst(ann, state, ta);
+        var elem_types: std.ArrayList(ir.Type) = .empty;
+        defer elem_types.deinit(ta.allocator);
         var elem_failed = false;
         for (a.elements) |el| {
             const rec = try inferExprRec(state, env, ta, el);
             if (!rec.ok) elem_failed = true;
+            try elem_types.append(ta.allocator, if (rec.ok) rec.ty else ir.TUnknown);
         }
         if (elem_failed) return ir.TUnknown;
         const peeled = ir.peelDefined(declared);
@@ -5455,6 +5497,18 @@ fn inferArrayLiteral(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAllo
                         "Typed array literal has {d} elements but its type declares {d}",
                         .{ a.elements.len, len },
                     );
+                }
+            }
+            // The literal *is* the declared type, so each element flows
+            // into the declared element slot: check assignability, and
+            // validate captures for escaping `@task` elements — otherwise
+            // `([1]Task{ closure })[0]` would launder an unchecked closure
+            // through the declared type into `@spawn`.
+            const elem_ty = peeled.array.elem.*;
+            for (a.elements, elem_types.items) |el, et| {
+                if (!try assignRec(state, et, elem_ty, "array element", el)) return ir.TUnknown;
+                if (ir.unionContainsEscapingFunc(elem_ty)) {
+                    validateEscapingTaskArg(state, env, el, et) catch return ir.TUnknown;
                 }
             }
         }

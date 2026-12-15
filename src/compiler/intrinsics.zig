@@ -425,6 +425,12 @@ pub fn typecheck(state: *CompilerState, env: *typecheck_root.Env, ta: ir.TypeAll
             const dst = try bufferForWrite(state, dst_t, "@memset destination");
             const val_t = try typecheck_root.inferExpr(state, env, ta, c.args[1]);
             try typecheck_root.requireAssignFrom(state, val_t, dst.array.elem.*, "@memset value", c.args[1]);
+            // Bulk-writing a task element is a flow into an `@task` slot:
+            // the written closure's captures must be sendable, exactly as
+            // at a parameter/assignment site.
+            if (ir.unionContainsEscapingFunc(dst.array.elem.*)) {
+                try typecheck_root.validateEscapingTaskArg(state, env, c.args[1], val_t);
+            }
             return ir.TVoid;
         },
         .new => {

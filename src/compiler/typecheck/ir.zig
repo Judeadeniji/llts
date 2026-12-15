@@ -1130,6 +1130,14 @@ fn arraySubtype(a: Type, b: Type) bool {
 fn funcSubtype(a: anytype, b: anytype) bool {
     if (a.variadic != b.variadic) return false;
     if (a.params.len != b.params.len) return false;
+    // Symmetric to parameters: a return position must not *introduce* an
+    // escaping guarantee the supplier never declared. A plain-`@func`
+    // factory whose result is consumed as `@task` would launder
+    // unvalidated closures past the consumer's spawn gates; factories
+    // must declare the `@task` return (their bodies are then checked at
+    // the return gate). Direct closure-to-task conversions at validated
+    // flow sites are unaffected (they do not go through `funcSubtype`).
+    if (unionContainsEscapingFunc(b.ret.*) and !unionContainsEscapingFunc(a.ret.*)) return false;
     if (!isSubtype(a.ret.*, b.ret.*)) return false;
     for (a.params, b.params) |ap, bp| {
         // A parameter position must not weaken an escaping demand: if the
