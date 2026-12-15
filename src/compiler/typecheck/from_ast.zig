@@ -1281,7 +1281,13 @@ pub fn discrimVariantMap(
         } else {
             enum_name = canon_ename;
         }
-        try map.put(vname, sname);
+        // Store the canonical (qualified binder) name, not the short
+        // spelling from the union display: consumers feed map values to
+        // `structDeclId`, and interning the bare short name mints a twin
+        // identity distinct from the registered declaration
+        // (`<module>::Literal`), breaking type equality against the
+        // union's arm identities in the emitter.
+        try map.put(vname, findStructKey(state, sname) orelse sname);
     }
     return .{ .enum_name = enum_name.?, .map = map };
 }
