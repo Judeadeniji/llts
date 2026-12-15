@@ -36,7 +36,11 @@ fn bareAliasKey(buf: []u8, alias: []const u8) []const u8 {
 /// The `module:…` marker for a global binding, read from canonical IR.
 pub fn moduleBindingType(state: *CompilerState, key: []const u8) ?[]const u8 {
     const t = state.global_type_irs.get(key) orelse return null;
-    if (t == .struct_ and std.mem.startsWith(u8, t.struct_, "module:")) return t.struct_;
+    if (t == .struct_) {
+        if (state.decls.get(t.struct_)) |d| {
+            if (d.kind == .module) return state.declName(t.struct_);
+        }
+    }
     return null;
 }
 
@@ -145,7 +149,10 @@ pub fn tryResolveStaticPath(state: *CompilerState, node: *ast.Node) !?[]const u8
             // `@import("list")`).
             if (state.type_ir_of_results.get(node)) |t| {
                 const peeled = ir.peelDefined(t);
-                const is_module = peeled == .struct_ and std.mem.startsWith(u8, peeled.struct_, "module:");
+                const is_module = peeled == .struct_ and blk: {
+                    const d = state.decls.get(peeled.struct_);
+                    break :blk d != null and d.?.kind == .module;
+                };
                 if (!is_module) return null;
             }
             if (aliasModuleType(state, p.name)) |mod| {
@@ -172,7 +179,10 @@ pub fn tryResolveStaticPath(state: *CompilerState, node: *ast.Node) !?[]const u8
             // `mod.value.field` — once `mod.value` is a typed binding (not a nested module),
             // further members are fields/methods, not static path segments.
             if (state.global_type_irs.get(obj_path)) |obj_ty| {
-                const is_module = obj_ty == .struct_ and std.mem.startsWith(u8, obj_ty.struct_, "module:");
+                const is_module = obj_ty == .struct_ and blk: {
+                    const d = state.decls.get(obj_ty.struct_);
+                    break :blk d != null and d.?.kind == .module;
+                };
                 if (!is_module) return null;
             }
             const q = try std.fmt.allocPrint(state.allocator, "{s}::{s}", .{ obj_path, prop });

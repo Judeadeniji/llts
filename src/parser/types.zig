@@ -178,14 +178,17 @@ fn parseTypeAtom(self: *Parser) ParseError!*Node {
         return parseShapeType(self);
     }
 
-    // `@func(T, U): R` — types only (no param names). Named `@func foo` is a declaration.
-    if (peek.type == .compiler_keyword and std.mem.eql(u8, peek.value, "func")) {
+    // `@func(T, U): R` / `@task(T, U): R` — types only (no param names).
+    // Named `@func foo` is a declaration. `@task` marks an escaping function.
+    if (peek.type == .compiler_keyword and
+        (std.mem.eql(u8, peek.value, "func") or std.mem.eql(u8, peek.value, "task")))
+    {
         if (self.peek(1)) |next| {
             if (next.type == .delimiter and std.mem.eql(u8, next.value, "(")) {
-                return parseFuncType(self);
+                return parseFuncType(self, std.mem.eql(u8, peek.value, "task"));
             }
         }
-        return self.failMsg("Expected '(' after @func in type position");
+        return self.failMsg("Expected '(' after @func/@task in type position");
     }
 
     // `@typeOf(x)` or any other intrinsic call: typecheck requires it to yield a `type`.
@@ -347,7 +350,8 @@ fn parseShapeType(self: *Parser) ParseError!*Node {
 }
 
 /// `@func(T, U, ...V): R` — parameter types only; `...` marks the last param as rest.
-fn parseFuncType(self: *Parser) ParseError!*Node {
+/// `@task(...)` is the escaping variant.
+fn parseFuncType(self: *Parser, is_escaping: bool) ParseError!*Node {
     const start = self.advance().?; // `@func`
     _ = try self.consume(.delimiter, "Expected '(' after @func", "(");
 
@@ -387,6 +391,7 @@ fn parseFuncType(self: *Parser) ParseError!*Node {
         .params = try params.toOwnedSlice(self.arena),
         .return_type = return_type,
         .is_variadic = is_variadic,
+        .is_escaping = is_escaping,
         .loc = self.locOf(start),
     } });
 }

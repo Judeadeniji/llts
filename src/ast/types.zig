@@ -37,10 +37,15 @@ pub const PointerType = struct {
 };
 
 /// `@func(T, U): R` in a type position (types only — no param names).
+/// `@task(T, U): R` is the same shape with `is_escaping`: the value may be
+/// invoked after the call that received it returns (spawn, timer, event
+/// loop), so it must be lowered with an immortal environment and sendable
+/// captures — for *any* callee, never by callee name.
 pub const FuncType = struct {
     params: []*Node,
     return_type: ?*Node = null,
     is_variadic: bool = false,
+    is_escaping: bool = false,
     loc: Location,
 };
 

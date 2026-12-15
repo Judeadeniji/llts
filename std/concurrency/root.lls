@@ -8,16 +8,34 @@
 #   });
 #   conc.scope_wait();
 #
-#   $ch = conc.Chan(i64).make(4);
-#   _ = ch.send(42);
-#   $v = ch.recv();   # ?i64
+#   $ch = conc.Chan(i64).make(4);   # 0 = unbuffered rendezvous
+#   _ = ch.send(42);                # false once closed
+#   $v = ch.recv();                 # ?i64, null when closed and drained
+#   $r = ch.recv_result();          # { value, ok } like Go's `v, ok := <-ch`
+#
+# Channel invariants:
+#   - Every value crossing a channel or `spawn` boundary must be sendable
+#     (no pointers or slices that may borrow a frame); this is checked at the
+#     call site.
+#   - `close` is idempotent. Buffered values stay receivable; then `recv`
+#     returns null/false and `send` returns false. A blocked sender wakes and
+#     reports failure, and its value is withdrawn.
+#   - `len` is the number of buffered values, `cap` the requested capacity.
+#   - `destroy` must only be called when no other task can touch the channel.
 
-pub @extern "c" @func spawn(task: @func(): void): void;
+# The `task` parameter has the escaping `@task` type: the compiler lowers
+# this call as a task boundary (immortal environment, sendable captures)
+# because of the *type*, for this and every other package alike. `@spawn`
+# is the same primitive as an intrinsic; this extern is optional sugar.
+pub @extern "c" @func spawn(task: @task(): void): void;
 pub @extern "c" @func scope_wait(): void;
+@extern "c" @func llts_scope_begin(): void;
+@extern "c" @func llts_scope_end(): void;
 
 pub @func scope(body: @func(): void) {
+    llts_scope_begin();
+    defer llts_scope_end();
     body();
-    scope_wait();
 }
 
 @extern "c" @func llts_chan_create(elem_size: usize, capacity: usize): *u8;
@@ -27,7 +45,11 @@ pub @func scope(body: @func(): void) {
 @extern "c" @func llts_chan_try_send(ch: *u8, data: *u8): i64;
 @extern "c" @func llts_chan_try_recv(ch: *u8, out: *u8): i64;
 @extern "c" @func llts_chan_close(ch: *u8): void;
+@extern "c" @func llts_chan_is_closed(ch: *u8): i64;
+@extern "c" @func llts_chan_len(ch: *u8): usize;
+@extern "c" @func llts_chan_cap(ch: *u8): usize;
 @extern "c" @func llts_chan_select_recv(channels: **u8, n: usize, out: *i64): void;
+@extern "c" @func llts_chan_select_recv_try(channels: **u8, n: usize): i64;
 
 # spawn and scope_wait are direct C externs (see runtime pool).
 # (no LLTS wrappers, so closure slots are per call site)
@@ -39,51 +61,96 @@ pub @func select_recv(channels: []*u8): i64 {
     return out;
 }
 
-pub @struct Chan(T: type) {
-    pub handle: *u8;
+pub @func select_recv_try(channels: []*u8): i64 {
+    @if (channels.len == 0) { return -1; }
+    return llts_chan_select_recv_try(&channels[0], @as(usize, channels.len));
+}
+
+# A receive result with an explicit `ok` flag, matching the Go idiom
+# `v, ok := <-ch`. `recv()` remains the optional-returning convenience form.
+pub @struct Recv(T: type) {
+    pub value: T;
+    pub ok: bool;
+}
+
+# The handle field has the language `Shared` type: a runtime-owned opaque
+# handle, sendable by construction — no compiler recognition of this
+# declaration is involved, and any package can declare the same shape.
+# `T: sendable` likewise makes the payload constraint a property of the
+# type: instantiating `Chan` with a non-sendable payload is rejected here,
+# at the `Chan(T)` spelling, for every implementation of a channel alike.
+pub @struct Chan(T: sendable) {
+    pub handle: Shared;
 
     static @func make(capacity: usize): Chan(T) {
         $h = llts_chan_create(@as(usize, @sizeOf(T)), capacity);
-        return Chan(T){ handle: h };
+        return Chan(T){ handle: @as(Shared, h) };
     }
 
+    # Capacity 0 is a rendezvous channel: `send` returns only once a receiver
+    # has taken the value. A buffered `send` returns after enqueueing.
     pub @func send(self: *Chan(T), value: T): bool {
-        $buf: [1]T = @zeroed([1]T);
-        buf[0] = value;
+        $buf: [1]T = [value];
         $bytes = @bytesOf(buf);
         return llts_chan_send(self.handle, &bytes[0]) != 0;
     }
 
     pub @func recv(self: *Chan(T)): ?T {
-        $out: T = @zeroed(T);
-        $buf: [1]T = @zeroed([1]T);
-        $bytes = @bytesOf(buf);
-        @if (llts_chan_recv(self.handle, &bytes[0]) != 0) {
-            out = buf[0];
-            return out;
-        }
+        $r = self.recv_result();
+        @if (r.ok) { return r.value; }
         return null;
     }
 
-    pub @func try_send(self: *Chan(T), value: T): bool {
+    pub @func recv_result(self: *Chan(T)): Recv(T) {
         $buf: [1]T = @zeroed([1]T);
-        buf[0] = value;
+        $bytes = @bytesOf(buf);
+        @if (llts_chan_recv(self.handle, &bytes[0]) != 0) {
+            return Recv(T){ value: buf[0], ok: true };
+        }
+        return Recv(T){ value: @zeroed(T), ok: false };
+    }
+
+    # Never blocks. On an unbuffered channel this succeeds only when a receiver
+    # is already parked; the value is not left behind for a later receive.
+    pub @func try_send(self: *Chan(T), value: T): bool {
+        $buf: [1]T = [value];
         $bytes = @bytesOf(buf);
         return llts_chan_try_send(self.handle, &bytes[0]) != 0;
     }
 
     pub @func try_recv(self: *Chan(T)): ?T {
-        $out: T = @zeroed(T);
-        $buf: [1]T = @zeroed([1]T);
-        $bytes = @bytesOf(buf);
-        @if (llts_chan_try_recv(self.handle, &bytes[0]) != 0) {
-            out = buf[0];
-            return out;
-        }
+        $r = self.try_recv_result();
+        @if (r.ok) { return r.value; }
         return null;
     }
 
+    pub @func try_recv_result(self: *Chan(T)): Recv(T) {
+        $buf: [1]T = @zeroed([1]T);
+        $bytes = @bytesOf(buf);
+        @if (llts_chan_try_recv(self.handle, &bytes[0]) != 0) {
+            return Recv(T){ value: buf[0], ok: true };
+        }
+        return Recv(T){ value: @zeroed(T), ok: false };
+    }
+
+    # Idempotent. Values already buffered remain receivable.
     pub @func close(self: *Chan(T)) {
         llts_chan_close(self.handle);
+    }
+
+    pub @func is_closed(self: *Chan(T)): bool {
+        return llts_chan_is_closed(self.handle) != 0;
+    }
+
+    pub @func len(self: *Chan(T)): usize {
+        return llts_chan_len(self.handle);
+    }
+
+    pub @func cap(self: *Chan(T)): usize {
+        return llts_chan_cap(self.handle);
+    }
+
+    pub @func destroy(self: *Chan(T)) {
+        llts_chan_destroy(self.handle);
     }
 }

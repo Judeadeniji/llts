@@ -1,0 +1,8 @@
+# expect: @spawn task captures a value that is not sendable across a task boundary
+pub @func main() {
+    $x = 1;
+    $p = &x;
+    @spawn(@func(): void {
+        print(*p);
+    });
+}

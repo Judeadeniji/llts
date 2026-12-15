@@ -96,7 +96,6 @@ fn parseCompilerExtern(self: *Parser) ParseError!*Node {
     if (self.checkKeyword("func")) {
         return parseExternFunc(self, abi.value);
     }
-    // ABI-qualified form: `@extern "<abi>" @struct Name { ... }`.
     if (self.checkKeyword("struct")) {
         _ = self.advance();
         return structs.parseCompilerStructWithExtern(self, true, abi.value);

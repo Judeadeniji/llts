@@ -98,7 +98,7 @@ pub fn emitEntry(self: *Emitter) !void {
     );
     self.indent = 1;
     try self.writeIndent();
-    const main_t = if (self.state.functions.get("main")) |def| try functionReturnType(self, "main", def) else null;
+    const main_t = if (self.state.funcDefByName("main")) |def| try functionReturnType(self, "main", def) else null;
     if (main_t) |t| {
         if (t.may_error) {
             try self.writer.print("const lls_main_result = {s}(&ctx) catch |err| lls_finish(err);\n", .{try self.fnName("main")});
@@ -261,7 +261,7 @@ pub fn emitFunctions(self: *Emitter) !void {
     }.lessThan);
 
     for (names.items) |name| {
-        const def = self.state.functions.get(name) orelse continue;
+        const def = self.state.funcDefByName(name) orelse continue;
         // Declaration-boundary recovery: an unsupported function is reported
         // and the rest are still emitted (the output is discarded anyway when
         // any diagnostic was recorded).
@@ -522,7 +522,7 @@ fn emitCCallbackClosureSlots(self: *Emitter) !void {
 
 fn emitCCallbackThunk(self: *Emitter, fn_name: []const u8) !void {
     const a = self.arena.allocator();
-    const def = self.state.functions.get(fn_name) orelse return;
+    const def = self.state.funcDefByName(fn_name) orelse return;
     if (def.node.* != .function_decl) return;
     const f = &def.node.function_decl;
     const params = switch (f.params.*) {
@@ -581,7 +581,7 @@ fn emitCCallbackThunk(self: *Emitter, fn_name: []const u8) !void {
 
 fn emitTrampoline(self: *Emitter, fn_name: []const u8) !void {
     const a = self.arena.allocator();
-    const def = self.state.functions.get(fn_name) orelse return;
+    const def = self.state.funcDefByName(fn_name) orelse return;
     if (def.node.* != .function_decl) return;
     const f = &def.node.function_decl;
     const params = switch (f.params.*) {
@@ -947,11 +947,11 @@ pub fn prepareFunction(
         if (p.type_annotation) |ann| {
             ir_type = from_ast.typeFromAst(ann, self.state, self.state.typeAlloc()) catch null;
         } else if (i == 0 and method_struct != null and std.mem.eql(u8, p.name, "self")) {
-            const struct_ty: ir.Type = .{ .struct_ = method_struct.? };
+            const struct_ty: ir.Type = .{ .struct_ = try self.state.structDeclId(method_struct.?) };
             ir_type = try self.state.typeAlloc().ptrType(struct_ty);
         }
         if (p.is_rest) {
-            const def_lookup = self.state.functions.get(f.name);
+            const def_lookup = self.state.funcDefByName(f.name);
             if (def_lookup != null and def_lookup.?.rest_ir != null) {
                 ir_type = def_lookup.?.rest_ir;
             } else if (ir_type) |irt| {
@@ -971,14 +971,14 @@ pub fn prepareFunction(
             display = try std.fmt.allocPrint(a, "*{s}", .{method_struct.?});
         }
         if (p.is_rest and ir_type != null) {
-            display = try ir.displayTypeQualifiedAlloc(a, ir_type.?);
+            display = try ir.displayTypeQualifiedAlloc(a, &self.state.decls, ir_type.?);
         }
         // An optional param (`x?: T`) is `?T` in the body and in the Zig
         // signature, so omitted calls can pass `null`.
         if (p.is_optional and ir_type != null and ir.optionalPayload(ir_type.?) == null) {
             const ta = self.state.typeAlloc();
             ir_type = try ta.unionType(&.{ ir_type.?, ir.TNull });
-            display = try ir.displayTypeQualifiedAlloc(a, ir_type.?);
+            display = try ir.displayTypeQualifiedAlloc(a, &self.state.decls, ir_type.?);
         }
         const vt = try self.valTypeFor(f.params, ir_type, display);
         try self.requireValueType(f.params, vt);

@@ -53,7 +53,14 @@ pub const pool = pool_mod;
 // via `extern fn` (which does not reference the `rt` module's fields).
 comptime {
     _ = chan_mod.llts_chan_create;
+    _ = chan_mod.llts_chan_is_closed;
+    _ = chan_mod.llts_chan_len;
+    _ = chan_mod.llts_chan_cap;
+    _ = chan_mod.llts_chan_select_recv;
+    _ = chan_mod.llts_chan_select_recv_try;
     _ = pool_mod.llts_pool_spawn;
+    _ = pool_mod.llts_scope_begin;
+    _ = pool_mod.llts_scope_end;
 }
 
 pub const Width = widths_mod.Width;

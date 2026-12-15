@@ -126,7 +126,7 @@ fn emitNullCoalesce(self: *Emitter, node: *ast_mod.Node, b: *const ast_mod.Binar
 }
 
 fn calleeParamValType(self: *Emitter, func_name: []const u8, arg_idx: usize) ?ValType {
-    const def = self.state.functions.get(func_name) orelse return null;
+    const def = self.state.funcDefByName(func_name) orelse return null;
     if (def.param_irs) |pirs| {
         if (arg_idx < pirs.len and !ir.isUnknown(pirs[arg_idx])) {
             if (self.valTypeFromIR(def.node, pirs[arg_idx]) catch null) |vt| return vt;
@@ -158,7 +158,7 @@ fn emitCallArguments(
     args_buf: *std.ArrayList([]const u8),
 ) !void {
     const a = self.arena.allocator();
-    const def = self.state.functions.get(func_name);
+    const def = self.state.funcDefByName(func_name);
     const is_variadic = if (def) |d| d.is_variadic else false;
     const rest_ir = if (def) |d| d.rest_ir else null;
     const named_param_count: usize = if (def) |d|
@@ -304,7 +304,7 @@ fn emitExternFuncPtrArg(self: *Emitter, node: *ast_mod.Node, arg: *ast_mod.Node,
     if (isNullLiteral(arg)) return "null";
     if (arg.* == .primary and (arg.primary.kind == .identifier or arg.primary.kind == .register)) {
         const raw_name = arg.primary.name;
-        const target_fn: ?[]const u8 = if (self.state.functions.contains(raw_name))
+        const target_fn: ?[]const u8 = if (self.state.hasFuncExact(raw_name))
             raw_name
         else if (self.state.fn_aliases.get(raw_name)) |aliased|
             aliased
@@ -415,7 +415,7 @@ fn emitExternVararg(self: *Emitter, node: *ast_mod.Node, arg: *ast_mod.Node) ![]
         .func => {
             if (arg.* == .primary and (arg.primary.kind == .identifier or arg.primary.kind == .register)) {
                 const raw_name = arg.primary.name;
-                const target_fn: ?[]const u8 = if (self.state.functions.contains(raw_name))
+                const target_fn: ?[]const u8 = if (self.state.hasFuncExact(raw_name))
                     raw_name
                 else if (self.state.fn_aliases.get(raw_name)) |aliased|
                     aliased
@@ -447,15 +447,19 @@ fn emitExternCall(
     self: *Emitter,
     node: *ast_mod.Node,
     c: *const ast_mod.Call,
-    source_name: []const u8,
+    source_id: state_mod.DeclId,
 ) ![]const u8 {
     const a = self.arena.allocator();
-    const ext = self.state.externs.get(source_name) orelse {
-        return self.failAt(node, "native backend cannot resolve extern '{s}'", .{source_name});
+    const ext = self.state.externs.get(source_id) orelse {
+        return self.failAt(node, "native backend cannot resolve extern '{s}'", .{self.state.declName(source_id)});
     };
     const pending_start = self.c_callback_pending.items.len;
     const prev_async = self.async_callback;
-    self.async_callback = std.mem.indexOf(u8, source_name, "spawn") != null;
+    // An extern with an escaping `@task` parameter keeps the closure
+    // reachable after the call returns; every other extern consumes it
+    // synchronously. The parameter type is the only signal.
+    const has_task_param = state_mod.externHasEscapingTaskParam(ext);
+    self.async_callback = has_task_param;
     var args: std.ArrayList([]const u8) = .empty;
     for (c.args, 0..) |arg, i| {
         if (i < ext.params.len) {
@@ -482,7 +486,7 @@ fn emitExternCall(
             try buf.print(a, "    {s}_mtx.unlock();\n", .{p.slot});
         } else {
             try buf.print(a, "    {s} = {s};\n", .{ p.slot, p.value });
-            if (std.mem.indexOf(u8, source_name, "spawn") == null) {
+            if (!has_task_param) {
                 try buf.print(a, "    defer if ({s}) |cb| {{ if (cb.env != null) {s} = null; }};\n", .{ p.slot, p.slot });
             }
         }
@@ -504,6 +508,12 @@ pub fn emitCall(self: *Emitter, node: *ast_mod.Node, c: *const ast_mod.Call) any
     const a = self.arena.allocator();
 
     if (self.state.type_call_results.get(node)) |disp| {
+        // Render from IR when available: the cached string keeps the qualified
+        // binder key (`module.lls::T`) for re-parsing in type positions, but a
+        // type used as a value must print under its short name.
+        if (self.state.type_call_ir_results.get(node)) |t| {
+            return self.zigString(try ir.displayTypeAlloc(a, &self.state.decls, t));
+        }
         return self.zigString(disp);
     }
 
@@ -566,7 +576,13 @@ pub fn emitCall(self: *Emitter, node: *ast_mod.Node, c: *const ast_mod.Call) any
         }
         if (std.mem.eql(u8, intrinsic, "@typeOf")) {
             if (c.args.len != 1) return self.failAt(node, "@typeOf expects 1 argument", .{});
-            const disp = self.state.type_of_results.get(node) orelse "unknown";
+            // Prefer the recorded IR (short display): the string cache may hold
+            // the qualified binder key (`module.lls::T`) written by the generic
+            // recorder, which must never surface as a type's printed name.
+            const disp = if (self.recordedType(node)) |t|
+                try ir.displayTypeAlloc(a, &self.state.decls, t)
+            else
+                self.state.type_of_results.get(node) orelse "unknown";
             return self.zigString(disp);
         }
         if (std.mem.eql(u8, intrinsic, "@targetArch")) {
@@ -605,13 +621,11 @@ pub fn emitCall(self: *Emitter, node: *ast_mod.Node, c: *const ast_mod.Call) any
         }
         if (std.mem.eql(u8, intrinsic, "@spawn")) {
             if (c.args.len != 1) return self.failAt(node, "@spawn expects 1 argument", .{});
-            var spawn_name: ?[]const u8 = null;
-            var it = self.state.externs.iterator();
-            while (it.next()) |entry| {
-                if (std.mem.eql(u8, entry.value_ptr.symbol, "spawn")) { spawn_name = entry.key_ptr.*; break; }
-            }
-            if (spawn_name == null) return self.failAt(node, "@spawn requires importing std/concurrency", .{});
-            return emitExternCall(self, node, c, spawn_name.?);
+            // Recorded by the front end as the builtin spawn extern; fall back
+            // to that constant so no library declaration is ever consulted.
+            const spawn_id = self.state.extern_calls.get(node) orelse
+                try self.state.externDeclId(state_mod.builtin_spawn_name);
+            return emitExternCall(self, node, c, spawn_id);
         }
         if (std.mem.eql(u8, intrinsic, "@alignOf")) {
             if (c.args.len != 1) return self.failAt(node, "@alignOf expects 1 argument", .{});
@@ -1018,7 +1032,7 @@ pub fn emitCall(self: *Emitter, node: *ast_mod.Node, c: *const ast_mod.Call) any
         target_name = t.key;
     } else if (self.state.generic_calls.get(node)) |gc| {
         target_name = gc.instance;
-    } else if (c.callee.* == .primary and self.state.functions.contains(c.callee.primary.name)) {
+    } else if (c.callee.* == .primary and self.state.hasFuncExact(c.callee.primary.name)) {
         target_name = c.callee.primary.name;
     } else if (c.callee.* == .primary and self.state.fn_aliases.get(c.callee.primary.name) != null) {
         target_name = self.state.fn_aliases.get(c.callee.primary.name);
@@ -1170,7 +1184,7 @@ fn emitModuleCall(self: *Emitter, node: *ast_mod.Node, c: *const ast_mod.Call) !
     const target = self.state.call_targets.get(node) orelse self.state.call_targets.get(c.callee) orelse return null;
     if (target.receiver_mode != .none) return null;
     const name = target.key;
-    if (!self.state.functions.contains(name)) return null;
+    if (!self.state.hasFuncExact(name)) return null;
     if (self.reach) |r| {
         if (!r.isFunctionReachable(name)) {
             return self.failAt(node, "internal: function '{s}' not marked reachable", .{name});
@@ -1422,10 +1436,10 @@ pub fn emitExpr(self: *Emitter, node: *ast_mod.Node) anyerror![]const u8 {
                     }
                 }
             }
-            if (self.state.functions.contains(p.name) or self.state.fn_aliases.get(p.name) != null) {
+            if (self.state.hasFuncExact(p.name) or self.state.fn_aliases.get(p.name) != null) {
                 if (self.recordedType(node)) |rec_ir| {
                     if (ir.peelDefined(rec_ir) == .func) {
-                        const fn_name = if (self.state.functions.contains(p.name)) p.name else self.state.fn_aliases.get(p.name).?;
+                        const fn_name = if (self.state.hasFuncExact(p.name)) p.name else self.state.fn_aliases.get(p.name).?;
                         try self.trampolines_needed.put(fn_name, {});
                         const vt = try self.valueType(node);
                         const zname = try self.fnName(fn_name);
@@ -2295,7 +2309,7 @@ fn emitValueCoercedFrom(self: *Emitter, node: *ast_mod.Node, src_override: ?ValT
         if (target.payload != null and std.mem.indexOf(u8, target.payload.?.zig, "callconv(.c)") != null) {
             if (node.* == .primary and (node.primary.kind == .identifier or node.primary.kind == .register)) {
                 const raw_name = node.primary.name;
-                const target_fn: ?[]const u8 = if (self.state.functions.contains(raw_name))
+                const target_fn: ?[]const u8 = if (self.state.hasFuncExact(raw_name))
                     raw_name
                 else if (self.state.fn_aliases.get(raw_name)) |aliased|
                     aliased
@@ -2399,7 +2413,7 @@ fn placeStorageType(self: *Emitter, node: *ast_mod.Node) anyerror!?ValType {
                 if (b.fn_key != null or b.module_path != null or b.ir_type == null) return null;
                 return try self.valTypeFor(node, b.ir_type, b.display);
             }
-            if (self.state.externs.get(p.name)) |ext| {
+            if (self.state.externDefByName(p.name)) |ext| {
                 if (ext.kind == .data) {
                     return try self.externCTypeValType(node, ext.data_type.?);
                 }
@@ -2515,7 +2529,7 @@ fn localShadowsAlias(self: *Emitter, object: *ast_mod.Node) bool {
 pub fn resolveMemberField(self: *Emitter, node: *ast_mod.Node, m: *const ast_mod.Member) !?MemberTarget {
     if (m.property.* != .primary) return null;
     if (from_ast.resolveErrorSetName(self.state, m.object) != null) return null;
-    if (m.object.* == .primary and self.state.error_sets.contains(m.object.primary.name)) return null;
+    if (m.object.* == .primary and self.state.hasErrorSetExact(m.object.primary.name)) return null;
     // `mod.CONST` / `mod.Type` are static paths, not fields of a value; the
     // caller emits them through the qualified global binding. A local or
     // capture with the same name (`@if (opt) |c|` while `$c` is a nested
@@ -2583,7 +2597,17 @@ fn emitUnionFieldAccess(
             try arms.append(a, try std.fmt.allocPrint(a, ".{s} => unreachable", .{v.zig_name}));
         }
     }
-    const object = try emitExpr(self, m.object);
+    // The switch must run over the union storage itself: emitting the
+    // object expression would project a flow-narrowed binding to its arm
+    // payload (`(e.Literal)`), leaving a struct with nothing to switch on.
+    const object = blk: {
+        if (m.object.* == .primary and (m.object.primary.kind == .identifier or m.object.primary.kind == .register)) {
+            if (self.lookupBinding(m.object, m.object.primary.name) catch null) |resolved| {
+                break :blk resolved.zig_name;
+            }
+        }
+        break :blk try emitExpr(self, m.object);
+    };
     const object_code = if (deref)
         try std.fmt.allocPrint(a, "({s}).*", .{object})
     else
@@ -2666,7 +2690,7 @@ pub fn emitMember(self: *Emitter, node: *ast_mod.Node, m: *const ast_mod.Member)
     if (m.object.* == .primary and m.property.* == .primary) {
         const object_name = m.object.primary.name;
         const member_name = m.property.primary.name;
-        if (self.state.enums.get(object_name)) |ed| {
+        if (self.state.enumDefByName(object_name)) |ed| {
             const variant = member_name;
             if (ed.string_values) |values| {
                 if (values.get(variant)) |s| return self.zigString(s);
@@ -2677,7 +2701,7 @@ pub fn emitMember(self: *Emitter, node: *ast_mod.Node, m: *const ast_mod.Member)
             // A bare integer is a Zig `comptime_int`, which `print` rejects.
             return std.fmt.allocPrint(a, "@as(i64, {d})", .{value});
         }
-        if (self.state.error_sets.get(object_name)) |ed| {
+        if (self.state.errorSetDefByName(object_name)) |ed| {
             if (ed.variants.contains(member_name)) {
                 return std.fmt.allocPrint(a, "rt.err.make({s})", .{try self.zigString(member_name)});
             }
@@ -2687,7 +2711,7 @@ pub fn emitMember(self: *Emitter, node: *ast_mod.Node, m: *const ast_mod.Member)
     // Module-qualified enum value (`lib.Color.Green`).
     if (m.property.* == .primary) {
         if (from_ast.resolveEnumName(self.state, m.object)) |ename| {
-            if (self.state.enums.get(ename)) |ed| {
+            if (self.state.enumDefByName(ename)) |ed| {
                 const variant = m.property.primary.name;
                 if (ed.string_values) |values| {
                     if (values.get(variant)) |s| return self.zigString(s);
@@ -2699,7 +2723,7 @@ pub fn emitMember(self: *Emitter, node: *ast_mod.Node, m: *const ast_mod.Member)
             }
         }
         if (from_ast.resolveErrorSetName(self.state, m.object)) |esname| {
-            if (self.state.error_sets.get(esname)) |ed| {
+            if (self.state.errorSetDefByName(esname)) |ed| {
                 const member_name = m.property.primary.name;
                 if (ed.variants.contains(member_name)) {
                     return std.fmt.allocPrint(a, "rt.err.make({s})", .{try self.zigString(member_name)});
@@ -2714,12 +2738,12 @@ pub fn emitMember(self: *Emitter, node: *ast_mod.Node, m: *const ast_mod.Member)
         // Skip this when the object is a local that only shares the alias's name.
         if (!localShadowsAlias(self, m.object)) {
             if ((path_mod.tryResolveStaticPath(self.state, node) catch null)) |import_key| {
-                if (self.state.externs.get(import_key)) |ext| {
+                if (self.state.externDefByName(import_key)) |ext| {
                     if (ext.kind == .data) return self.zigIdentifier(ext.symbol);
                 }
                 if (self.globals.get(import_key)) |g| return g.zig_name;
                 // Module function value: `mod.add` as a first-class `@func` handle.
-                if (self.state.functions.contains(import_key)) {
+                if (self.state.hasFuncExact(import_key)) {
                     if (self.recordedType(node)) |rec_ir| {
                         if (ir.peelDefined(rec_ir) == .func) {
                             try self.trampolines_needed.put(import_key, {});
@@ -3199,7 +3223,7 @@ pub fn isNumericLiteral(node: *ast_mod.Node) bool {
 
 fn emitNameOfEnum(self: *Emitter, node: *ast_mod.Node, ename: []const u8, arg: *ast_mod.Node) ![]const u8 {
     const a = self.arena.allocator();
-    const ed = self.state.enums.get(ename) orelse {
+    const ed = self.state.enumDefByName(ename) orelse {
         return self.failAt(node, "native backend cannot resolve enum type '{s}' for @nameOf", .{ename});
     };
 

@@ -1,0 +1,6 @@
+# expect: @spawn task must return void, got 'i64'
+pub @func main() {
+    @spawn(@func(): i64 {
+        return 1;
+    });
+}

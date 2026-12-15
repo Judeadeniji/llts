@@ -22,6 +22,7 @@ const escape_facts = @import("analyze/escape.zig");
 const recycle_facts = @import("analyze/recycle.zig");
 const range_facts = @import("analyze/range.zig");
 const alloc_facts = @import("analyze/alloc_facts.zig");
+const spawn_facts = @import("analyze/spawn_facts.zig");
 
 pub const CompileOptions = struct {
     debug: bool = true,
@@ -85,6 +86,9 @@ pub fn analyze(
     try registerStructNames(&state, doc);
     try registerFunctions(&state, doc);
     try registerModuleDecls(&state, doc);
+    // Namespaces index the just-registered declarations so the layout and
+    // signature passes below resolve bare names by scope (phase D).
+    try state.buildNamespaces();
 
     for (doc.statements) |s| {
         if (s.* == .struct_decl and s.struct_decl.params.len > 0) continue; // instantiated on use
@@ -93,6 +97,7 @@ pub fn analyze(
     // Extern signatures can name `@type` aliases (`*Gid`), so their RHS must be
     // resolved before the signatures are validated.
     try registerExterns(&state, doc);
+    try state.buildNamespaces();
     try local_types.hoist(&state, doc.statements);
 
     try typecheck.typecheck(&state, doc);
@@ -110,6 +115,7 @@ pub fn analyze(
     try range_facts.analyze(&state, doc);
     // Needs the resolved call targets recorded by typecheck.
     try alloc_facts.analyze(&state);
+    try spawn_facts.analyze(&state);
 
     return state;
 }
@@ -134,16 +140,18 @@ pub fn prepareForTypecheck(state: *state_mod.CompilerState, doc: *ast.Document) 
     try registerStructNames(state, doc);
     try registerFunctions(state, doc);
     try registerModuleDecls(state, doc);
+    try state.buildNamespaces();
 
     for (doc.statements) |s| {
         try decl_types.compileDeclaration(state, s);
     }
     try registerExterns(state, doc);
+    try state.buildNamespaces();
     try local_types.hoist(state, doc.statements);
 }
 
 fn requireEntryMain(state: *state_mod.CompilerState, doc: *ast.Document) !void {
-    const def = state.functions.getPtr("main") orelse {
+    const def = state.funcDefPtrByName("main") orelse {
         const loc = eofLocation(doc.source);
         return compile_errors.compileFail(
             doc.path,
@@ -232,41 +240,47 @@ fn registerStructNames(state: *state_mod.CompilerState, doc: *ast.Document) !voi
                 try generics.registerStructTemplate(state, s);
                 continue;
             }
-            try state.struct_nodes.put(s.struct_decl.name, s);
+            const node_sid = try state.structId(s.struct_decl.name);
+            try state.struct_nodes.put(node_sid, s);
             // A module can be parsed again after its declarations were already
             // laid out (import order interleaves parsing and compilation). Keep
             // the laid-out definition instead of replacing it with an empty
             // forward entry that would lose every field.
-            if (state.structs.get(s.struct_decl.name)) |existing| {
+            if (state.structDefByName(s.struct_decl.name)) |existing| {
                 if (existing.field_names.len > 0 or existing.size > 0) continue;
             }
-            try state.structs.put(s.struct_decl.name, .{
+            const sid = try state.structId(s.struct_decl.name);
+            try state.structs.put(sid, .{
                 .name = s.struct_decl.name,
-                .id = try state.structId(s.struct_decl.name),
+                .id = sid,
                 .size = 0,
                 .alignment = 1,
                 .is_extern = s.struct_decl.is_extern,
                 .abi = s.struct_decl.abi,
+                .origin = s,
                 .offsets = std.StringHashMap(i32).init(state.allocator),
                 .types = std.StringHashMap([]const u8).init(state.allocator),
             });
         } else if (s.* == .enum_decl) {
-            try state.enums.put(s.enum_decl.name, .{
+            const eid = try state.enumDeclId(s.enum_decl.name);
+            try state.enums.put(eid, .{
                 .name = s.enum_decl.name,
                 .variants = std.StringHashMap(i32).init(state.allocator),
             });
         } else if (s.* == .error_decl) {
-            try state.error_sets.put(s.error_decl.name, .{
+            const eid = try state.errorSetDeclId(s.error_decl.name);
+            try state.error_sets.put(eid, .{
                 .name = s.error_decl.name,
                 .variants = std.StringHashMap([]const u8).init(state.allocator),
             });
         } else if (s.* == .type_decl) {
             // Stub so `@struct` fields may mention `*Name` before `@type Name = …`.
-            if (state.typedefs.contains(s.type_decl.name)) continue;
-            if (state.structs.contains(s.type_decl.name) or state.enums.contains(s.type_decl.name) or
-                state.error_sets.contains(s.type_decl.name))
+            if (state.hasTypedefExact(s.type_decl.name)) continue;
+            if (state.hasStructExact(s.type_decl.name) or state.hasEnumExact(s.type_decl.name) or
+                state.hasErrorSetExact(s.type_decl.name))
                 continue;
-            try state.typedefs.put(s.type_decl.name, .{
+            const tid = try state.typedefDeclId(s.type_decl.name);
+            try state.typedefs.put(tid, .{
                 .name = s.type_decl.name,
                 .underlying = "",
                 .distinct = s.type_decl.distinct,
@@ -292,9 +306,10 @@ fn registerFunctions(state: *state_mod.CompilerState, doc: *ast.Document) !void 
     defer stack.deinit();
 
     var it = state.functions.keyIterator();
-    while (it.next()) |name| {
-        if (!visited.contains(name.*)) {
-            _ = try dfsRecursive(state, name.*, &visited, &stack);
+    while (it.next()) |fid| {
+        const fname = state.declName(fid.*);
+        if (!visited.contains(fname)) {
+            _ = try dfsRecursive(state, fname, &visited, &stack);
         }
     }
 }
@@ -305,8 +320,9 @@ fn registerFunctions(state: *state_mod.CompilerState, doc: *ast.Document) !void 
 fn buildMethodIndex(state: *state_mod.CompilerState) !void {
     var it = state.functions.keyIterator();
     while (it.next()) |full| {
-        const idx = std.mem.lastIndexOf(u8, full.*, "::") orelse continue;
-        const bare = full.*[idx + 2 ..];
+        const fname = state.declName(full.*);
+        const idx = std.mem.lastIndexOf(u8, fname, "::") orelse continue;
+        const bare = fname[idx + 2 ..];
         const gop = try state.method_index.getOrPut(bare);
         if (!gop.found_existing) gop.value_ptr.* = .empty;
         try gop.value_ptr.append(state.allocator, full.*);
@@ -333,10 +349,10 @@ fn optionalSliceEql(a: ?[]const u8, b: ?[]const u8) bool {
 
 fn calleeReturnType(state: *state_mod.CompilerState, callee: *ast.Node, full_name: []const u8) ?[]const u8 {
     if (callee.* == .primary and callee.primary.kind == .identifier) {
-        if (state.functions.get(callee.primary.name)) |def| return def.return_type;
+        if (state.funcDefByName(callee.primary.name)) |def| return def.return_type;
     }
     if (path_mod.tryResolveStaticPath(state, callee) catch null) |p| {
-        if (state.functions.get(p)) |def| return def.return_type;
+        if (state.funcDefByName(p)) |def| return def.return_type;
     }
     if (callee.* == .member and callee.member.property.* == .primary) {
         const prop = callee.member.property.primary.name;
@@ -350,13 +366,13 @@ fn calleeReturnType(state: *state_mod.CompilerState, callee: *ast.Node, full_nam
                 const canon = if (types.lookupStruct(state, tn)) |sd| sd.name else types.unwrapOptionalDisplay(tn);
                 var buf: [256]u8 = undefined;
                 const method_name = std.fmt.bufPrint(&buf, "{s}::{s}", .{ canon, prop }) catch return null;
-                if (state.functions.get(method_name)) |def| return def.return_type;
+                if (state.funcDefByName(method_name)) |def| return def.return_type;
             }
         } else if (types.resolveType(state, object)) |obj_type| {
             const canon = if (types.lookupStruct(state, obj_type)) |sd| sd.name else types.unwrapOptionalDisplay(obj_type);
             var buf: [256]u8 = undefined;
             const method_name = std.fmt.bufPrint(&buf, "{s}::{s}", .{ canon, prop }) catch return null;
-            if (state.functions.get(method_name)) |def| return def.return_type;
+            if (state.funcDefByName(method_name)) |def| return def.return_type;
         }
     }
     return null;
@@ -439,13 +455,13 @@ fn refineErrorReturns(state: *state_mod.CompilerState) !void {
             const def = e.value_ptr;
             if (def.node.* != .function_decl) continue;
             var carries = false;
-            scanReturnsForError(state, def.node.function_decl.body, e.key_ptr.*, &carries);
+            scanReturnsForError(state, def.node.function_decl.body, state.declName(e.key_ptr.*), &carries);
             if (!carries) continue;
             // A typed error set (`: IoError`) is a closed contract — widening it to
             // `IoError | error` would let any open error leak through. Only bare
             // `error`-allowing unions participate in refinement.
             if (def.return_type) |rt| {
-                if (!types.typeAllowsError(rt) and state.error_sets.contains(rt)) continue;
+                if (!types.typeAllowsError(rt) and state.hasErrorSetExact(rt)) continue;
             }
             const before = def.return_type;
             if (def.return_type == null) {
@@ -489,7 +505,8 @@ fn collectFuncs(state: *state_mod.CompilerState, node: *ast.Node, struct_name: ?
                 return_type = typecheck.typeAstToDisplayQualified(rt, state) catch null;
             }
             try analyzeBody(state, fn_decl.body, &calls, &has_loop, &has_return, &return_type, fn_decl.name);
-            try state.functions.put(fn_decl.name, .{
+            const fid = try state.funcDeclId(fn_decl.name);
+            try state.functions.put(fid, .{
                 .node = node,
                 .has_loop = has_loop,
                 .has_return = has_return,
@@ -541,7 +558,7 @@ fn analyzeBody(
                                     }
                                 }
                             } else if (arg.* == .primary and arg.primary.kind == .identifier) {
-                                if (state.structs.contains(arg.primary.name)) {
+                                if (state.hasStructExact(arg.primary.name)) {
                                     const ptr_ty = try std.fmt.allocPrint(state.allocator, "*{s}", .{arg.primary.name});
                                     try state.owned.append(state.allocator, ptr_ty);
                                     return_type.* = ptr_ty;
@@ -662,7 +679,7 @@ fn analyzeBody(
 fn markRecursive(state: *state_mod.CompilerState, stack: *std.StringHashMap(void)) void {
     var sit = stack.keyIterator();
     while (sit.next()) |s| {
-        if (state.functions.getPtr(s.*)) |d| d.is_recursive = true;
+        if (state.funcDefPtrByName(s.*)) |d| d.is_recursive = true;
     }
 }
 
@@ -677,18 +694,19 @@ fn dfsRecursive(
     try visited.put(func_name, {});
     try stack.put(func_name, {});
 
-    const def = state.functions.getPtr(func_name) orelse {
+    const def = state.funcDefPtrByName(func_name) orelse {
         _ = stack.remove(func_name);
         return false;
     };
 
     var cit = def.calls.keyIterator();
     while (cit.next()) |call_name| {
-        if (state.functions.contains(call_name.*)) {
+        if (state.hasFuncExact(call_name.*)) {
             if (try dfsRecursive(state, call_name.*, visited, stack)) markRecursive(state, stack);
         }
         if (state.method_index.get(call_name.*)) |matches| {
-            for (matches.items) |mangled| {
+            for (matches.items) |mid| {
+                const mangled = state.declName(mid);
                 if (try dfsRecursive(state, mangled, visited, stack)) markRecursive(state, stack);
             }
         }
@@ -702,7 +720,7 @@ fn dfsRecursive(
 /// Free functions often take `self: *T`; using `fn_name` alone would treat the
 /// module path as the struct (wrong). Falls back to null when unannotated.
 fn selfReceiverTypeName(state: *state_mod.CompilerState, full_name: []const u8) ?[]const u8 {
-    const def = state.functions.get(full_name) orelse return null;
+    const def = state.funcDefByName(full_name) orelse return null;
     if (def.node.* != .function_decl) return null;
     const f = &def.node.function_decl;
     const plist = switch (f.params.*) {
@@ -721,8 +739,8 @@ fn selfReceiverTypeName(state: *state_mod.CompilerState, full_name: []const u8) 
 }
 
 fn externNameConflicts(state: *state_mod.CompilerState, name: []const u8) bool {
-    return state.externs.contains(name) or
-        state.functions.contains(name) or
+    return state.hasExternExact(name) or
+        state.hasFuncExact(name) or
         state.global_vars.contains(name) or
         state.global_types.contains(name) or
         state.global_consts.contains(name) or
@@ -831,7 +849,11 @@ fn registerExterns(state: *state_mod.CompilerState, doc: *ast.Document) !void {
             }
         }
 
-        try state.externs.put(ext.name, info);
+        const xid = if (info.kind == .func)
+            try state.externDeclId(ext.name)
+        else
+            try state.decls.intern(.extern_data, ext.name, null);
+        try state.externs.put(xid, info);
     }
 }
 

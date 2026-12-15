@@ -14,8 +14,13 @@ pub fn parseCompilerStruct(self: *Parser) ParseError!*Node {
 }
 
 /// Parses `@struct Name { ... }` or `@extern "<abi>" @struct Name { ... }`.
-/// When `is_extern` is true, the struct represents an extern ABI aggregate layout.
-pub fn parseCompilerStructWithExtern(self: *Parser, is_extern: bool, abi: ?[]const u8) ParseError!*Node {
+/// When `is_extern` is true, the struct represents an extern ABI aggregate
+/// layout.
+pub fn parseCompilerStructWithExtern(
+    self: *Parser,
+    is_extern: bool,
+    abi: ?[]const u8,
+) ParseError!*Node {
     const struct_token = self.previous() orelse return error.ParseFailed;
     const name = try self.consume(.identifier, "Expected struct name", null);
     // `@struct Name(T: type)` — generic struct template.

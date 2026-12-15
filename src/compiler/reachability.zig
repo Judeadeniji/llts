@@ -52,7 +52,7 @@ pub fn compute(state: *CompilerState, doc: *ast.Document) !Result {
     var work: std.ArrayList([]const u8) = .empty;
     defer work.deinit(state.allocator);
 
-    if (state.functions.contains("main")) {
+    if (state.hasFuncExact("main")) {
         try enqueueFunction(&result, &work, "main");
     }
 
@@ -66,15 +66,15 @@ pub fn compute(state: *CompilerState, doc: *ast.Document) !Result {
     while (work.items.len > 0) {
         const name = work.pop().?;
         if (result.functions.contains(name)) continue;
-        if (!state.functions.contains(name)) continue;
+        if (!state.hasFuncExact(name)) continue;
         try result.functions.put(name, {});
 
-        const def = state.functions.get(name).?;
+        const def = state.funcDefByName(name).?;
         try collectRefsFromFunction(state, name, def.node, &result, &work);
 
         var cit = def.calls.keyIterator();
         while (cit.next()) |call_name| {
-            var targets = try expandCallTargets(state, call_name.*);
+            var targets = try expandCallTargets(state, state.moduleKeyOfFunc(name), call_name.*);
             defer targets.deinit(state.allocator);
             for (targets.items) |target| try enqueueFunction(&result, &work, target);
         }
@@ -85,15 +85,15 @@ pub fn compute(state: *CompilerState, doc: *ast.Document) !Result {
     while (work.items.len > 0) {
         const name = work.pop().?;
         if (result.functions.contains(name)) continue;
-        if (!state.functions.contains(name)) continue;
+        if (!state.hasFuncExact(name)) continue;
         try result.functions.put(name, {});
 
-        const def = state.functions.get(name).?;
+        const def = state.funcDefByName(name).?;
         try collectRefsFromFunction(state, name, def.node, &result, &work);
 
         var cit = def.calls.keyIterator();
         while (cit.next()) |call_name| {
-            var targets = try expandCallTargets(state, call_name.*);
+            var targets = try expandCallTargets(state, state.moduleKeyOfFunc(name), call_name.*);
             defer targets.deinit(state.allocator);
             for (targets.items) |target| try enqueueFunction(&result, &work, target);
         }
@@ -143,30 +143,32 @@ fn enqueueFunction(result: *Result, work: *std.ArrayList([]const u8), name: []co
     try work.append(result.allocator, name);
 }
 
-fn expandCallTargets(state: *CompilerState, call_name: []const u8) !std.ArrayList([]const u8) {
+/// Resolve a call name to reachable function keys (phase D): an exact
+/// (qualified) key wins; a bare name resolves through the *caller's* module
+/// namespace (stored `Decl.parent`, no name parsing), then falls back to
+/// the bare-name method index, which over-approximates method calls whose
+/// receiver type is unknown here. Typecheck owns ambiguity diagnostics;
+/// reachability only needs a sound over-approximation.
+fn expandCallTargets(state: *CompilerState, caller_module: ?[]const u8, call_name: []const u8) !std.ArrayList([]const u8) {
     var targets: std.ArrayList([]const u8) = .empty;
 
-    if (!state.isNativeCallable(call_name)) {
-        var kit = state.functions.keyIterator();
-        while (kit.next()) |k| {
-            if (std.mem.eql(u8, k.*, call_name)) {
-                try targets.append(state.allocator, k.*);
+    if (state.hasFuncExact(call_name)) {
+        try targets.append(state.allocator, call_name);
+        return targets;
+    }
+    if (std.mem.indexOf(u8, call_name, "::") != null) return targets;
+
+    if (caller_module) |mk| {
+        if (state.namespaces.get(mk)) |ns| {
+            if (ns.funcs.get(call_name)) |id| {
+                try targets.append(state.allocator, state.declName(id));
                 return targets;
             }
         }
     }
-
-    if (std.mem.indexOf(u8, call_name, "::") != null) return targets;
-
-    {
-        var kit = state.functions.keyIterator();
-        while (kit.next()) |k| {
-            if (std.mem.endsWith(u8, k.*, call_name)) {
-                const prefix_len = k.*.len - call_name.len;
-                if (prefix_len >= 2 and std.mem.eql(u8, k.*[prefix_len - 2 .. prefix_len], "::")) {
-                    try targets.append(state.allocator, k.*);
-                }
-            }
+    if (state.method_index.get(call_name)) |matches| {
+        for (matches.items) |mid| {
+            try targets.append(state.allocator, state.declName(mid));
         }
     }
     return targets;
@@ -295,7 +297,7 @@ fn collectRefs(
         .primary => |p| {
             if (p.kind == .identifier) {
                 // First-class function value (`$f = add`) must keep `add` reachable.
-                if (state.functions.contains(p.name)) {
+                if (state.hasFuncExact(p.name)) {
                     try enqueueFunction(result, work, p.name);
                 } else {
                     try noteGlobalRead(state, p.name, result);
@@ -313,7 +315,7 @@ fn noteStaticPath(
     work: *std.ArrayList([]const u8),
 ) !void {
     if (try path.tryResolveStaticPath(state, node)) |name| {
-        if (state.functions.contains(name)) {
+        if (state.hasFuncExact(name)) {
             try enqueueFunction(result, work, name);
         } else {
             try noteGlobalRead(state, name, result);
@@ -332,7 +334,7 @@ fn noteGlobalRead(state: *CompilerState, name: []const u8, result: *Result) !voi
         }
     }
     if (state.isExternData(name)) {
-        if (state.externs.get(name)) |ext| {
+        if (state.externDefByName(name)) |ext| {
             try result.externs.put(ext.symbol, {});
         } else {
             try result.externs.put(name, {});
@@ -341,7 +343,7 @@ fn noteGlobalRead(state: *CompilerState, name: []const u8, result: *Result) !voi
 }
 
 fn noteExternRef(state: *CompilerState, name: []const u8, result: *Result) !void {
-    if (state.externs.get(name)) |ext| {
+    if (state.externDefByName(name)) |ext| {
         try result.externs.put(ext.symbol, {});
     } else {
         try result.externs.put(name, {});
@@ -349,7 +351,7 @@ fn noteExternRef(state: *CompilerState, name: []const u8, result: *Result) !void
 }
 
 fn selfReceiverTypeName(state: *CompilerState, full_name: []const u8) ?[]const u8 {
-    const def = state.functions.get(full_name) orelse return null;
+    const def = state.funcDefByName(full_name) orelse return null;
     if (def.node.* != .function_decl) return null;
     const f = &def.node.function_decl;
     const plist = switch (f.params.*) {
@@ -369,7 +371,10 @@ fn selfReceiverTypeName(state: *CompilerState, full_name: []const u8) ?[]const u
 /// module-qualified name (`std/mem/arena.lls::arena_alloc`) is not a method:
 /// stripping its last `::` yields a file key, and treating that as a struct
 /// name silently drops the call target. Only a struct-shaped prefix counts.
-fn receiverTypeFromName(fname: []const u8) ?[]const u8 {
+fn receiverTypeFromName(state: *CompilerState, fname: []const u8) ?[]const u8 {
+    // Stored `Decl.parent` first (phase D); the spelling parse below only
+    // remains for instance methods registered after namespace building.
+    if (state.ownerStructOfFunc(fname)) |sid| return state.declName(sid);
     const idx = std.mem.lastIndexOf(u8, fname, "::") orelse return null;
     const prefix = fname[0..idx];
     if (std.mem.endsWith(u8, prefix, ".lls")) return null;
@@ -384,15 +389,18 @@ fn noteCall(
     work: *std.ArrayList([]const u8),
 ) !void {
     if (callee.* == .primary and std.mem.eql(u8, callee.primary.name, "@spawn")) {
-        var it = state.externs.iterator();
-        while (it.next()) |entry| {
-            if (std.mem.eql(u8, entry.value_ptr.symbol, "spawn")) {
-                try result.externs.put(entry.value_ptr.symbol, {});
-                return;
-            }
-        }
+        // `@spawn` is a language primitive backed by the builtin extern.
+        try result.externs.put(state_mod.builtin_spawn_symbol, {});
         return;
     }
+    const callee_loc = callee.loc();
+    const module_key: ?[]const u8 = mk_blk: {
+        if (func_name) |f| {
+            if (state.moduleKeyOfFunc(f)) |mk| break :mk_blk mk;
+        }
+        if (callee_loc.path.len > 0) break :mk_blk callee_loc.path;
+        break :mk_blk null;
+    };
     if (try resolveCallTarget(state, callee)) |name| {
         if (state.isNativeCallable(name)) {
             try noteExternRef(state, name, result);
@@ -407,7 +415,7 @@ fn noteCall(
                 return;
             }
         }
-        var targets = try expandCallTargets(state, name);
+        var targets = try expandCallTargets(state, module_key, name);
         defer targets.deinit(state.allocator);
         for (targets.items) |target| try enqueueFunction(result, work, target);
         return;
@@ -421,12 +429,12 @@ fn noteCall(
             if (object.* == .primary and object.primary.kind == .identifier and std.mem.eql(u8, object.primary.name, "self")) {
                 if (func_name) |fname| {
                     // Prefer annotated `self: *T` over assuming `fname` is `T::method`.
-                    const type_name = selfReceiverTypeName(state, fname) orelse receiverTypeFromName(fname);
+                    const type_name = selfReceiverTypeName(state, fname) orelse receiverTypeFromName(state, fname);
                     if (type_name) |tn| {
                         const canon = if (types.lookupStruct(state, tn)) |sd| sd.name else tn;
                         const method_name = try std.fmt.allocPrint(state.allocator, "{s}::{s}", .{ canon, prop });
                         defer state.allocator.free(method_name);
-                        var targets = try expandCallTargets(state, method_name);
+                        var targets = try expandCallTargets(state, module_key, method_name);
                         defer targets.deinit(state.allocator);
                         for (targets.items) |target| try enqueueFunction(result, work, target);
                         return;
@@ -442,12 +450,12 @@ fn noteCall(
                     std.mem.eql(u8, inner_mem.object.primary.name, "self"))
                 {
                     if (func_name) |fname| {
-                        const self_type_name = selfReceiverTypeName(state, fname) orelse receiverTypeFromName(fname);
+                        const self_type_name = selfReceiverTypeName(state, fname) orelse receiverTypeFromName(state, fname);
                         if (self_type_name) |stn| {
                             if (types.lookupStruct(state, stn)) |sd| {
                                 const field_name = inner_mem.property.primary.name;
                                 // Canonical IR first; displays only for defs without field IR.
-                                var inner_type: ?[]const u8 = if (sd.field_irs.get(field_name)) |ft| ir.structNameOf(ft) else null;
+                                var inner_type: ?[]const u8 = if (sd.field_irs.get(field_name)) |ft| (if (ir.structIdOf(ft)) |sid| state.declName(sid) else null) else null;
                                 if (inner_type == null) {
                                     if (sd.types.get(field_name)) |field_ty| inner_type = types.unwrapOptionalDisplay(field_ty);
                                 }
@@ -455,7 +463,7 @@ fn noteCall(
                                     const canon = if (types.lookupStruct(state, it)) |isd| isd.name else it;
                                     const method_name = try std.fmt.allocPrint(state.allocator, "{s}::{s}", .{ canon, prop });
                                     defer state.allocator.free(method_name);
-                                    var targets = try expandCallTargets(state, method_name);
+                                    var targets = try expandCallTargets(state, module_key, method_name);
                                     defer targets.deinit(state.allocator);
                                     for (targets.items) |target| try enqueueFunction(result, work, target);
                                     return;
@@ -466,16 +474,16 @@ fn noteCall(
                 }
             }
             if (state.type_ir_of_results.get(mem.object)) |obj_t| {
-                if (ir.structNameOf(obj_t)) |type_name| {
-                    try enqueueMethodTargets(state, result, work, type_name, prop);
+                if (ir.structIdOf(obj_t)) |sid| {
+                    try enqueueMethodTargets(state, module_key, result, work, state.declName(sid), prop);
                 }
             } else if (types.resolveType(state, mem.object)) |type_name| {
-                try enqueueMethodTargets(state, result, work, type_name, prop);
+                try enqueueMethodTargets(state, module_key, result, work, type_name, prop);
             } else {
                 if (state.isNativeCallable(prop)) {
                     try noteExternRef(state, prop, result);
                 } else {
-                    var targets = try expandCallTargets(state, prop);
+                    var targets = try expandCallTargets(state, module_key, prop);
                     defer targets.deinit(state.allocator);
                     for (targets.items) |target| try enqueueFunction(result, work, target);
                 }
@@ -486,6 +494,7 @@ fn noteCall(
 
 fn enqueueMethodTargets(
     state: *CompilerState,
+    module_key: ?[]const u8,
     result: *Result,
     work: *std.ArrayList([]const u8),
     type_name: []const u8,
@@ -495,7 +504,7 @@ fn enqueueMethodTargets(
     if (sd.offsets.get(prop) != null) return;
     const method_name = try std.fmt.allocPrint(state.allocator, "{s}::{s}", .{ sd.name, prop });
     defer state.allocator.free(method_name);
-    var targets = try expandCallTargets(state, method_name);
+    var targets = try expandCallTargets(state, module_key, method_name);
     defer targets.deinit(state.allocator);
     for (targets.items) |target| try enqueueFunction(result, work, target);
 }

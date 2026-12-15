@@ -1,0 +1,10 @@
+# expect: @spawn task captures a value that is not sendable across a task boundary
+@const $fake = @import("tests/fixtures/user_chan/concurrency");
+
+@func bad(ch: fake.Chan(i64)) {
+    @spawn(@func(): void {
+        _ = ch;
+    });
+}
+
+pub @func main() {}

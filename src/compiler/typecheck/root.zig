@@ -15,6 +15,7 @@ const cfg_mod = @import("cfg.zig");
 const flow_mod = @import("flow.zig");
 const reachability = @import("../reachability.zig");
 const const_eval = @import("../const_eval.zig");
+const sendability = @import("../analyze/sendability.zig");
 
 /// Binding at the root of a place expression: `a`, `a.b.c`, `a[i].b` → `a`.
 fn placeRoot(node: *const ast.Node) ?[]const u8 {
@@ -36,7 +37,7 @@ pub fn typeOfConstValue(state: *state_mod.CompilerState, ta: ir.TypeAlloc, val: 
         .i64 => ir.TI64,
         .f64 => ir.TF64,
         .string => ir.TString,
-        .enum_variant => |ev| ir.Type{ .enum_ = ev.enum_name },
+        .enum_variant => |ev| ir.Type{ .enum_ = try state.enumDeclId(ev.enum_name) },
         .array => |arr| {
             if (arr.elements.items.len == 0) {
                 return try ta.arrayType(ir.TUnknown, 0, false);
@@ -58,8 +59,8 @@ pub fn typeOfConstValue(state: *state_mod.CompilerState, ta: ir.TypeAlloc, val: 
             return try ta.tupleType(types);
         },
         .struct_val => |s| {
-            if (state.structs.get(s.type_name)) |_| {
-                return ir.Type{ .struct_ = s.type_name };
+            if (state.structDefByName(s.type_name)) |_| {
+                return ir.Type{ .struct_ = try state.structDeclId(s.type_name) };
             }
             var fields = try ta.allocator.alloc(ir.ShapeField, s.fields.count());
             var it = s.fields.iterator();
@@ -363,8 +364,24 @@ pub const Env = struct {
     }
 };
 
+/// Bare variant spelling behind a composed variant-decl name
+/// (`Enum.Variant` → `Variant`); declaration names are binder keys, while
+/// variant lookups key on the short spelling.
+fn shortVariantName(name: []const u8) []const u8 {
+    if (std.mem.lastIndexOfScalar(u8, name, '.')) |dot| return name[dot + 1 ..];
+    return name;
+}
+
+/// True when `t` is a module pseudo-type (a `module`-kind declaration used
+/// as a struct type) — identity by kind, never by a `module:` spelling.
+fn isModuleType(state: *state_mod.CompilerState, t: ir.Type) bool {
+    if (t != .struct_) return false;
+    const d = state.decls.get(t.struct_) orelse return false;
+    return d.kind == .module;
+}
+
 pub fn ownDisplay(state: *state_mod.CompilerState, t: ir.Type) ![]const u8 {
-    const s = try ir.displayTypeAlloc(state.allocator, t);
+    const s = try ir.displayTypeAlloc(state.allocator, &state.decls, t);
     try state.owned.append(state.allocator, s);
     return s;
 }
@@ -372,7 +389,7 @@ pub fn ownDisplay(state: *state_mod.CompilerState, t: ir.Type) ![]const u8 {
 /// Like `ownDisplay`, but keeps module qualifiers — for displays stored in
 /// `global_types` / signatures that are later re-parsed via `parseDisplayType`.
 pub fn ownDisplayQualified(state: *state_mod.CompilerState, t: ir.Type) ![]const u8 {
-    const s = try ir.displayTypeQualifiedAlloc(state.allocator, t);
+    const s = try ir.displayTypeQualifiedAlloc(state.allocator, &state.decls, t);
     try state.owned.append(state.allocator, s);
     return s;
 }
@@ -653,9 +670,10 @@ fn requireAssignAt(state: *state_mod.CompilerState, got: ir.Type, expected: ir.T
     }
     // Whole enum value → literal field only when RHS is that static variant.
     if (got == .enum_ and expected == .enum_lit) {
-        if (std.mem.eql(u8, got.enum_, expected.enum_lit.enum_name)) {
+        if (got.enum_ == expected.enum_lit.enm) {
             if (from) |node| {
-                if (isEnumVariantValue(state, node, expected.enum_lit.enum_name, expected.enum_lit.variant)) return;
+                const vname = shortVariantName(state.declName(expected.enum_lit.variant));
+                if (isEnumVariantValue(state, node, state.declName(expected.enum_lit.enm), vname)) return;
             }
         }
     }
@@ -1465,8 +1483,8 @@ fn matchesErrorMemberToType(state: *state_mod.CompilerState, node: *ast.Node, go
     if (got != .error_set) return false;
     const exp = ir.peelDefined(expected);
     if (exp == .error_lit) {
-        if (!std.mem.eql(u8, got.error_set, exp.error_lit.set_name)) return false;
-        return isErrorMemberValue(state, node, exp.error_lit.set_name, exp.error_lit.variant);
+        if (got.error_set != exp.error_lit.set) return false;
+        return isErrorMemberValue(state, node, state.declName(exp.error_lit.set), shortVariantName(state.declName(exp.error_lit.variant)));
     }
     if (exp == .union_) {
         for (exp.union_) |arm| {
@@ -1603,7 +1621,7 @@ fn lookupModuleDeclExact(state: *state_mod.CompilerState, ta: ir.TypeAlloc, mod_
 
     var qbuf: [512]u8 = undefined;
     const q = std.fmt.bufPrint(&qbuf, "{s}::{s}", .{ mod_path, member }) catch return null;
-    if (state.externs.get(q)) |ext| {
+    if (state.externDefByName(q)) |ext| {
         return switch (ext.kind) {
             .data => try externCTypeToIr(ta, ext.data_type.?),
             .func => compiler_errors.compileFailFmt(state, "extern function '{s}' can only be called directly", .{ir.cleanTypeName(q)}),
@@ -1612,11 +1630,11 @@ fn lookupModuleDeclExact(state: *state_mod.CompilerState, ta: ir.TypeAlloc, mod_
     if (preferredGlobalIr(state, q)) |t| return t;
     if (state.exports.contains(q) or state.global_vars.contains(q) or state.global_consts.contains(q)) {
         if (try funcTypeOfName(state, ta, q)) |ft| return ft;
-        if (state.structs.contains(q) or state.enums.contains(q) or state.error_sets.contains(q) or state.typedefs.contains(q)) return ir.TType;
+        if (state.hasStructExact(q) or state.hasEnumExact(q) or state.hasErrorSetExact(q) or state.hasTypedefExact(q)) return ir.TType;
         return ir.TUnknown;
     }
     if (try funcTypeOfName(state, ta, q)) |ft| return ft;
-    if (state.structs.contains(q) or state.enums.contains(q) or state.error_sets.contains(q) or state.typedefs.contains(q)) return ir.TType;
+    if (state.hasStructExact(q) or state.hasEnumExact(q) or state.hasErrorSetExact(q) or state.hasTypedefExact(q)) return ir.TType;
     if (state.native_globals.contains(member)) return ir.TUnknown;
     return null;
 }
@@ -1647,11 +1665,12 @@ fn fieldTypeFromUnion(state: *state_mod.CompilerState, ta: ir.TypeAlloc, union_t
     if (union_t != .union_) return .{ .ty = ir.TUnknown, .conflict = false };
     var field_types: std.ArrayList(ir.Type) = .empty;
     defer field_types.deinit(ta.allocator);
-    var enum_parent: ?[]const u8 = null;
+    var enum_parent: ?ir.DeclId = null;
     var all_kind_lits = std.mem.eql(u8, field, "kind");
 
     for (union_t.union_) |arm| {
-        const sname = ir.structNameOf(arm) orelse return .{ .ty = ir.TUnknown, .conflict = false };
+        const sid = ir.structIdOf(arm) orelse return .{ .ty = ir.TUnknown, .conflict = false };
+        const sname = state.declName(sid);
         const def = from_ast.lookupStruct(state, sname) orelse return .{ .ty = ir.TUnknown, .conflict = false };
         if (def.types.get(field) == null) return .{ .ty = ir.TUnknown, .conflict = false };
         const ft = try fieldTypeFromStruct(state, ta, sname, field);
@@ -1659,9 +1678,9 @@ fn fieldTypeFromUnion(state: *state_mod.CompilerState, ta: ir.TypeAlloc, union_t
         if (all_kind_lits) {
             if (ft == .enum_lit) {
                 if (enum_parent) |ep| {
-                    if (!std.mem.eql(u8, ep, ft.enum_lit.enum_name)) all_kind_lits = false;
+                    if (ep != ft.enum_lit.enm) all_kind_lits = false;
                 } else {
-                    enum_parent = ft.enum_lit.enum_name;
+                    enum_parent = ft.enum_lit.enm;
                 }
             } else {
                 all_kind_lits = false;
@@ -1715,7 +1734,7 @@ fn resolveSwitchVariant(state: *state_mod.CompilerState, pat: *ast.Node, enum_na
     if (mem.property.* != .primary) return null;
     const ename = from_ast.resolveEnumName(state, mem.object) orelse return null;
     if (!std.mem.eql(u8, ename, enum_name)) return null;
-    if (state.enums.get(ename)) |ed| {
+    if (state.enumDefByName(ename)) |ed| {
         if (!ed.variants.contains(mem.property.primary.name)) return null;
     } else return null;
     return mem.property.primary.name;
@@ -1723,6 +1742,7 @@ fn resolveSwitchVariant(state: *state_mod.CompilerState, pat: *ast.Node, enum_na
 
 /// Remaining discrim arms after named patterns are covered (for `@else` narrowing).
 fn remainingNarrowType(
+    state: *state_mod.CompilerState,
     ta: ir.TypeAlloc,
     n: KindNarrow,
     covered: *const std.StringHashMap(void),
@@ -1732,7 +1752,7 @@ fn remainingNarrowType(
     var it = n.map.iterator();
     while (it.next()) |e| {
         if (!covered.contains(e.key_ptr.*)) {
-            try arms.append(ta.allocator, .{ .struct_ = e.value_ptr.* });
+            try arms.append(ta.allocator, .{ .struct_ = try state.structDeclId(e.value_ptr.*) });
         }
     }
     if (arms.items.len == 0) return null;
@@ -1740,16 +1760,8 @@ fn remainingNarrowType(
     return try ta.unionType(arms.items);
 }
 
-/// Module prefix of `std/log.lls::default` → `std/log.lls`; null for a
-/// free function with no module qualifier.
-fn moduleOfFuncName(func_name: []const u8) ?[]const u8 {
-    const idx = std.mem.indexOf(u8, func_name, "::") orelse return null;
-    if (idx == 0) return null;
-    return func_name[0..idx];
-}
-
 fn fnReturnType(state: *state_mod.CompilerState, ta: ir.TypeAlloc, func_name: []const u8) !ir.Type {
-    if (state.functions.get(func_name)) |def| {
+    if (state.funcDefByName(func_name)) |def| {
         if (def.return_ir) |t| return t;
         if (def.node.* == .function_decl) {
             if (def.node.function_decl.return_type) |rt_node| {
@@ -1761,14 +1773,14 @@ fn fnReturnType(state: *state_mod.CompilerState, ta: ir.TypeAlloc, func_name: []
 }
 
 fn funcTypeOfName(state: *state_mod.CompilerState, ta: ir.TypeAlloc, func_name: []const u8) !?ir.Type {
-    if (!state.functions.contains(func_name)) return null;
+    if (!state.hasFuncExact(func_name)) return null;
     var params: std.ArrayList(ir.Type) = .empty;
     defer params.deinit(ta.allocator);
     var rest: ?ir.Type = null;
     var variadic = false;
     if (!try fnParamTypes(state, ta, func_name, &params, &rest, &variadic)) return null;
     const ret = try fnReturnType(state, ta, func_name);
-    const def = state.functions.get(func_name) orelse return null;
+    const def = state.funcDefByName(func_name) orelse return null;
     return try ta.funcType(params.items, ret, variadic, def.param_is_optional);
 }
 
@@ -1779,10 +1791,11 @@ fn resolveMethodSelfType(
     has_annotation: bool,
     annotated: ir.Type,
 ) TypecheckError!ir.Type {
-    const bare: ir.Type = .{ .struct_ = struct_name };
+    const sid = try state.structDeclId(struct_name);
+    const bare: ir.Type = .{ .struct_ = sid };
     if (!has_annotation) return try ta.ptrType(bare);
-    if (annotated == .struct_ and std.mem.eql(u8, annotated.struct_, struct_name)) return annotated;
-    if (annotated == .ptr and annotated.ptr.* == .struct_ and std.mem.eql(u8, annotated.ptr.*.struct_, struct_name))
+    if (annotated == .struct_ and annotated.struct_ == sid) return annotated;
+    if (annotated == .ptr and annotated.ptr.* == .struct_ and annotated.ptr.*.struct_ == sid)
         return annotated;
     const d = try ownDisplay(state, annotated);
     return compiler_errors.compileFailFmt(
@@ -1805,10 +1818,10 @@ fn requireMethodReceiver(
     if (ir.isSubtype(got, expected)) return true;
     // Value receivers auto-& into *T; *T auto-deref into value receivers.
     if (expected == .ptr and got == .struct_) {
-        if (expected.ptr.* == .struct_ and std.mem.eql(u8, got.struct_, expected.ptr.*.struct_)) return true;
+        if (expected.ptr.* == .struct_ and got.struct_ == expected.ptr.*.struct_) return true;
     }
     if (got == .ptr and expected == .struct_) {
-        if (got.ptr.* == .struct_ and std.mem.eql(u8, got.ptr.*.struct_, expected.struct_)) return true;
+        if (got.ptr.* == .struct_ and got.ptr.*.struct_ == expected.struct_) return true;
     }
     if (ir.optionalPayload(got)) |payload| {
         return requireMethodReceiver(state, payload, expected, method_name, from);
@@ -1827,13 +1840,14 @@ fn requireMethodReceiver(
 /// `mod.PageAllocator`). Used for associated functions: `List(i64).init(a)`.
 fn denotedStructName(state: *state_mod.CompilerState, node: *ast.Node) ?[]const u8 {
     if (state.type_call_ir_results.get(node)) |ty| {
-        return ir.structNameOf(ty);
+        if (ir.structIdOf(ty)) |sid| return state.declName(sid);
+        return null;
     }
     if (node.* == .primary and (node.primary.kind == .identifier or node.primary.kind == .register)) {
-        if (state.structs.contains(node.primary.name)) return node.primary.name;
+        if (state.hasStructExact(node.primary.name)) return node.primary.name;
     }
     if (path.tryResolveStaticPath(state, node) catch null) |p| {
-        if (state.structs.contains(p)) return p;
+        if (state.hasStructExact(p)) return p;
     }
     return null;
 }
@@ -1851,11 +1865,11 @@ fn methodHasSelfParam(state: *state_mod.CompilerState, method_name: []const u8) 
 }
 
 fn methodFunctionDecl(state: *state_mod.CompilerState, method_name: []const u8) ?*ast.FunctionDecl {
-    if (state.functions.getPtr(method_name)) |def| {
+    if (state.funcDefPtrByName(method_name)) |def| {
         if (def.node.* != .function_decl) return null;
         return &def.node.function_decl;
     }
-    if (state.templates.get(method_name)) |tmpl| {
+    if (state.funcTemplateNodeByName(method_name)) |tmpl| {
         if (tmpl.* != .function_decl) return null;
         return &tmpl.function_decl;
     }
@@ -1908,7 +1922,7 @@ fn resolveMethodCallee(
         if (sd.offsets.contains(prop)) return null;
         const method_name = try std.fmt.allocPrint(state.allocator, "{s}::{s}", .{ sd.name, prop });
         try state.owned.append(state.allocator, method_name);
-        if (!state.functions.contains(method_name) and !state.templates.contains(method_name)) return null;
+        if (!state.hasFuncExact(method_name) and !state.hasFuncTemplateExact(method_name)) return null;
         if (!methodIsStatic(state, method_name)) {
             return compiler_errors.compileFailFmt(
                 state,
@@ -1927,12 +1941,13 @@ fn resolveMethodCallee(
         return .{ .name = method_name, .receiver = null };
     }
 
-    const sname = ir.structNameOf(obj_ty) orelse return null;
+    const sid = ir.structIdOf(obj_ty) orelse return null;
+    const sname = state.declName(sid);
     const sd = from_ast.lookupStruct(state, sname) orelse return null;
     if (sd.offsets.contains(prop)) return null; // field, not method
     const method_name = try std.fmt.allocPrint(state.allocator, "{s}::{s}", .{ sd.name, prop });
     try state.owned.append(state.allocator, method_name);
-    if (!state.functions.contains(method_name) and !state.templates.contains(method_name)) return null;
+    if (!state.hasFuncExact(method_name) and !state.hasFuncTemplateExact(method_name)) return null;
     if (methodIsStatic(state, method_name)) {
         return compiler_errors.compileFailFmt(
             state,
@@ -1951,8 +1966,9 @@ fn resolveMethodCallee(
 /// method that does not hold for every element type (`Name(u8, 4)::sum`) must
 /// not fail instances that never call it.
 fn noteInstanceMethodUse(state: *state_mod.CompilerState, name: []const u8) TypecheckError!void {
-    const pending = state.instance_methods.fetchRemove(name) orelse return;
-    try state.instance_fns.put(name, {});
+    const mid = state.funcIdExact(name) orelse return;
+    const pending = state.instance_methods.fetchRemove(mid) orelse return;
+    try state.instance_fns.put(state.allocator, name, try state.funcDeclId(name));
     try state.pending_instances.append(state.allocator, .{
         .name = name,
         .depth = pending.value.depth,
@@ -1964,7 +1980,7 @@ fn noteInstanceMethodUse(state: *state_mod.CompilerState, name: []const u8) Type
 /// unannotated (defaults to *T) or explicitly `*T`. A by-value `self: T`
 /// (or no self at all) cannot mutate the caller's original.
 fn methodSelfIsPointerLike(state: *state_mod.CompilerState, method_name: []const u8) bool {
-    const def = state.functions.get(method_name) orelse return false;
+    const def = state.funcDefByName(method_name) orelse return false;
     if (def.node.* != .function_decl) return false;
     const f = &def.node.function_decl;
     const plist = switch (f.params.*) {
@@ -1981,7 +1997,7 @@ fn methodSelfIsPointerLike(state: *state_mod.CompilerState, method_name: []const
 }
 
 fn fnParamTypes(state: *state_mod.CompilerState, ta: ir.TypeAlloc, func_name: []const u8, out_params: *std.ArrayList(ir.Type), out_rest: *?ir.Type, out_variadic: *bool) !bool {
-    const def = state.functions.getPtr(func_name) orelse return false;
+    const def = state.funcDefPtrByName(func_name) orelse return false;
     if (def.node.* != .function_decl) return false;
     if (def.param_irs) |pirs| {
         for (pirs) |pt| try out_params.append(ta.allocator, pt);
@@ -2006,7 +2022,7 @@ fn fnParamTypes(state: *state_mod.CompilerState, ta: ir.TypeAlloc, func_name: []
     const method_struct: ?[]const u8 = blk: {
         if (std.mem.lastIndexOf(u8, f.name, "::")) |idx| {
             const sname = f.name[0..idx];
-            if (state.structs.contains(sname)) break :blk sname;
+            if (state.hasStructExact(sname)) break :blk sname;
         }
         break :blk null;
     };
@@ -2065,7 +2081,7 @@ fn resolveCalleeName(state: *state_mod.CompilerState, call: *const ast.Call) ?[]
 
 fn recordFnAliasIfAny(state: *state_mod.CompilerState, name: []const u8, value: *ast.Node) !void {
     if (value.* == .primary and (value.primary.kind == .identifier or value.primary.kind == .register)) {
-        if (state.functions.contains(value.primary.name)) {
+        if (state.hasFuncExact(value.primary.name)) {
             try state.fn_aliases.put(name, value.primary.name);
             return;
         }
@@ -2075,7 +2091,7 @@ fn recordFnAliasIfAny(state: *state_mod.CompilerState, name: []const u8, value: 
         }
     }
     if (path.tryResolveStaticPath(state, value) catch null) |p| {
-        if (state.functions.contains(p)) {
+        if (state.hasFuncExact(p)) {
             try state.fn_aliases.put(name, p);
             return;
         }
@@ -2087,11 +2103,11 @@ fn scanReturnFunctionTarget(state: *state_mod.CompilerState, node: *ast.Node) ?[
         .return_expr => |r| {
             if (r.return_value) |v| {
                 if (v.* == .primary and (v.primary.kind == .identifier or v.primary.kind == .register)) {
-                    if (state.functions.contains(v.primary.name)) return v.primary.name;
+                    if (state.hasFuncExact(v.primary.name)) return v.primary.name;
                     if (state.fn_aliases.get(v.primary.name)) |aliased| return aliased;
                 }
                 if (path.tryResolveStaticPath(state, v) catch null) |p| {
-                    if (state.functions.contains(p)) return p;
+                    if (state.hasFuncExact(p)) return p;
                 }
             }
             return null;
@@ -2138,7 +2154,7 @@ fn checkPipeTarget(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAlloc,
         if (is_static) {
             // A module export: a function is callable, anything else isn't.
             if (resolveCalleeName(state, c)) |name| {
-                if (state.functions.contains(name)) return;
+                if (state.hasFuncExact(name)) return;
             }
         } else if (try resolveMethodCallee(state, env, ta, c)) |_| return;
     }
@@ -2153,12 +2169,13 @@ fn noteDiag(state: *state_mod.CompilerState, node: *ast.Node) void {
     if (loc.line > 0) state.diag_line = loc.line;
     if (loc.column > 0) state.diag_column = loc.column;
     if (loc.path.len > 0) state.diag_path = loc.path;
+    if (loc.path.len > 0) state.module_hint = loc.path;
 }
 
 /// Attach a note pointing at a function's declaration to the diagnostic that
 /// was just reported: the caller learns where the signature it violated lives.
 fn noteFnDecl(state: *state_mod.CompilerState, fn_name: []const u8, comptime fmt: []const u8, args: anytype) void {
-    const def = state.functions.get(fn_name) orelse return;
+    const def = state.funcDefByName(fn_name) orelse return;
     compiler_errors.compileNoteNode(state, def.node, fmt, args);
 }
 
@@ -2166,7 +2183,7 @@ fn noteFnDecl(state: *state_mod.CompilerState, fn_name: []const u8, comptime fmt
 /// the declaration that lists the valid fields.
 fn noteStructDecl(state: *state_mod.CompilerState, struct_name: []const u8, comptime fmt: []const u8, args: anytype) void {
     const def = from_ast.lookupStruct(state, struct_name) orelse return;
-    const node = state.struct_nodes.get(def.name) orelse state.struct_nodes.get(struct_name) orelse return;
+    const node = state.structNodeByName(def.name) orelse state.structNodeByName(struct_name) orelse return;
     compiler_errors.compileNoteNode(state, node, fmt, args);
 }
 
@@ -2176,9 +2193,9 @@ fn noteStructDecl(state: *state_mod.CompilerState, struct_name: []const u8, comp
 fn noteFieldTypeDecl(state: *state_mod.CompilerState, struct_name: []const u8, field_name: []const u8, expected: ir.Type) void {
     const def = from_ast.lookupStruct(state, struct_name);
     const decl: ?*ast.Node = if (def) |d|
-        (state.struct_nodes.get(d.name) orelse state.struct_nodes.get(struct_name))
+        (state.structNodeByName(d.name) orelse state.structNodeByName(struct_name))
     else
-        state.struct_nodes.get(struct_name);
+        state.structNodeByName(struct_name);
 
     var annotated = false;
     if (decl) |node| {
@@ -2190,7 +2207,7 @@ fn noteFieldTypeDecl(state: *state_mod.CompilerState, struct_name: []const u8, f
                         state,
                         ann,
                         "field '{s}' is declared with type '{s}' here",
-                        .{ field_name, ir.displayType(expected) },
+                        .{ field_name, ir.displayType(&state.decls, expected) },
                     );
                     annotated = true;
                 }
@@ -2204,7 +2221,7 @@ fn noteFieldTypeDecl(state: *state_mod.CompilerState, struct_name: []const u8, f
     // the reader can see what the value has to look like.
     const peeled = ir.peelDefined(expected);
     if (peeled == .struct_) {
-        const type_name = peeled.struct_;
+        const type_name = state.declName(peeled.struct_);
         if (!std.mem.eql(u8, ir.cleanTypeName(type_name), ir.cleanTypeName(struct_name))) {
             noteStructDecl(state, type_name, "type '{s}' is declared here", .{ir.cleanTypeName(type_name)});
         }
@@ -2214,7 +2231,7 @@ fn noteFieldTypeDecl(state: *state_mod.CompilerState, struct_name: []const u8, f
 /// Note the enclosing function's declared return type on a return mismatch.
 fn noteDeclaredReturn(state: *state_mod.CompilerState, env: *Env, ret: ir.Type) void {
     const fn_name = env.current_fn orelse return;
-    noteFnDecl(state, fn_name, "function '{s}' is declared to return '{s}' here", .{ fn_name, ir.displayType(ret) });
+    noteFnDecl(state, fn_name, "function '{s}' is declared to return '{s}' here", .{ fn_name, ir.displayType(&state.decls, ret) });
 }
 
 /// Levenshtein distance, enough for "did you mean" on identifiers. Names
@@ -2246,15 +2263,15 @@ fn isKnownName(state: *state_mod.CompilerState, env: *Env, name: []const u8) boo
     var qualified_buf: [256]u8 = undefined;
     const qualified = std.fmt.bufPrint(&qualified_buf, "${s}", .{name}) catch null;
     return state.native_globals.contains(name) or
-        state.functions.contains(name) or
+        state.hasFuncExact(name) or
         state.fn_aliases.contains(name) or
-        state.templates.contains(name) or
-        state.struct_templates.contains(name) or
-        state.structs.contains(name) or
-        state.enums.contains(name) or
-        state.error_sets.contains(name) or
-        state.typedefs.contains(name) or
-        state.externs.contains(name) or
+        state.hasFuncTemplateExact(name) or
+        state.hasStructTemplateExact(name) or
+        state.hasStructExact(name) or
+        state.hasEnumExact(name) or
+        state.hasErrorSetExact(name) or
+        state.hasTypedefExact(name) or
+        state.hasExternExact(name) or
         state.global_vars.contains(name) or
         state.global_consts.contains(name) or
         state.global_types.contains(name) or
@@ -2283,7 +2300,7 @@ fn closestKnownName(state: *state_mod.CompilerState, env: *Env, name: []const u8
     var git = env.globals.keyIterator();
     while (git.next()) |key| considerClosest(&best, &best_dist, name, key.*);
     var fit = state.functions.keyIterator();
-    while (fit.next()) |key| considerClosest(&best, &best_dist, name, key.*);
+    while (fit.next()) |key| considerClosest(&best, &best_dist, name, state.declName(key.*));
     return best;
 }
 
@@ -2544,17 +2561,17 @@ fn inferPrimaryExpr(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAlloc
             const global_ty = env.lookup(p.name);
             const global_is_module = if (global_ty) |t| blk: {
                 const peeled = ir.peelDefined(t);
-                break :blk peeled == .struct_ and std.mem.startsWith(u8, peeled.struct_, "module:");
+                break :blk isModuleType(state, peeled);
             } else false;
             if (global_ty) |t| {
                 if (!global_is_module and !ir.involvesUnknown(t)) return t;
             }
             if (path.aliasModuleType(state, p.name)) |mod| {
-                return .{ .struct_ = mod };
+                return .{ .struct_ = try state.decls.intern(.module, mod, null) };
             }
             if (global_ty) |t| return t;
         }
-        if (state.externs.get(p.name)) |ext| {
+        if (state.externDefByName(p.name)) |ext| {
             return switch (ext.kind) {
                 .data => try externCTypeToIr(ta, ext.data_type.?),
                 .func => compiler_errors.compileFailFmt(state, "extern function '{s}' can only be called directly", .{ir.cleanTypeName(p.name)}),
@@ -2564,10 +2581,10 @@ fn inferPrimaryExpr(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAlloc
             if (gt != .unknown) return gt;
         }
         if (try funcTypeOfName(state, ta, p.name)) |ft| return ft;
-        if (state.templates.contains(p.name)) {
+        if (state.hasFuncTemplateExact(p.name)) {
             return compiler_errors.compileFailFmt(state, "Generic function '{s}' cannot be used as a value; call it with type arguments", .{ir.cleanTypeName(p.name)});
         }
-        if (state.structs.contains(p.name) or state.enums.contains(p.name) or state.error_sets.contains(p.name) or state.typedefs.contains(p.name)) {
+        if (state.hasStructExact(p.name) or state.hasEnumExact(p.name) or state.hasErrorSetExact(p.name) or state.hasTypedefExact(p.name)) {
             return ir.TType;
         }
         // Nothing declares this name: report it at the use site instead of
@@ -2795,21 +2812,21 @@ fn inferMemberExpr(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAlloc,
 fn inferMemberExprCore(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAlloc, m: ast.Member) TypecheckError!ir.Type {
     if (m.property.* == .primary) {
         if (from_ast.resolveErrorSetName(state, m.object)) |esname| {
-            if (state.error_sets.get(esname)) |ed| {
+            if (state.errorSetDefByName(esname)) |ed| {
                 if (!ed.variants.contains(m.property.primary.name)) {
                     return compiler_errors.compileFailFmt(state, "Unknown error member '{s}' on '{s}'", .{ m.property.primary.name, esname });
                 }
                 // Value `Set.Member` has parent set type (like enums).
-                return .{ .error_set = esname };
+                return .{ .error_set = try state.errorSetDeclId(esname) };
             }
         }
         if (from_ast.resolveEnumName(state, m.object)) |ename| {
-            if (state.enums.get(ename)) |ed| {
+            if (state.enumDefByName(ename)) |ed| {
                 if (!ed.variants.contains(m.property.primary.name)) {
                     return compiler_errors.compileFailFmt(state, "Unknown enum variant '{s}' on '{s}'", .{ m.property.primary.name, ename });
                 }
                 // Value `Enum.Variant` has parent enum type; singleton `Enum.Variant` is a *type* annotation.
-                return .{ .enum_ = ename };
+                return .{ .enum_ = try state.enumDeclId(ename) };
             }
         }
     }
@@ -2826,7 +2843,8 @@ fn inferMemberExprCore(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAl
     }
     if (m.property.* == .primary) {
         // Layout key first — `@type Name = {…}` registers under Name.
-        if (ir.structNameOf(obj)) |sname| {
+        if (ir.structIdOf(obj)) |sid| {
+            const sname = state.declName(sid);
             if (std.mem.startsWith(u8, sname, "module:")) {
                 const mod_path = sname["module:".len..];
                 const mod_display = if (m.object.* == .primary) m.object.primary.name else mod_path;
@@ -2917,7 +2935,7 @@ fn inferMemberExprCore(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAl
             }
             return ft;
         }
-        if (state.strict and field_obj != .unknown and ir.structNameOf(obj) == null and field_obj != .tuple and field_obj != .shape) {
+        if (state.strict and field_obj != .unknown and ir.structIdOf(obj) == null and field_obj != .tuple and field_obj != .shape) {
             const d = try ownDisplay(state, obj);
             return compiler_errors.compileFailFmt(state, "Cannot access field '{s}' on type '{s}'", .{ m.property.primary.name, d });
         }
@@ -3113,8 +3131,11 @@ fn inferAssignmentExpr(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAl
         // the variable (`x = null` inside `if (x != null)`).
         if (env.lookupDeclared(a.left.primary.name)) |existing| {
             try requireAssignFrom(state, val, existing, "assignment", a.right);
+            if (ir.isEscapingFunc(existing)) {
+                try validateEscapingTaskArg(state, env, a.right, val);
+            }
             assigned_ty = existing;
-        } else if (state.externs.get(a.left.primary.name)) |ext| {
+        } else if (state.externDefByName(a.left.primary.name)) |ext| {
             if (ext.kind == .data) {
                 const target = try externCTypeToIr(ta, ext.data_type.?);
                 try requireAssignFrom(state, val, target, "assignment to extern data symbol", a.right);
@@ -3141,6 +3162,9 @@ fn inferAssignmentExpr(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAl
                         return compiler_errors.compileFailFmt(state, "Tuple field .{s} out of range (len {d})", .{ mem.property.primary.name, field_obj.tuple.len });
                     }
                     try requireAssignFrom(state, val, field_obj.tuple[@intCast(ci)], "assignment to tuple field", a.right);
+                    if (ir.isEscapingFunc(field_obj.tuple[@intCast(ci)])) {
+                        try validateEscapingTaskArg(state, env, a.right, val);
+                    }
                     assigned_ty = field_obj.tuple[@intCast(ci)];
                 } else |_| {
                     return compiler_errors.compileFailFmt(state, "Tuple fields are numeric (.0, .1, …), got '.{s}'", .{mem.property.primary.name});
@@ -3153,11 +3177,15 @@ fn inferAssignmentExpr(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAl
                         }
                     }
                     try requireAssignFrom(state, val, field_obj.array.elem.*, "assignment to array element", a.right);
+                    if (ir.isEscapingFunc(field_obj.array.elem.*)) {
+                        try validateEscapingTaskArg(state, env, a.right, val);
+                    }
                     assigned_ty = field_obj.array.elem.*;
                 } else {
                     return compiler_errors.compileFailFmt(state, "Array fields are numeric (.0, .1, …), got '.{s}'", .{mem.property.primary.name});
                 }
-            } else if (ir.structNameOf(obj)) |sname| {
+            } else if (ir.structIdOf(obj)) |sid| {
+                const sname = state.declName(sid);
                 if (std.mem.startsWith(u8, sname, "module:")) {
                     const mod_path = sname["module:".len..];
                     const mod_display = if (mem.object.* == .primary) mem.object.primary.name else mod_path;
@@ -3173,6 +3201,9 @@ fn inferAssignmentExpr(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAl
                         if (try resolveModuleMemberType(state, ta, mod_path, mem.property.primary.name)) |mt| {
                             try recordExprType(state, a.left, mt);
                             try requireAssignFrom(state, val, mt, "assignment to field", a.right);
+                            if (ir.isEscapingFunc(mt)) {
+                                try validateEscapingTaskArg(state, env, a.right, val);
+                            }
                             assigned_ty = mt;
                         }
                         return assigned_ty;
@@ -3212,6 +3243,9 @@ fn inferAssignmentExpr(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAl
                     noteFieldTypeDecl(state, sname, mem.property.primary.name, ft);
                     return err;
                 };
+                if (ir.isEscapingFunc(ft)) {
+                    try validateEscapingTaskArg(state, env, a.right, val);
+                }
                 assigned_ty = ft;
             } else if (ir.shapeFieldsOf(obj)) |shape_fields| {
                 var ft: ?ir.Type = null;
@@ -3231,6 +3265,9 @@ fn inferAssignmentExpr(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAl
                 };
                 try recordExprType(state, a.left, field_type);
                 try requireAssignFrom(state, val, field_type, "assignment to field", a.right);
+                if (ir.isEscapingFunc(field_type)) {
+                    try validateEscapingTaskArg(state, env, a.right, val);
+                }
                 assigned_ty = field_type;
             } else {
                 if (field_obj != .unknown) {
@@ -3260,6 +3297,9 @@ fn inferAssignmentExpr(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAl
             // (hover) and codegen can resolve the assignment target.
             try recordExprType(state, a.left, obj_t.array.elem.*);
             try requireAssignFrom(state, val, obj_t.array.elem.*, "assignment to index", a.right);
+            if (ir.isEscapingFunc(obj_t.array.elem.*)) {
+                try validateEscapingTaskArg(state, env, a.right, val);
+            }
             assigned_ty = obj_t.array.elem.*;
         } else if (obj_t == .tuple) {
             if (try constIntIndex(start_node)) |ci| {
@@ -3269,6 +3309,9 @@ fn inferAssignmentExpr(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAl
                 const elem_t = obj_t.tuple[@intCast(ci)];
                 try recordExprType(state, a.left, elem_t);
                 try requireAssignFrom(state, val, elem_t, "assignment to tuple index", a.right);
+                if (ir.isEscapingFunc(elem_t)) {
+                    try validateEscapingTaskArg(state, env, a.right, val);
+                }
                 assigned_ty = elem_t;
             }
         }
@@ -3283,6 +3326,9 @@ fn inferAssignmentExpr(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAl
             const pointee = peeled.ptr.*;
             try recordExprType(state, a.left, pointee);
             try requireAssignFrom(state, val, pointee, "assignment through pointer", a.right);
+            if (ir.isEscapingFunc(pointee)) {
+                try validateEscapingTaskArg(state, env, a.right, val);
+            }
             assigned_ty = pointee;
         }
     }
@@ -3533,13 +3579,13 @@ fn inferSwitchExprType(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAl
         defer env.popScope();
         if (narrow) |n| {
             if (prong.is_else) {
-                if (try remainingNarrowType(ta, n, &covered)) |rt| {
+                if (try remainingNarrowType(state, ta, n, &covered)) |rt| {
                     try env.define(n.subject, rt);
                 }
             } else if (prong.patterns.len == 1) {
                 if (resolveSwitchVariant(state, prong.patterns[0], n.enum_name)) |vname| {
                     if (n.map.get(vname)) |sname| {
-                        try env.define(n.subject, .{ .struct_ = sname });
+                        try env.define(n.subject, .{ .struct_ = try state.structDeclId(sname) });
                     }
                 }
             }
@@ -3640,7 +3686,7 @@ fn checkTypeComparison(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAl
 /// Type identity for `==` on types: distinct `@type` names compare nominally.
 fn typeIdentical(a: ir.Type, b: ir.Type) bool {
     if (a == .defined or b == .defined) {
-        return a == .defined and b == .defined and std.mem.eql(u8, a.defined.name, b.defined.name);
+        return a == .defined and b == .defined and a.defined.decl == b.defined.decl;
     }
     return ir.typeEquals(a, b);
 }
@@ -3929,7 +3975,7 @@ fn inferFunctionDeclExpr(
             }
         }
     } else if (env.current_fn) |fn_name| {
-        if (state.functions.getPtr(fn_name)) |def| {
+        if (state.funcDefPtrByName(fn_name)) |def| {
             try def.closure_ids.append(state.allocator, closure_id);
         }
     } else {
@@ -3943,7 +3989,7 @@ fn inferFunctionDeclExpr(
 
 /// Fill in a hoisted local typedef whose RHS contains type-returning calls.
 fn resolveLocalTypeDecl(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAlloc, td: *const ast.TypeDecl) TypecheckError!void {
-    const entry = state.typedefs.getPtr(td.name) orelse return;
+    const entry = state.typedefDefPtrByName(td.name) orelse return;
     if (entry.ir) |known| {
         if (known != .unknown) return;
     }
@@ -4278,6 +4324,79 @@ fn checkExternVararg(
     );
 }
 
+/// Capture validation for a value flowing into an escaping `@task`
+/// parameter of *any* callee (extern, function, or method): the closure's
+/// captured environment must be sendable. The parameter's type is the only
+/// signal — no callee name or declaration identity is consulted.
+pub fn validateEscapingTaskArg(
+    state: *state_mod.CompilerState,
+    env: *Env,
+    arg: *ast.Node,
+    arg_type: ir.Type,
+) TypecheckError!void {
+    try validateTaskCaptures(state, env, arg, arg_type, "escaping task captures a value that is not sendable across a task boundary (pointers and slices may borrow a frame)");
+}
+
+/// `@spawn(...)` validation: exactly a zero-parameter, void-returning task
+/// whose captured environment is sendable.
+pub fn validateSpawnTask(
+    state: *state_mod.CompilerState,
+    env: *Env,
+    arg: *ast.Node,
+    arg_type: ir.Type,
+) TypecheckError!void {
+    // Inside a generic body the task type may still be a type parameter. The
+    // instantiated body is checked again, so defer rather than reject here.
+    if (ir.involvesUnknown(arg_type)) return;
+    const peeled = ir.peelDefined(arg_type);
+    if (peeled != .func) {
+        const d = try ownDisplay(state, arg_type);
+        return compiler_errors.compileFailFmt(
+            state,
+            "@spawn expects a task function '() -> void', got '{s}'",
+            .{d},
+        );
+    }
+    if (peeled.func.params.len != 0) {
+        return compiler_errors.compileFailFmt(state, "@spawn task must take no parameters", .{});
+    }
+    if (ir.peelDefined(peeled.func.ret.*) != .void) {
+        const d = try ownDisplay(state, peeled.func.ret.*);
+        return compiler_errors.compileFailFmt(
+            state,
+            "@spawn task must return void, got '{s}'",
+            .{d},
+        );
+    }
+    try validateTaskCaptures(state, env, arg, arg_type, "@spawn task captures a value that is not sendable across a task boundary (pointers and slices may borrow a frame)");
+}
+
+fn validateTaskCaptures(
+    state: *state_mod.CompilerState,
+    env: *Env,
+    arg: *ast.Node,
+    arg_type: ir.Type,
+    fail_message: []const u8,
+) TypecheckError!void {
+    if (ir.involvesUnknown(arg_type)) return;
+    // A value already typed `@task` was vetted where it was created (its
+    // environment is immortal by construction); forwarding it needs no
+    // re-check. This is what lets a wrapper pass its `@task` parameter on.
+    const peeled = ir.peelDefined(arg_type);
+    if (peeled == .func and peeled.func.escaping) return;
+    // A bare reference to a top-level function is not a closure: it has no
+    // captured environment, so there is nothing to send. Anything else (a
+    // closure literal or a value that could hold one) goes through the capture
+    // check, where a non-literal value is conservatively rejected.
+    const named_fn = switch (arg.*) {
+        .primary => |p| state.hasFuncExact(p.name) and !env.isLocalBinding(p.name),
+        else => false,
+    };
+    if (!named_fn and !sendability.isSpawnArgSendable(state, arg, arg_type, 0)) {
+        return compiler_errors.compileFailFmt(state, "{s}", .{fail_message});
+    }
+}
+
 fn inferExternCall(
     state: *state_mod.CompilerState,
     env: *Env,
@@ -4314,7 +4433,22 @@ fn inferExternCall(
         try checkExternVararg(state, env, ta, name, i, c.args[i]);
     }
 
-    try state.extern_calls.put(call_node, name);
+    // Every parameter declared with the escaping `@task` type is a task
+    // boundary — for any extern, whatever its name or link symbol. (An
+    // unrelated C symbol that happens to be named `spawn` is left alone.)
+    const ntaskcheck = @min(ext.params.len, c.args.len);
+    for (ext.params[0..ntaskcheck], c.args[0..ntaskcheck]) |param, task_arg| {
+        if (!state_mod.ctypeIsEscapingTask(param.ctype)) continue;
+        // `checkExternFixedArg` already inferred the argument; reuse that type
+        // instead of re-inferring a closure literal (which would register a
+        // duplicate closure id and typecheck the body twice).
+        const task_type = state.type_ir_of_results.get(task_arg) orelse
+            try inferExpr(state, env, ta, task_arg);
+        try validateEscapingTaskArg(state, env, task_arg, task_type);
+    }
+
+    const xid = state.externIdByName(name) orelse try state.externDeclId(name);
+    try state.extern_calls.put(call_node, xid);
     return try externCTypeToIr(ta, ext.ret);
 }
 
@@ -4346,15 +4480,15 @@ fn inferCall(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAlloc, call_
                 }
             }
         }
-        if (state.externs.getPtr(callee_name)) |ext| {
+        if (state.externDefPtrByName(callee_name)) |ext| {
             return try inferExternCall(state, env, ta, call_node, c, callee_name, ext);
         }
         // `Name(T)` — a generic struct used as a type: instantiate it and
         // record the denoted struct for every type position / struct init.
-        if (state.struct_templates.get(callee_name)) |template| {
+        if (state.structTemplateNodeByName(callee_name)) |template| {
             return try inferGenericStructCall(state, env, ta, call_node, c, callee_name, template);
         }
-        if (state.templates.get(callee_name)) |template| {
+        if (state.funcTemplateNodeByName(callee_name)) |template| {
             if (generics.returnsType(&template.function_decl)) {
                 return try inferTypeFunctionCall(state, env, ta, call_node, c, callee_name, template);
             }
@@ -4368,7 +4502,7 @@ fn inferCall(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAlloc, call_
     }
 
     // Side-effect / noreturn builtins with fixed result types.
-    if (c.callee.* == .primary and !state.functions.contains(c.callee.primary.name)) {
+    if (c.callee.* == .primary and !state.hasFuncExact(c.callee.primary.name)) {
         const n = c.callee.primary.name;
         if (std.mem.eql(u8, n, "print")) {
             for (c.args) |a| _ = try inferExpr(state, env, ta, a);
@@ -4442,11 +4576,11 @@ fn inferCall(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAlloc, call_
     // Generic struct method: `box.get(i64)`. The receiver is an implicit
     // leading argument of the instance, not one of `c.args`.
     if (method) |m| {
-        if (state.templates.get(m.name)) |template| {
+        if (state.funcTemplateNodeByName(m.name)) |template| {
             return try inferGenericCall(state, env, ta, call_node, c, m.name, template, m.receiver);
         }
     }
-    const named_fn = if (name) |n| state.functions.contains(n) else false;
+    const named_fn = if (name) |n| state.hasFuncExact(n) else false;
     if (name != null and (method != null or named_fn)) {
         const target: state_mod.CallTarget = .{
             .key = name.?,
@@ -4463,7 +4597,7 @@ fn inferCall(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAlloc, call_
         };
         try state.call_targets.put(call_node, target);
         try state.call_targets.put(c.callee, target);
-        if (state.functions.get(name.?)) |def| {
+        if (state.funcDefByName(name.?)) |def| {
             if (def.return_fn_target) |rft| {
                 try state.call_return_targets.put(call_node, rft);
             }
@@ -4503,7 +4637,7 @@ fn inferCall(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAlloc, call_
                         }
                     }
                 }
-                const def = state.functions.get(name.?) orelse null;
+                const def = state.funcDefByName(name.?) orelse null;
                 const param_is_optional = if (def) |d| d.param_is_optional else &[_]bool{};
                 // Instance methods prepend the receiver; associated functions
                 // take every parameter from the call site.
@@ -4549,6 +4683,11 @@ fn inferCall(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAlloc, call_
                         arg_failed = true;
                         noteFnDecl(state, name.?, "'{s}' is declared here", .{name.?});
                     }
+                    if (ir.isEscapingFunc(params.items[i + self_skip])) {
+                        validateEscapingTaskArg(state, env, c.args[i], at.ty) catch {
+                            arg_failed = true;
+                        };
+                    }
                 }
                 while (i < c.args.len) : (i += 1) {
                     const errors_before = collectedErrorCount();
@@ -4569,7 +4708,7 @@ fn inferCall(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAlloc, call_
                     }
                 }
             } else {
-                const def = state.functions.get(name.?) orelse null;
+                const def = state.funcDefByName(name.?) orelse null;
                 const param_is_optional = if (def) |d| d.param_is_optional else &[_]bool{};
                 // Count required (non-optional) parameters for minimum arity check
                 var required_count: usize = 0;
@@ -4604,6 +4743,11 @@ fn inferCall(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAlloc, call_
                     if (!try assignRec(state, at.ty, params.items[i], ctx, c.args[i])) {
                         arg_failed = true;
                         noteFnDecl(state, name.?, "'{s}' is declared here", .{name.?});
+                    }
+                    if (ir.isEscapingFunc(params.items[i])) {
+                        validateEscapingTaskArg(state, env, c.args[i], at.ty) catch {
+                            arg_failed = true;
+                        };
                     }
                 }
                 while (i < c.args.len) : (i += 1) {
@@ -4648,17 +4792,22 @@ fn inferCall(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAlloc, call_
         const known = std.mem.startsWith(u8, n, "__") or
             env.lookup(n) != null or
             state.native_globals.contains(n) or
-            state.functions.contains(n) or
+            state.hasFuncExact(n) or
             state.fn_aliases.contains(n) or
-            state.templates.contains(n) or
-            state.structs.contains(n) or
-            state.enums.contains(n) or
-            state.error_sets.contains(n) or
-            state.typedefs.contains(n) or
-            state.externs.contains(n) or
+            state.hasFuncTemplateExact(n) or
+            state.hasStructExact(n) or
+            state.hasEnumExact(n) or
+            state.hasErrorSetExact(n) or
+            state.hasTypedefExact(n) or
+            state.hasExternExact(n) or
             state.global_type_irs.contains(n);
         if (!known) {
             for (c.args) |a| _ = try inferExprRec(state, env, ta, a);
+            // Phase D: a bare name declared by several modules is ambiguous,
+            // not unknown — and never silently bound to one of them.
+            if (state.scopedCandidateCount(.func, n) > 1) {
+                return compiler_errors.compileFailFmt(state, "Ambiguous function '{s}': declared in multiple modules; qualify it (e.g. 'mod.{s}')", .{ n, n });
+            }
             if (closestKnownName(state, env, n)) |suggestion| {
                 return compiler_errors.compileFailFmt(state, "Unknown function '{s}'; did you mean '{s}'?", .{ n, suggestion });
             }
@@ -4719,12 +4868,16 @@ fn inferGenericStructCall(
         if (ir.involvesUnknown(t)) {
             return compiler_errors.compileFailFmt(state, "Argument {d} of '{s}': the type is not known here", .{ i + 1, shown });
         }
+        if (generics.paramRequiresSendable(p) and !sendability.isSendable(state, t, 0)) {
+            const d = try ownDisplay(state, t);
+            return compiler_errors.compileFailFmt(state, "Argument {d} of '{s}' must be sendable, got '{s}'", .{ i + 1, shown, d });
+        }
         try qualified.append(ta.allocator, try ownDisplayQualified(state, t));
     }
 
     const inst = try generics.instantiateStruct(state, env, ta, name, template, qualified.items, call_node.loc());
     try state.type_call_results.put(call_node, inst);
-    try state.type_call_ir_results.put(call_node, .{ .struct_ = inst });
+    try state.type_call_ir_results.put(call_node, .{ .struct_ = try state.structDeclId(inst) });
     return ir.TType;
 }
 
@@ -4777,6 +4930,10 @@ fn collectTypeArgs(
         if (ir.involvesUnknown(t)) {
             return compiler_errors.compileFailFmt(state, "Argument {d} of '{s}': the type is not known here", .{ i + 1, shown });
         }
+        if (generics.paramRequiresSendable(p) and !sendability.isSendable(state, t, 0)) {
+            const d = try ownDisplay(state, t);
+            return compiler_errors.compileFailFmt(state, "Type argument {d} of '{s}' must be sendable, got '{s}'", .{ i + 1, shown, d });
+        }
         try qualified.append(ta.allocator, try ownDisplayQualified(state, t));
         try clean.append(ta.allocator, try ownDisplay(state, t));
     }
@@ -4815,14 +4972,22 @@ fn inferTypeArgsFromValues(
         if (ann.* != .primary or ann.primary.kind != .identifier) continue;
         const pname = ann.primary.name;
         var is_type_param = false;
+        var requires_sendable = false;
         for (ps) |tp| {
-            if (generics.isTypeParam(tp) and std.mem.eql(u8, tp.name, pname)) is_type_param = true;
+            if (generics.isTypeParam(tp) and std.mem.eql(u8, tp.name, pname)) {
+                is_type_param = true;
+                requires_sendable = generics.paramRequiresSendable(tp);
+            }
         }
         if (!is_type_param or bound.contains(pname)) continue;
         const t = try inferExpr(state, env, ta, a);
         if (ir.involvesUnknown(t)) {
             noteDiag(state, a);
             return compiler_errors.compileFailFmt(state, "Cannot infer type argument '{s}' of '{s}': the argument's type is unknown", .{ pname, shown });
+        }
+        if (requires_sendable and !sendability.isSendableNode(state, a, t, 0, env.isLocalBinding(if (a.* == .primary) a.primary.name else ""))) {
+            const d = try ownDisplay(state, t);
+            return compiler_errors.compileFailFmt(state, "Type argument '{s}' of '{s}' must be sendable, got '{s}'", .{ pname, shown, d });
         }
         try bound.put(pname, .{
             .qualified = try ownDisplayQualified(state, t),
@@ -4876,15 +5041,16 @@ fn inferTypeFunctionCall(
     defer values.deinit();
     try collectTypeArgs(state, env, ta, c, name, template, &qualified, &clean, &values, false);
 
-    const memo = try generics.memoKey(state, name, qualified.items);
+    const template_id = try state.funcDeclId(name);
+    const key = try generics.instanceKeyBytes(state, template_id, qualified.items);
     var disp: []const u8 = undefined;
     var result_ir: ir.Type = undefined;
-    if (state.instances.get(memo)) |d| {
-        disp = d;
-        result_ir = state.instance_type_irs.get(memo) orelse ir.TUnknown;
+    if (state.instances.get(key)) |rec| {
+        disp = rec.name;
+        result_ir = rec.result_ir orelse ir.TUnknown;
     } else {
         if (state.instance_depth >= generics.max_depth) {
-            return compiler_errors.compileFailFmt(state, "Type function instantiation too deep (instantiating '{s}')", .{memo});
+            return compiler_errors.compileFailFmt(state, "Type function instantiation too deep (instantiating '{s}')", .{ir.cleanTypeName(name)});
         }
         const copy = try generics.bindCopy(state, template, name, qualified.items);
         state.instance_depth += 1;
@@ -4899,8 +5065,9 @@ fn inferTypeFunctionCall(
         };
         disp = try ownDisplayQualified(state, result);
         result_ir = result;
-        try state.instances.put(memo, disp);
-        try state.instance_type_irs.put(memo, result);
+        const decl_id = try state.decls.intern(.func_instance, key, null);
+        state.decls.setTemplate(decl_id, template_id);
+        try state.instances.put(state.allocator, key, .{ .decl = decl_id, .name = disp, .result_ir = result });
     }
     try state.type_call_results.put(call_node, disp);
     try state.type_call_ir_results.put(call_node, result_ir);
@@ -5070,7 +5237,7 @@ fn inferGenericCall(
     // The instance's signature is resolved lazily, but the call's own type is
     // needed right here (`$r = f(x)` with `f(): Name(T)`). Resolve a type-call
     // return now instead of reporting `unknown`.
-    if (state.functions.getPtr(inst)) |def| {
+    if (state.funcDefPtrByName(inst)) |def| {
         const needs_ret = def.return_ir == null or ir.isUnknown(def.return_ir.?);
         if (needs_ret and def.node.* == .function_decl) {
             if (def.node.function_decl.return_type) |rt| {
@@ -5078,7 +5245,7 @@ fn inferGenericCall(
                     // Resolving the return type can instantiate new functions and
                     // rehash `state.functions`, so `def` must be re-fetched.
                     intrinsics.resolveTypeExprs(state, env, ta, rt) catch {};
-                    if (state.functions.getPtr(inst)) |def_after| {
+                    if (state.funcDefPtrByName(inst)) |def_after| {
                         def_after.return_ir = from_ast.typeFromAst(rt, state, ta) catch null;
                     }
                 }
@@ -5155,6 +5322,11 @@ fn inferGenericCall(
                 arg_failed = true;
                 noteFnDecl(state, inst, "'{s}' is declared here", .{ir.cleanTypeName(name)});
             }
+            if (ir.isEscapingFunc(params.items[i + offset])) {
+                validateEscapingTaskArg(state, env, a, at.ty) catch {
+                    arg_failed = true;
+                };
+            }
         }
     }
     if (arg_failed) return ir.TUnknown;
@@ -5200,6 +5372,9 @@ fn checkFuncValueCall(
         var ctx_buf: [96]u8 = undefined;
         const ctx = std.fmt.bufPrint(&ctx_buf, "argument {d}", .{i + 1}) catch "argument";
         try requireAssignFrom(state, at, f.params[i], ctx, c.args[i]);
+        if (ir.isEscapingFunc(f.params[i])) {
+            try validateEscapingTaskArg(state, env, c.args[i], at);
+        }
     }
     while (i < c.args.len) : (i += 1) {
         _ = try inferExpr(state, env, ta, c.args[i]);
@@ -5350,7 +5525,7 @@ fn inferStructInit(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAlloc,
                 const d = try ownDisplay(state, denoted);
                 return compiler_errors.compileFailFmt(state, "Cannot initialize a value of type '{s}' with '{{…}}'", .{d});
             }
-            denoted_struct = peeled.struct_;
+            denoted_struct = state.declName(peeled.struct_);
         }
     } else {
         return inferInferredShapeInit(state, env, ta, init);
@@ -5368,14 +5543,18 @@ fn inferStructInit(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAlloc,
 
     // `lookupStruct` peels `@alias` / `@type` and lazily registers shape
     // layouts, so an alias of an instantiated struct initializes here too.
-    const is_typedef = state.typedefs.contains(struct_name);
+    const is_typedef = state.hasTypedefExact(struct_name);
     if (from_ast.lookupStruct(state, struct_name) == null) {
         const bare = ir.cleanTypeName(struct_name);
-        if (state.struct_templates.contains(struct_name)) {
+        if (state.hasStructTemplateExact(struct_name)) {
             return compiler_errors.compileFailFmt(state, "Generic struct '{s}' needs type arguments, e.g. '{s}(T)'", .{ bare, bare });
         }
         if (is_typedef) {
             return compiler_errors.compileFailFmt(state, "Type '{s}' is not an object shape (cannot initialize with '{{…}}')", .{bare});
+        }
+        // Phase D: a name several modules declare is ambiguous, not unknown.
+        if (state.scopedCandidateCount(.struct_t, bare) > 1) {
+            return compiler_errors.compileFailFmt(state, "Ambiguous type '{s}': declared in multiple modules; qualify it (e.g. 'mod.{s}')", .{ bare, bare });
         }
         return compiler_errors.compileFailFmt(state, "Unknown struct '{s}'", .{bare});
     }
@@ -5385,7 +5564,7 @@ fn inferStructInit(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAlloc,
     if (is_typedef) {
         return try from_ast.resolveNamedType(struct_name, state, ta);
     }
-    return .{ .struct_ = struct_name };
+    return .{ .struct_ = try state.structDeclId(struct_name) };
 }
 
 /// Check `{ … }` field values against a named struct's fields (and, under
@@ -5448,6 +5627,11 @@ fn checkInitAgainstStruct(
         if (!try assignRec(state, got, expected, ctx, field.value)) {
             noteFieldTypeDecl(state, struct_name, field.name, expected);
             failed = true;
+        }
+        if (ir.isEscapingFunc(expected)) {
+            validateEscapingTaskArg(state, env, field.value, got) catch {
+                failed = true;
+            };
         }
     }
     if (failed) return false;
@@ -5554,6 +5738,9 @@ fn checkInitAgainstShape(
         var ctx_buf: [128]u8 = undefined;
         const ctx = std.fmt.bufPrint(&ctx_buf, "Field '{s}' of '{s}'", .{ field.name, display }) catch "Field";
         try requireAssignFrom(state, got, exp, ctx, field.value);
+        if (ir.isEscapingFunc(exp)) {
+            try validateEscapingTaskArg(state, env, field.value, got);
+        }
     }
     if (state.strict) {
         for (fields) |sf| {
@@ -5629,7 +5816,8 @@ fn inferInitAgainstType(
     if (ir.isUnknown(expected) or ir.isNever(expected)) return null;
     const peeled = ir.peelDefined(expected);
     const t: ?ir.Type = switch (peeled) {
-        .struct_ => |name| blk: {
+        .struct_ => |id| blk: {
+            const name = state.declName(id);
             if (from_ast.lookupStruct(state, name) == null) break :blk null;
             _ = try checkInitAgainstStruct(state, env, ta, name, init);
             break :blk peeled;
@@ -5657,7 +5845,7 @@ fn checkStmt(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAlloc, node:
             if (d.value.* == .call and d.value.call.callee.* == .primary and std.mem.eql(u8, d.value.call.callee.primary.name, "@import")) {
                 if (state.global_types.get(d.name)) |mod| {
                     if (std.mem.startsWith(u8, mod, "module:")) {
-                        try env.define(d.name, .{ .struct_ = mod });
+                        try env.define(d.name, .{ .struct_ = try state.decls.intern(.module, mod, null) });
                     }
                 }
                 // Also check $name key style
@@ -5665,7 +5853,7 @@ fn checkStmt(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAlloc, node:
                 const key = std.fmt.bufPrint(&key_buf, "${s}", .{d.name}) catch "";
                 if (state.global_types.get(key)) |mod| {
                     if (std.mem.startsWith(u8, mod, "module:")) {
-                        try env.define(d.name, .{ .struct_ = mod });
+                        try env.define(d.name, .{ .struct_ = try state.decls.intern(.module, mod, null) });
                         try env.putConstName(d.name);
                     }
                 }
@@ -5727,12 +5915,18 @@ fn checkStmt(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAlloc, node:
                             for (al.elements) |el| {
                                 const elem_type = try inferExpr(state, env, ta, el);
                                 try requireAssignAt(state, elem_type, exp.array.elem.*, ctx, d.loc, el);
+                                if (ir.isEscapingFunc(exp.array.elem.*)) {
+                                    try validateEscapingTaskArg(state, env, el, elem_type);
+                                }
                             }
                             contextually_typed = true;
                         }
                     }
                 }
                 if (!contextually_typed) try requireAssignAt(state, value_type, annot, ctx, d.loc, d.value);
+                if (ir.isEscapingFunc(annot)) {
+                    try validateEscapingTaskArg(state, env, d.value, value_type);
+                }
                 // Contextual typing: initializer / uses see the annotation width for codegen,
                 // but when the target is a union, preserve the concrete evaluated type of the RHS.
                 if (ir.peelDefined(annot) == .union_) {
@@ -5748,6 +5942,14 @@ fn checkStmt(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAlloc, node:
                     try state.global_type_irs.put(d.name, annot);
                 }
             } else {
+                // Statement-form rebind (`$t = …` is a declaration node):
+                // rebinding a name previously declared `@task` is a store
+                // into an escaping slot, exactly like an annotated decl.
+                if (env.lookupDeclared(d.name)) |prev| {
+                    if (ir.isEscapingFunc(prev)) {
+                        try validateEscapingTaskArg(state, env, d.value, value_type);
+                    }
+                }
                 if (state.strict) {
                     if (d.value.* == .array_literal and d.value.array_literal.elements.len == 0) {
                         return compiler_errors.compileFailFmt(state, "Cannot infer the type of local '${s}' from an empty array literal; add an explicit type annotation", .{d.name});
@@ -5869,6 +6071,9 @@ fn checkStmt(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAlloc, node:
                         noteDeclaredReturn(state, env, er);
                         return err;
                     };
+                    if (ir.isEscapingFunc(er)) {
+                        try validateEscapingTaskArg(state, env, v, t);
+                    }
                 } else {
                     requireAssign(state, t, er, "return value") catch |err| {
                         noteDeclaredReturn(state, env, er);
@@ -5972,7 +6177,7 @@ fn checkFunction(
     env.top_consts = top_consts;
     env.current_fn = f.name;
     // Methods inherit the struct that declared them; free functions have none.
-    env.current_struct = if (state.functions.get(f.name)) |def| def.owner_struct else null;
+    env.current_struct = if (state.funcDefByName(f.name)) |def| def.owner_struct else null;
 
     if (f.loc.line > 0) state.diag_line = f.loc.line;
     if (f.loc.column > 0) state.diag_column = f.loc.column;
@@ -5994,7 +6199,7 @@ fn checkFunction(
     // • `annotated_return` (the `?` policy check) uses the raw annotation —
     //   `?` inside `: i64` is rejected even if refinement ran.
     var expected = annotated;
-    if (state.functions.get(f.name)) |def| {
+    if (state.funcDefByName(f.name)) |def| {
         if (def.return_type) |rt| {
             if (from_ast.typeAllowsError(rt) and (annotated == null or !ir.allowsError(annotated.?))) {
                 if (def.return_ir) |t| {
@@ -6036,7 +6241,7 @@ fn checkFunction(
             var is_method_self = false;
             if (std.mem.lastIndexOf(u8, f.name, "::")) |idx| {
                 const sname = f.name[0..idx];
-                if (state.structs.contains(sname) and i == 0 and std.mem.eql(u8, pnode.name, "self")) {
+                if (state.hasStructExact(sname) and i == 0 and std.mem.eql(u8, pnode.name, "self")) {
                     is_method_self = true;
                 }
             }
@@ -6049,7 +6254,7 @@ fn checkFunction(
             // Module-qualified free funcs use `path.lls::name`; only struct keys
             // are methods. A first parameter named `self` is the receiver.
             // Type-level methods are marked `static` (not inferred from params).
-            if (state.structs.contains(sname) and i == 0 and std.mem.eql(u8, pnode.name, "self")) {
+            if (state.hasStructExact(sname) and i == 0 and std.mem.eql(u8, pnode.name, "self")) {
                 if (f.is_static) {
                     return compiler_errors.compileFailFmt(
                         state,
@@ -6081,7 +6286,7 @@ fn checkFunction(
         try params_buf.append(ta.allocator, t);
         try env.define(pnode.name, t);
     }
-    if (state.functions.getPtr(f.name)) |def_ptr| {
+    if (state.funcDefPtrByName(f.name)) |def_ptr| {
         def_ptr.is_variadic = is_variadic;
         def_ptr.rest_ir = rest_ty;
         if (def_ptr.param_irs == null) {
@@ -6154,7 +6359,7 @@ fn checkFunction(
     }
 
     if (expected) |a| {
-        if (state.functions.getPtr(f.name)) |def| {
+        if (state.funcDefPtrByName(f.name)) |def| {
             const disp = try ownDisplayQualified(state, a);
             // `unknown` / `unknown | error` from refineErrorReturns — upgrade the
             // success arm from the body.
@@ -6176,7 +6381,7 @@ fn checkFunction(
                 if (!ir.isUnknown(a) or def.return_ir == null) def.return_ir = a;
             }
         }
-    } else if (state.functions.getPtr(f.name)) |def| {
+    } else if (state.funcDefPtrByName(f.name)) |def| {
         // Unannotated: refine from return-value types recorded while checking the body
         // (`return sc` after `$sc = @new(...)` is invisible to analyzeBody).
         if (try inferReturnTypeFromBody(state, f.body)) |inferred| {
@@ -6238,7 +6443,7 @@ fn checkFunction(
     if (state.strict and !std.mem.eql(u8, f.name, "main")) {
         var ret_ir: ?ir.Type = expected;
         if (ret_ir == null) {
-            if (state.functions.get(f.name)) |def| ret_ir = def.return_ir;
+            if (state.funcDefByName(f.name)) |def| ret_ir = def.return_ir;
         }
         if (ret_ir) |rt| {
             if (!ir.isVoidSuccess(rt) and !ir.isNever(rt) and end_reachable) {
@@ -6264,7 +6469,7 @@ fn checkFunction(
 fn functionReturnsNever(state: *state_mod.CompilerState, func_name: []const u8) bool {
     if (std.mem.eql(u8, func_name, "__exit")) return true;
     if (std.mem.eql(u8, func_name, "panic")) return true;
-    const def = state.functions.get(func_name) orelse return false;
+    const def = state.funcDefByName(func_name) orelse return false;
     if (def.return_ir) |t| return ir.isNever(t);
     if (def.node.* == .function_decl) {
         if (def.node.function_decl.return_type) |rt_node| {
@@ -6572,9 +6777,10 @@ fn walkReturnTypes(
                         if (object.* == .primary and std.mem.eql(u8, object.primary.name, "self")) {
                             var it = state.functions.iterator();
                             while (it.next()) |e| {
-                                if (std.mem.endsWith(u8, e.key_ptr.*, prop)) {
-                                    const prefix_len = e.key_ptr.*.len - prop.len;
-                                    if (prefix_len >= 2 and std.mem.eql(u8, e.key_ptr.*[prefix_len - 2 .. prefix_len], "::")) {
+                                const fname = state.declName(e.key_ptr.*);
+                                if (std.mem.endsWith(u8, fname, prop)) {
+                                    const prefix_len = fname.len - prop.len;
+                                    if (prefix_len >= 2 and std.mem.eql(u8, fname[prefix_len - 2 .. prefix_len], "::")) {
                                         if (e.value_ptr.return_ir) |rt| {
                                             if (ir.allowsError(rt)) has_error.* = true;
                                         } else if (e.value_ptr.return_type) |rt| {
@@ -6585,7 +6791,7 @@ fn walkReturnTypes(
                             }
                         }
                     } else if (v.call.callee.* == .primary) {
-                        if (state.functions.get(v.call.callee.primary.name)) |def| {
+                        if (state.funcDefByName(v.call.callee.primary.name)) |def| {
                             if (def.return_ir) |rt| {
                                 if (ir.allowsError(rt)) has_error.* = true;
                             } else if (def.return_type) |rt| {
@@ -6642,7 +6848,7 @@ fn walkReturnTypes(
 }
 
 fn checkStructFieldTypes(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAlloc, s: *const ast.StructDecl) TypecheckError!void {
-    const def = state.structs.getPtr(s.name) orelse return;
+    const def = state.structDefPtrByName(s.name) orelse return;
     var relayout = false;
     for (s.fields) |field| {
         // Field-boundary recovery: one unresolvable field keeps the rest of
@@ -6810,8 +7016,7 @@ fn seedGlobalValueTypes(state: *state_mod.CompilerState, ta: ir.TypeAlloc, doc: 
     while (mit.next()) |e| {
         const key = e.key_ptr.*;
         if (key.len < 2 or key[0] != '$') continue;
-        if (e.value_ptr.* != .struct_) continue;
-        if (!std.mem.startsWith(u8, e.value_ptr.struct_, "module:")) continue;
+        if (!isModuleType(state, e.value_ptr.*)) continue;
         if (declared.contains(key[1..])) continue;
         try decl_env.globals.put(key[1..], e.value_ptr.*);
         try env.globals.put(key[1..], e.value_ptr.*);
@@ -6858,7 +7063,7 @@ fn resolveTypeDeclCalls(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeA
         const t = try resolveDeclTypeNode(state, env, ta, td.type_expr);
         try rejectTypeValue(state, t, "a type definition");
         const disp = try ownDisplayQualified(state, t);
-        if (state.typedefs.getPtr(td.name)) |def| {
+        if (state.typedefDefPtrByName(td.name)) |def| {
             def.underlying = disp;
             def.ir = t;
         }
@@ -6902,7 +7107,7 @@ fn resolveSignatureTypes(state: *state_mod.CompilerState, env: *Env, ta: ir.Type
         if (from_ast.typeNodeHasCall(rt)) {
             const t = try resolveDeclTypeNode(state, env, ta, rt);
             try rejectTypeValue(state, t, "a return type");
-            if (state.functions.getPtr(f.name)) |def| {
+            if (state.funcDefPtrByName(f.name)) |def| {
                 def.return_type = try ownDisplayQualified(state, t);
                 def.return_ir = t;
             }
@@ -6960,7 +7165,7 @@ pub fn typecheck(state: *state_mod.CompilerState, doc: *ast.Document) TypecheckE
 
     for (doc.statements) |s| {
         if (s.* == .function_decl) {
-            if (state.templates.contains(s.function_decl.name)) continue;
+            if (state.hasFuncTemplateExact(s.function_decl.name)) continue;
             resolveSignatureTypes(state, &decl_env, ta, &s.function_decl) catch |err| switch (err) {
                 error.CompileError => continue,
                 else => |e| return e,
@@ -6992,7 +7197,7 @@ pub fn typecheck(state: *state_mod.CompilerState, doc: *ast.Document) TypecheckE
 
     for (doc.statements) |s| {
         if (s.* == .function_decl) {
-            if (state.templates.contains(s.function_decl.name)) continue;
+            if (state.hasFuncTemplateExact(s.function_decl.name)) continue;
             if (reach) |*r| if (!r.isFunctionReachable(s.function_decl.name)) continue;
             checkFunction(state, ta, &s.function_decl, &top_consts, &decl_env.globals) catch |err| switch (err) {
                 error.CompileError => continue,
@@ -7022,14 +7227,14 @@ pub fn typecheck(state: *state_mod.CompilerState, doc: *ast.Document) TypecheckE
 
     while (cit.next()) |n| {
         if (state.global_type_irs.get(n.*)) |t| {
-            if (t == .struct_ and std.mem.startsWith(u8, t.struct_, "module:")) try env.globals.put(n.*, t);
+            if (isModuleType(state, t)) try env.globals.put(n.*, t);
         }
 
         var key_buf: [256]u8 = undefined;
         const key = std.fmt.bufPrint(&key_buf, "${s}", .{n.*}) catch continue;
 
         if (state.global_type_irs.get(key)) |t| {
-            if (t == .struct_ and std.mem.startsWith(u8, t.struct_, "module:")) try env.globals.put(n.*, t);
+            if (isModuleType(state, t)) try env.globals.put(n.*, t);
         }
 
         try env.putConstName(n.*);
@@ -7041,7 +7246,7 @@ pub fn typecheck(state: *state_mod.CompilerState, doc: *ast.Document) TypecheckE
         const k = e.key_ptr.*;
         if (std.mem.startsWith(u8, k, "$")) {
             const v = e.value_ptr.*;
-            if (v == .struct_ and std.mem.startsWith(u8, v.struct_, "module:")) {
+            if (isModuleType(state, v)) {
                 try env.globals.put(k[1..], v);
             }
             continue;
@@ -7060,7 +7265,7 @@ pub fn typecheck(state: *state_mod.CompilerState, doc: *ast.Document) TypecheckE
     // Generic instances queued by the calls above (and by each other).
     while (state.pending_instances.items.len > 0) {
         const p = state.pending_instances.orderedRemove(0);
-        const f = &state.functions.get(p.name).?.node.function_decl;
+        const f = &state.funcDefByName(p.name).?.node.function_decl;
         const saved_depth = state.instance_depth;
         state.instance_depth = p.depth;
         defer state.instance_depth = saved_depth;
@@ -7143,10 +7348,10 @@ fn verifyTypeCaches(state: *state_mod.CompilerState) !void {
         const def = e.value_ptr;
         if (def.return_ir) |t| {
             const disp = def.return_type orelse
-                std.debug.panic("typecheck: function '{s}' has return IR but no display", .{e.key_ptr.*});
+                std.debug.panic("typecheck: function '{s}' has return IR but no display", .{state.declName(e.key_ptr.*)});
             const expected = try ownDisplayQualified(state, t);
             if (!std.mem.eql(u8, disp, expected)) {
-                std.debug.panic("typecheck: function '{s}' return display '{s}' diverged from IR '{s}'", .{ e.key_ptr.*, disp, expected });
+                std.debug.panic("typecheck: function '{s}' return display '{s}' diverged from IR '{s}'", .{ state.declName(e.key_ptr.*), disp, expected });
             }
         }
     }
@@ -7158,7 +7363,7 @@ fn verifyTypeCaches(state: *state_mod.CompilerState) !void {
             if (td.stub or td.underlying.len == 0) continue;
             const expected = try ownDisplayQualified(state, t);
             if (!std.mem.eql(u8, td.underlying, expected)) {
-                std.debug.panic("typecheck: typedef '{s}' display '{s}' diverged from IR '{s}'", .{ e.key_ptr.*, td.underlying, expected });
+                std.debug.panic("typecheck: typedef '{s}' display '{s}' diverged from IR '{s}'", .{ state.declName(e.key_ptr.*), td.underlying, expected });
             }
         }
     }
@@ -7171,13 +7376,13 @@ fn verifyTypeCaches(state: *state_mod.CompilerState) !void {
             const disp = def.types.get(f.key_ptr.*) orelse continue;
             const expected = try ownDisplayQualified(state, f.value_ptr.*);
             if (!std.mem.eql(u8, disp, expected)) {
-                std.debug.panic("typecheck: struct '{s}' field '{s}' display '{s}' diverged from IR '{s}'", .{ e.key_ptr.*, f.key_ptr.*, disp, expected });
+                std.debug.panic("typecheck: struct '{s}' field '{s}' display '{s}' diverged from IR '{s}'", .{ state.declName(e.key_ptr.*), f.key_ptr.*, disp, expected });
             }
         }
         var disp_it = def.types.iterator();
         while (disp_it.next()) |f| {
             if (!def.field_irs.contains(f.key_ptr.*)) {
-                std.debug.panic("typecheck: struct '{s}' field '{s}' display '{s}' has no IR record", .{ e.key_ptr.*, f.key_ptr.*, f.value_ptr.* });
+                std.debug.panic("typecheck: struct '{s}' field '{s}' display '{s}' has no IR record", .{ state.declName(e.key_ptr.*), f.key_ptr.*, f.value_ptr.* });
             }
         }
     }

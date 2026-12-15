@@ -1,0 +1,11 @@
+# expect: escaping task captures a value that is not sendable across a task boundary
+@func makeit(p: *i64): @task(): void {
+    return @func(): void { print(*p); };
+}
+
+pub @func main() {
+    $x = 1;
+    $p = &x;
+    $t = makeit(p);
+    @spawn(t);
+}

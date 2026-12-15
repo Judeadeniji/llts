@@ -78,7 +78,7 @@ pub fn emitAssignment(self: *Emitter, node: *ast_mod.Node, asn: *const ast_mod.A
         if (asn.right.* == .primary) {
             const n = asn.right.primary;
             if (n.kind == .identifier or n.kind == .register) {
-                if (self.state.functions.contains(n.name)) return;
+                if (self.state.hasFuncExact(n.name)) return;
                 if (self.state.fn_aliases.contains(n.name)) return;
                 if (self.lookupBindingOptional(n.name)) |b| {
                     if (b.fn_key != null or b.module_path != null) return;
@@ -134,7 +134,7 @@ pub fn emitAssignment(self: *Emitter, node: *ast_mod.Node, asn: *const ast_mod.A
         },
         .member => |*m| {
             if (path_mod.tryResolveStaticPath(self.state, asn.left) catch null) |import_key| {
-                if (self.state.externs.get(import_key)) |ext| {
+                if (self.state.externDefByName(import_key)) |ext| {
                     if (ext.kind == .data) {
                         const vt = try self.externCTypeValType(asn.left, ext.data_type.?);
                         const rhs = if (compound) |c|
@@ -305,7 +305,7 @@ pub fn emitPlaceLvalue(self: *Emitter, node: *ast_mod.Node) ![]const u8 {
         },
         .member => |m| {
             if (path_mod.tryResolveStaticPath(self.state, node) catch null) |import_key| {
-                if (self.state.externs.get(import_key)) |ext| {
+                if (self.state.externDefByName(import_key)) |ext| {
                     if (ext.kind == .data) return self.zigIdentifier(ext.symbol);
                 }
             }
@@ -1671,7 +1671,7 @@ fn boundOutsideBody(s: *LeakScan, name: []const u8) bool {
         if (scope.contains(name)) return true;
     }
     if (s.emitter.globals.contains(name)) return true;
-    return s.emitter.state.externs.contains(name);
+    return s.emitter.state.hasExternExact(name);
 }
 
 /// A plain-name write that provably targets a body-local binding. Anything
@@ -1723,6 +1723,25 @@ fn collectBodyDecls(s: *LeakScan, node: *ast_mod.Node) void {
     }
 }
 
+/// True when calling `c` may leave a spawned task (and its immortal closure
+/// environment) running after the call returns. Such a call makes the loop
+/// iteration's immortal watermark unsafe, even when the caller never mentions
+/// a closure itself.
+fn callMaySpawn(self: *Emitter, node: *ast_mod.Node, c: *const ast_mod.Call) bool {
+    if (c.callee.* == .primary and std.mem.eql(u8, c.callee.primary.name, "@spawn")) return true;
+    const is_spawn_extern = struct {
+        fn check(e: *Emitter, n: *ast_mod.Node) bool {
+            const extern_name = e.state.extern_calls.get(n) orelse return false;
+            const ext = e.state.externs.get(extern_name) orelse return false;
+            return state_mod.externHasEscapingTaskParam(ext);
+        }
+    }.check;
+    if (is_spawn_extern(self, node) or is_spawn_extern(self, c.callee)) return true;
+    const target = self.state.call_targets.get(node) orelse
+        self.state.call_targets.get(c.callee) orelse return false;
+    return self.state.spawn_facts.get(target.key) orelse false;
+}
+
 /// True when `node` contains something that could let iteration-local frame
 /// storage outlive the iteration.
 fn leaksFrame(s: *LeakScan, node: *ast_mod.Node) bool {
@@ -1771,6 +1790,7 @@ fn leaksFrame(s: *LeakScan, node: *ast_mod.Node) bool {
         .binary => |b| return leaksFrame(s, b.left) or leaksFrame(s, b.right),
         .unary => |u| return leaksFrame(s, u.arg),
         .call => |c| {
+            if (callMaySpawn(s.emitter, node, &c)) return true;
             if (leaksFrame(s, c.callee)) return true;
             for (c.args) |arg| if (leaksFrame(s, arg)) return true;
             return false;

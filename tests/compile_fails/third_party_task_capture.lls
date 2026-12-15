@@ -1,0 +1,10 @@
+# expect: escaping task captures a value that is not sendable across a task boundary
+@const $mini = @import("tests/fixtures/mini_async");
+
+pub @func main() {
+    $x = 1;
+    $p = &x;
+    mini.go(@func(): void {
+        print(*p);
+    });
+}

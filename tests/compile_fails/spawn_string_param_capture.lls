@@ -1,0 +1,12 @@
+# expect: escaping task captures a value that is not sendable across a task boundary
+@const $conc = @import("concurrency");
+
+@func leaf(tag: string) {
+    conc.spawn(@func(): void {
+        print(tag);
+    });
+}
+
+pub @func main() {
+    leaf("x");
+}
