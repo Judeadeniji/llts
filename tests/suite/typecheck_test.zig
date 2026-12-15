@@ -173,11 +173,14 @@ test "ir: c_str display, equality, and assignability" {
     const allocator = std.testing.allocator;
     const ir = helpers.compiler.ir;
 
-    const c_str = ir.namedType("c_str");
+    var table = ir.DeclTable.init(allocator);
+    defer table.deinit();
+
+    const c_str = try ir.namedType(&table, "c_str");
     try std.testing.expect(ir.typeEquals(c_str, ir.TCStr));
     try std.testing.expect(ir.isBuiltinTypeName("c_str"));
-    try std.testing.expectEqualStrings("c_str", ir.displayType(c_str));
-    try std.testing.expectEqualStrings("c_str", ir.displayTypeSimple(ir.TCStr).?);
+    try std.testing.expectEqualStrings("c_str", ir.displayType(&table, c_str));
+    try std.testing.expectEqualStrings("c_str", ir.displayTypeSimple(&table, ir.TCStr).?);
 
     try std.testing.expect(ir.isSubtype(ir.TCStr, ir.TCStr));
     try std.testing.expect(ir.isSubtype(.{ .str_lit = "hello" }, ir.TCStr));
@@ -198,11 +201,16 @@ test "ir: c_str display, equality, and assignability" {
     try std.testing.expect(!ir.isSubtype(optional, ir.TCStr));
     try std.testing.expect(!ir.isSubtype(ir.TString, optional));
 
-    const disp = try ir.displayTypeAlloc(allocator, optional);
+    const disp = try ir.displayTypeAlloc(allocator, &table, optional);
     defer allocator.free(disp);
     try std.testing.expectEqualStrings("?c_str", disp);
 
-    const parsed = try ir.parseDisplayType(ta, "?c_str");
+    // Display re-parse needs a compiler state (bare-name resolution is
+    // stateful now that identities live in the declaration table).
+    const from_ast = helpers.compiler.from_ast;
+    var analyzed = try helpers.analyzeSource(allocator, "pub @extern \"c\" @func getenv(name: c_str): ?c_str;\npub @func main() {}\n", null, true);
+    defer analyzed.deinit();
+    const parsed = try from_ast.parseDisplayType(&analyzed.state, ta, "?c_str", null);
     try std.testing.expect(ir.typeEquals(parsed, optional));
 }
 
@@ -245,33 +253,33 @@ test "extern: registers native C signatures" {
     var analyzed = try helpers.analyzeSource(allocator, src, null, true);
     defer analyzed.deinit();
 
-    const puts = analyzed.state.externs.get("puts").?;
+    const puts = analyzed.state.externDefByName("puts").?;
     try std.testing.expectEqualStrings("puts", puts.symbol);
     try std.testing.expectEqualStrings("c", puts.abi);
     try std.testing.expectEqual(@as(usize, 1), puts.params.len);
     try std.testing.expectEqualStrings("s", puts.params[0].name);
     try std.testing.expect(puts.params[0].ctype == .c_str);
     try std.testing.expect(puts.ret == .scalar);
-    try std.testing.expect(ir.typeEquals(puts.ret.scalar, ir.namedType("i32")));
+    try std.testing.expect(ir.typeEquals(puts.ret.scalar, try ir.namedType(&analyzed.state.decls, "i32")));
     try std.testing.expect(!puts.is_c_variadic);
 
-    const printf = analyzed.state.externs.get("printf").?;
+    const printf = analyzed.state.externDefByName("printf").?;
     try std.testing.expect(printf.is_c_variadic);
     try std.testing.expectEqual(@as(usize, 1), printf.params.len);
 
-    const malloc = analyzed.state.externs.get("malloc").?;
+    const malloc = analyzed.state.externDefByName("malloc").?;
     try std.testing.expect(malloc.ret == .optional_ptr);
-    try std.testing.expect(ir.typeEquals(malloc.ret.optional_ptr.ptr.*, ir.namedType("u8")));
+    try std.testing.expect(ir.typeEquals(malloc.ret.optional_ptr.ptr.*, try ir.namedType(&analyzed.state.decls, "u8")));
 
-    const getenv = analyzed.state.externs.get("getenv").?;
+    const getenv = analyzed.state.externDefByName("getenv").?;
     try std.testing.expect(getenv.ret == .optional_c_str);
 
-    const free = analyzed.state.externs.get("free").?;
+    const free = analyzed.state.externDefByName("free").?;
     try std.testing.expect(free.params[0].ctype == .optional_ptr);
     try std.testing.expect(free.ret == .scalar);
     try std.testing.expect(ir.typeEquals(free.ret.scalar, ir.TVoid));
 
-    const getpid = analyzed.state.externs.get("getpid").?;
+    const getpid = analyzed.state.externDefByName("getpid").?;
     try std.testing.expectEqual(@as(usize, 0), getpid.params.len);
 }
 
@@ -287,27 +295,27 @@ test "extern: accepts pointer-to-pointer out-parameter types" {
     var analyzed = try helpers.analyzeSource(allocator, src, null, true);
     defer analyzed.deinit();
 
-    const fill = analyzed.state.externs.get("fill").?;
+    const fill = analyzed.state.externDefByName("fill").?;
     switch (fill.params[0].ctype) {
         .ptr => |t| {
-            const disp = try ir.displayTypeAlloc(allocator, t);
+            const disp = try ir.displayTypeAlloc(allocator, &analyzed.state.decls, t);
             defer allocator.free(disp);
             try std.testing.expectEqualStrings("**u8", disp);
         },
         else => return error.TestUnexpectedResult,
     }
 
-    const execvp = analyzed.state.externs.get("execvp").?;
+    const execvp = analyzed.state.externDefByName("execvp").?;
     switch (execvp.params[1].ctype) {
         .ptr => |t| {
-            const disp = try ir.displayTypeAlloc(allocator, t);
+            const disp = try ir.displayTypeAlloc(allocator, &analyzed.state.decls, t);
             defer allocator.free(disp);
             try std.testing.expectEqualStrings("*?c_str", disp);
         },
         else => return error.TestUnexpectedResult,
     }
 
-    const lookup = analyzed.state.externs.get("lookup").?;
+    const lookup = analyzed.state.externDefByName("lookup").?;
     switch (lookup.params[0].ctype) {
         .ptr => {},
         else => return error.TestUnexpectedResult,
@@ -328,13 +336,13 @@ test "extern: registers data symbols and typechecks reads and writes" {
     var analyzed = try helpers.analyzeSource(allocator, src, null, true);
     defer analyzed.deinit();
 
-    const optind = analyzed.state.externs.get("optind").?;
+    const optind = analyzed.state.externDefByName("optind").?;
     try std.testing.expect(optind.kind == .data);
     try std.testing.expect(std.meta.activeTag(optind.data_type.?) == .scalar);
-    try std.testing.expect(ir.typeEquals(optind.data_type.?.scalar, ir.namedType("i32")));
+    try std.testing.expect(ir.typeEquals(optind.data_type.?.scalar, try ir.namedType(&analyzed.state.decls, "i32")));
     try std.testing.expect(optind.params.len == 0);
 
-    const environ_ptr = analyzed.state.externs.get("environ_ptr").?;
+    const environ_ptr = analyzed.state.externDefByName("environ_ptr").?;
     try std.testing.expect(std.meta.activeTag(environ_ptr.data_type.?) == .optional_ptr);
 }
 
