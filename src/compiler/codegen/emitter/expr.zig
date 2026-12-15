@@ -2749,7 +2749,21 @@ pub fn emitMemberAccess(self: *Emitter, node: *ast_mod.Node, m: *const ast_mod.M
 
 pub fn emitMember(self: *Emitter, node: *ast_mod.Node, m: *const ast_mod.Member) ![]const u8 {
     const a = self.arena.allocator();
-    if (m.object.* == .primary and m.property.* == .primary) {
+    // Recorded member resolution wins over name-based enum/error lookup:
+    // when the object denotes a *value* (its recorded type is a struct,
+    // shape, union, or tuple), `obj.field` is a field access even if an
+    // imported enum/error-set shares the object's name (`$Box =
+    // Record{value: 42}` beside an imported `Box.value = 7`). A genuine
+    // `Enum.Variant` records a type value for the object instead.
+    const object_is_value: bool = blk: {
+        if (localShadowsAlias(self, m.object)) break :blk true;
+        const rec = self.recordedType(m.object) orelse break :blk false;
+        break :blk switch (ir.peelDefined(rec)) {
+            .struct_, .shape, .union_, .tuple => true,
+            else => false,
+        };
+    };
+    if (!object_is_value and m.object.* == .primary and m.property.* == .primary) {
         const object_name = m.object.primary.name;
         const member_name = m.property.primary.name;
         if (self.state.enumDefByName(object_name)) |ed| {
@@ -2771,7 +2785,7 @@ pub fn emitMember(self: *Emitter, node: *ast_mod.Node, m: *const ast_mod.Member)
         }
     }
     // Module-qualified enum value (`lib.Color.Green`).
-    if (m.property.* == .primary) {
+    if (!object_is_value and m.property.* == .primary) {
         if (from_ast.resolveEnumName(self.state, m.object)) |ename| {
             if (self.state.enumDefByName(ename)) |ed| {
                 const variant = m.property.primary.name;
