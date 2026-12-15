@@ -5035,7 +5035,7 @@ fn inferTypeArgsFromValues(
         // Every argument bound to a sendable type parameter is checked,
         // not just the one that first binds it: a later runtime string must
         // not ride through on an earlier string literal's exception.
-        if (requires_sendable and !ir.involvesUnknown(t) and !sendability.isSendableNode(state, a, t, 0, env.isLocalBinding(if (a.* == .primary) a.primary.name else ""))) {
+        if (requires_sendable and !ir.involvesUnknown(t) and !sendability.isSendableNode(state, a, t, 0, if (sendability.rootBindingName(a)) |rn| env.isLocalBinding(rn) else false)) {
             const d = try ownDisplay(state, t);
             return compiler_errors.compileFailFmt(state, "Type argument '{s}' of '{s}' must be sendable, got '{s}'", .{ pname, shown, d });
         }

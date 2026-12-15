@@ -14,6 +14,7 @@
 //! time.
 
 const ast = @import("../../ast/root.zig");
+const path = @import("../path.zig");
 const state_mod = @import("../state.zig");
 const ir = @import("../typecheck/ir.zig");
 
@@ -69,12 +70,38 @@ pub fn isSendable(state: *CompilerState, t: ir.Type, depth: u8) bool {
 /// local binding hides that name, in which case the type check decides.
 /// Runtime string values (variables, parameters, computed slices) stay
 /// non-sendable.
+/// Root binding name of a (possibly qualified) name path: walks member
+/// objects down to the primary. Callers use this to report local shadowing
+/// of the root binding for both bare and `mod.member` references.
+pub fn rootBindingName(node: *const ast.Node) ?[]const u8 {
+    var cur = node;
+    while (cur.* == .member) cur = cur.member.object;
+    if (cur.* == .primary and
+        (cur.primary.kind == .identifier or cur.primary.kind == .register))
+    {
+        return cur.primary.name;
+    }
+    return null;
+}
+
 pub fn isSendableNode(state: *CompilerState, node: *const ast.Node, t: ir.Type, depth: u8, shadowed: bool) bool {
     if (node.* == .literal and node.literal.literal_type == .string) return true;
     if (!shadowed and node.* == .primary) {
         const p = node.primary;
         if (p.kind == .identifier or p.kind == .register) {
             if (state.const_values.get(p.name)) |cv| {
+                if (cv == .string) return true;
+            }
+        }
+    }
+    // Module-qualified const (`B.s`): the reference stays a member node, so
+    // resolve it through the same static-path resolver constant evaluation
+    // uses and accept a recorded string constant under the qualified key.
+    // `shadowed` (root binding is a local) keeps ordinary field accesses on
+    // values excluded.
+    if (!shadowed and node.* == .member) {
+        if (path.tryResolveStaticPath(state, @constCast(node)) catch null) |q| {
+            if (state.const_values.get(q)) |cv| {
                 if (cv == .string) return true;
             }
         }

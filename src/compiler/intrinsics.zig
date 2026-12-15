@@ -218,7 +218,7 @@ pub fn typecheck(state: *CompilerState, env: *typecheck_root.Env, ta: ir.TypeAll
                 try denotedType(state, env, ta, arg)
             else
                 try typecheck_root.inferExpr(state, env, ta, arg);
-            const shadowed = arg.* == .primary and env.isLocalBinding(arg.primary.name);
+            const shadowed = if (sendability.rootBindingName(arg)) |rn| env.isLocalBinding(rn) else false;
             const ok = sendability.isSendableNode(state, arg, t, 0, shadowed);
             try state.sendable_results.put(call_node, ok);
             return ir.TBool;

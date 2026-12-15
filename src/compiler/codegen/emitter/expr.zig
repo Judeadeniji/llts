@@ -469,16 +469,19 @@ fn emitExternCall(
     };
     const pending_start = self.c_callback_pending.items.len;
     const prev_async = self.async_callback;
-    // An extern with an escaping `@task` parameter keeps the closure
-    // reachable after the call returns; every other extern consumes it
-    // synchronously. The parameter type is the only signal.
-    const has_task_param = state_mod.externHasEscapingTaskParam(ext);
-    self.async_callback = has_task_param;
+    // Callback lifetime is classified *per parameter*: an escaping
+    // `@task` parameter keeps its closure reachable after the call
+    // returns (async queue slot); a plain `@func` parameter is consumed
+    // synchronously by the callee and keeps the single-slot trampoline,
+    // which stays valid for repeated invocation during the call. The
+    // parameter type is the only signal.
     var args: std.ArrayList([]const u8) = .empty;
     for (c.args, 0..) |arg, i| {
         if (i < ext.params.len) {
+            self.async_callback = state_mod.ctypeIsEscapingTask(ext.params[i].ctype);
             try args.append(a, try emitExternFixedArg(self, node, arg, ext.params[i].ctype));
         } else {
+            self.async_callback = false;
             try args.append(a, try emitExternVararg(self, node, arg));
         }
     }
@@ -500,9 +503,10 @@ fn emitExternCall(
             try buf.print(a, "    {s}_mtx.unlock();\n", .{p.slot});
         } else {
             try buf.print(a, "    {s} = {s};\n", .{ p.slot, p.value });
-            if (!has_task_param) {
-                try buf.print(a, "    defer if ({s}) |cb| {{ if (cb.env != null) {s} = null; }};\n", .{ p.slot, p.slot });
-            }
+            // Synchronous slots are cleared after the call (per-slot
+            // classification, not per-extern): the closure env is only
+            // reachable through the slot while the call runs.
+            try buf.print(a, "    defer if ({s}) |cb| {{ if (cb.env != null) {s} = null; }};\n", .{ p.slot, p.slot });
         }
     }
     self.c_callback_pending.shrinkRetainingCapacity(pending_start);
