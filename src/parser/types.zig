@@ -318,7 +318,7 @@ fn parseArrayElem(self: *Parser, start: ctx.Token, length_text: []const u8) Pars
 fn startsTypeAtom(tok: ctx.Token) bool {
     return switch (tok.type) {
         .identifier, .string, .number, .boolean => true,
-        .compiler_keyword => std.mem.eql(u8, tok.value, "func"),
+        .compiler_keyword => std.mem.eql(u8, tok.value, "func") or std.mem.eql(u8, tok.value, "task"),
         .delimiter => std.mem.eql(u8, tok.value, "[") or std.mem.eql(u8, tok.value, "*") or
             std.mem.eql(u8, tok.value, "?") or std.mem.eql(u8, tok.value, "{"),
         else => false,

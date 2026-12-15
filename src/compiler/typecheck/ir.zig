@@ -942,6 +942,13 @@ pub fn shapeFieldsOf(t: Type) ?[]ShapeField {
     };
 }
 
+/// True when `t` (through `@type` wrappers) is exactly `Shared`: such
+/// values may be copied (`Shared ⊑ *u8`) but never viewed through a
+/// covariant container — see the guards in `isSubtype`.
+fn peelIsShared(t: Type) bool {
+    return peelDefined(t) == .shared;
+}
+
 /// `a ⊑ b` — assignability. Prefer switching on the *expected* type (`b`).
 pub fn isSubtype(a: Type, b: Type) bool {
     // Hot paths: bottom / top / identical.
@@ -973,6 +980,7 @@ pub fn isSubtype(a: Type, b: Type) bool {
             .tuple => |ae| blk: {
                 if (ae.len != be.len) break :blk false;
                 for (ae, be) |x, y| {
+                    if (peelIsShared(x) and !peelIsShared(y)) break :blk false;
                     if (!isSubtype(x, y)) break :blk false;
                 }
                 break :blk true;
@@ -981,6 +989,7 @@ pub fn isSubtype(a: Type, b: Type) bool {
             .array => |aa| blk: {
                 if (aa.length == null or aa.length.? != be.len) break :blk false;
                 for (be) |bt| {
+                    if (peelIsShared(aa.elem.*) and !peelIsShared(bt)) break :blk false;
                     if (!isSubtype(aa.elem.*, bt)) break :blk false;
                 }
                 break :blk true;
@@ -991,7 +1000,14 @@ pub fn isSubtype(a: Type, b: Type) bool {
         },
         .ptr => |bp| switch (a) {
             // Covariant pointees: `*Lit ⊑ *Expr` when `Lit ⊑ Expr` (e.g. Expr = Lit | Bin).
-            .ptr => |ap| isSubtype(ap.*, bp.*),
+            // Exception: a pointer *to* a `Shared` handle is invariant —
+            // covariance would let a `**u8` alias overwrite runtime-owned
+            // handle storage with raw pointers. (By-value `Shared ⊑ *u8`
+            // below stays: copying a handle is not storing into one.)
+            .ptr => |ap| blk: {
+                if (peelIsShared(ap.*) and !peelIsShared(bp.*)) break :blk false;
+                break :blk isSubtype(ap.*, bp.*);
+            },
             // A `Shared` handle may be viewed as the raw `*u8` an FFI
             // boundary expects — never the reverse (that would launder
             // frame provenance into a trusted handle).
@@ -1100,6 +1116,9 @@ fn subtypeAll(arms: []const Type, b: Type) bool {
 fn arraySubtype(a: Type, b: Type) bool {
     const aa = a.array;
     const ba = b.array;
+    // Stored `Shared` elements stay `Shared` (see the pointer case in
+    // `isSubtype`): an `[]*u8` view must not alias handle storage.
+    if (peelIsShared(aa.elem.*) and !peelIsShared(ba.elem.*)) return false;
     if (!isSubtype(aa.elem.*, ba.elem.*)) return false;
     if (aa.is_const and !ba.is_const) return false;
     if (ba.length == null) return true;
@@ -1129,6 +1148,7 @@ fn shapeSubtype(got: []const ShapeField, expected: []const ShapeField) bool {
         var found = false;
         for (got) |gf| {
             if (std.mem.eql(u8, gf.name, ef.name)) {
+                if (peelIsShared(gf.ty) and !peelIsShared(ef.ty)) return false;
                 if (!isSubtype(gf.ty, ef.ty)) return false;
                 found = true;
                 break;

@@ -1052,17 +1052,25 @@ pub const CompilerState = struct {
 
     fn registerInNamespace(self: *CompilerState, kind: NamespaceKind, qualified: []const u8, id: DeclId) !void {
         const parts = self.splitQualified(qualified) orelse return;
-        if (std.mem.indexOf(u8, parts.short, "::") != null) {
-            // Method (`Module::Struct::method`): parent is the struct decl.
-            // Anything else with a second `::` is a function-scoped key.
-            if (kind == .func) {
-                if (std.mem.lastIndexOf(u8, qualified, "::")) |last| {
-                    const struct_name = qualified[0..last];
-                    const sid = self.decls.lookup(.struct_t, struct_name) orelse
-                        self.decls.lookup(.struct_instance, struct_name);
-                    if (sid) |s| self.decls.setParent(id, s);
+        // Method: the key prefix (everything before the last `::`) names a
+        // struct declaration. Checked first so entry-module methods
+        // (`Foo::run`, where `Foo` is a struct in the entry module rather
+        // than a module) are not misindexed into a bogus struct-named
+        // namespace — which also produced false bare-name ambiguity errors
+        // when two entry structs defined a same-named method.
+        if (kind == .func) {
+            if (std.mem.lastIndexOf(u8, qualified, "::")) |last| {
+                const struct_name = qualified[0..last];
+                if (self.decls.lookup(.struct_t, struct_name) orelse
+                    self.decls.lookup(.struct_instance, struct_name)) |sid|
+                {
+                    self.decls.setParent(id, sid);
+                    return;
                 }
             }
+        }
+        if (std.mem.indexOf(u8, parts.short, "::") != null) {
+            // Anything else with a second `::` is a function-scoped key.
             return;
         }
         const ns = try self.namespaceFor(parts.module);

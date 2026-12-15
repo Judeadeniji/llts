@@ -846,7 +846,7 @@ fn inferRhsType(
             const callee_name = c.callee.primary.name;
             // `@as(T, v)` → T.
             if (std.mem.eql(u8, callee_name, "@as") and c.args.len == 2) {
-                const disp = (from_ast.typeAstToDisplay(c.args[0], null) catch return ir.TUnknown) orelse return ir.TUnknown;
+                const disp = (from_ast.typeAstToDisplay(c.args[0], state) catch return ir.TUnknown) orelse return ir.TUnknown;
                 return from_ast.parseDisplayType(state, ta, disp, null) catch ir.TUnknown;
             }
             // Named function → its declared return type.
