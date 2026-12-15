@@ -102,6 +102,17 @@ pub const LabelFrame = struct {
 pub const Env = struct {
     locals: std.ArrayList(std.StringHashMap(ir.Type)),
     globals: std.StringHashMap(ir.Type),
+    /// Scope-correct static-function keys for bindings declared as
+    /// `$f = someFunction` (devirtualized aliases), parallel to
+    /// `locals` (one map per scope) and `globals`. Mirrors the
+    /// emitter's `Binding.fn_key`: typecheck publishes `call_targets`
+    /// for calls through such bindings from the binding's own key,
+    /// never from the program-wide `fn_aliases` name table.
+    local_fn_keys: std.ArrayList(std.StringHashMap([]const u8)),
+    global_fn_keys: std.StringHashMap([]const u8),
+    /// Module-global fn keys shared across function envs (see
+    /// `decl_globals`); consulted after this env's own globals.
+    decl_global_fn_keys: ?*const std.StringHashMap([]const u8) = null,
     expected_return: ?ir.Type = null,
     annotated_return: ?ir.Type = null,
     /// Const names visible outside any pushed scope (module level / function-wide).
@@ -148,6 +159,8 @@ pub const Env = struct {
         return .{
             .locals = .empty,
             .globals = std.StringHashMap(ir.Type).init(allocator),
+            .local_fn_keys = .empty,
+            .global_fn_keys = std.StringHashMap([]const u8).init(allocator),
             .const_names = std.StringHashMap(void).init(allocator),
             .const_scopes = .empty,
             .flow_dead = std.StringHashMap(void).init(allocator),
@@ -159,6 +172,9 @@ pub const Env = struct {
     fn deinit(self: *Env) void {
         for (self.locals.items) |*m| m.deinit();
         self.locals.deinit(self.allocator);
+        for (self.local_fn_keys.items) |*m| m.deinit();
+        self.local_fn_keys.deinit(self.allocator);
+        self.global_fn_keys.deinit();
         self.globals.deinit();
         self.const_names.deinit();
         for (self.const_scopes.items) |*m| m.deinit();
@@ -169,10 +185,15 @@ pub const Env = struct {
 
     fn pushScope(self: *Env) !void {
         try self.locals.append(self.allocator, std.StringHashMap(ir.Type).init(self.allocator));
+        try self.local_fn_keys.append(self.allocator, std.StringHashMap([]const u8).init(self.allocator));
         try self.const_scopes.append(self.allocator, std.StringHashMap(void).init(self.allocator));
     }
 
     fn popScope(self: *Env) void {
+        if (self.local_fn_keys.items.len > 0) {
+            var fk = self.local_fn_keys.pop().?;
+            fk.deinit();
+        }
         if (self.locals.items.len == 0) return;
         var m = self.locals.pop().?;
         // Names leaving this scope must not be refined through `flow` any
@@ -281,9 +302,43 @@ pub const Env = struct {
     pub fn define(self: *Env, name: []const u8, t: ir.Type) !void {
         if (self.locals.items.len > 0) {
             try self.locals.items[self.locals.items.len - 1].put(name, t);
+            // A fresh definition is a real value binding: any devirtualized
+            // alias key recorded for a previous binding in this scope dies.
+            if (self.local_fn_keys.items.len > 0) {
+                _ = self.local_fn_keys.items[self.local_fn_keys.items.len - 1].remove(name);
+            }
         } else {
             try self.globals.put(name, t);
+            _ = self.global_fn_keys.remove(name);
         }
+    }
+
+    /// Record that the binding just defined for `name` is a devirtualized
+    /// alias of the static function `key` (mirrors `define`'s placement).
+    pub fn setFnKey(self: *Env, name: []const u8, key: []const u8) !void {
+        if (self.locals.items.len > 0) {
+            if (self.local_fn_keys.items.len == 0) return;
+            try self.local_fn_keys.items[self.local_fn_keys.items.len - 1].put(name, key);
+        } else {
+            try self.global_fn_keys.put(name, key);
+        }
+    }
+
+    /// The static function key for `name`'s own binding, if it was declared
+    /// as an alias of a named function. Innermost scope wins; a name with
+    /// no entry is either unbound or a real value binding (closure
+    /// parameter/local/capture), which callers must not devirtualize.
+    pub fn lookupFnKey(self: *const Env, name: []const u8) ?[]const u8 {
+        var i = self.local_fn_keys.items.len;
+        while (i > 0) {
+            i -= 1;
+            if (self.local_fn_keys.items[i].get(name)) |k| return k;
+        }
+        if (self.global_fn_keys.get(name)) |k| return k;
+        if (self.decl_global_fn_keys) |dg| {
+            if (dg.get(name)) |k| return k;
+        }
+        return null;
     }
 
     /// Install a flow overlay for the upcoming region (statement / branch).
@@ -2107,6 +2162,28 @@ fn recordFnAliasIfAny(state: *state_mod.CompilerState, name: []const u8, value: 
             return;
         }
     }
+}
+
+/// Scope-correct alias resolution for one declaration binding: the static
+/// function `value` denotes *in this env*, or null when it denotes a real
+/// closure value. Mirrors the emitter's `resolveStaticFunctionKey`:
+/// the value's own binding wins (alias chains resolve through `env`, never
+/// the bare-name `fn_aliases` table), a real local binding shadows the
+/// program-wide tables, and only an unshadowed name may devirtualize.
+fn resolveLocalAliasTarget(state: *state_mod.CompilerState, env: *Env, value: *ast.Node) ?[]const u8 {
+    if (value.* == .primary and (value.primary.kind == .identifier or value.primary.kind == .register)) {
+        const vname = value.primary.name;
+        if (env.lookupFnKey(vname)) |k| return k;
+        if (env.isLocalBinding(vname)) return null;
+        if (state.hasFuncExact(vname)) return vname;
+        if (env.lookup(vname) != null) return null;
+        if (state.fn_aliases.get(vname)) |aliased| return aliased;
+        return null;
+    }
+    if (path.tryResolveStaticPath(state, value) catch null) |p| {
+        if (state.hasFuncExact(p)) return p;
+    }
+    return null;
 }
 
 fn scanReturnFunctionTarget(state: *state_mod.CompilerState, node: *ast.Node) ?[]const u8 {
@@ -4644,6 +4721,32 @@ fn inferCall(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAlloc, call_
             }
         }
     }
+    // A call through a scope-resolved alias binding (`$f = worker; f(i)`)
+    // publishes the binding's own static target — resolved from the env,
+    // never the bare-name `fn_aliases` table — so spawn analysis
+    // (`callMaySpawn`, loop arena watermarks) sees the callee: without it,
+    // a loop calling a spawning worker through an alias gets the immortal
+    // watermark and the iteration-end rewind can reclaim a pending task's
+    // environment. Real closure bindings carry no fn key and publish
+    // nothing; generic templates publish through instantiation instead.
+    if (shadowed_primary and method == null and c.callee.* == .primary) {
+        if (env.lookupFnKey(c.callee.primary.name)) |alias_key| {
+            if (state.hasFuncExact(alias_key) and state.funcTemplateNodeByName(alias_key) == null) {
+                const target: state_mod.CallTarget = .{
+                    .key = alias_key,
+                    .receiver_mode = state_mod.ReceiverModeKind.none,
+                    .generic_instance = null,
+                };
+                try state.call_targets.put(call_node, target);
+                try state.call_targets.put(c.callee, target);
+                if (state.funcDefByName(alias_key)) |def| {
+                    if (def.return_fn_target) |rft| {
+                        try state.call_return_targets.put(call_node, rft);
+                    }
+                }
+            }
+        }
+    }
     if (method != null or named_fn) {
         var params: std.ArrayList(ir.Type) = .empty;
         defer params.deinit(ta.allocator);
@@ -5113,6 +5216,7 @@ fn inferTypeFunctionCall(
         var fenv = Env.init(ta.allocator);
         defer fenv.deinit();
         fenv.decl_globals = env.decl_globals;
+        fenv.decl_global_fn_keys = env.decl_global_fn_keys;
         var ev = TypeFnEval{ .state = state, .env = &fenv, .ta = ta, .name = name, .values = &values };
         const result = (try ev.body(copy.function_decl.body)) orelse {
             noteDiag(state, template);
@@ -5949,6 +6053,7 @@ fn checkStmt(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAlloc, node:
                 return null;
             }
             try recordFnAliasIfAny(state, d.name, d.value);
+            const alias_target = resolveLocalAliasTarget(state, env, d.value);
             const prev_lit = env.prefer_literals;
             // `@const $k = "x"` → `"x"`; arrays/arithmetic keep ordinary inference.
             // Explicit `const expr` still enables deep literal typing.
@@ -6119,6 +6224,7 @@ fn checkStmt(state: *state_mod.CompilerState, env: *Env, ta: ir.TypeAlloc, node:
                     }
                 }
             }
+            if (alias_target) |target| try env.setFnKey(d.name, target);
             if (d.is_const) {
                 try env.putConstName(d.name);
                 const maybe_cval = state.comptime_node_values.get(d.value) orelse
@@ -6253,10 +6359,12 @@ fn checkFunction(
     f: *ast.FunctionDecl,
     top_consts: *const std.StringHashMap(void),
     decl_globals: *const std.StringHashMap(ir.Type),
+    decl_global_fn_keys: *const std.StringHashMap([]const u8),
 ) TypecheckError!void {
     var env = Env.init(ta.allocator);
     defer env.deinit();
     env.decl_globals = decl_globals;
+    env.decl_global_fn_keys = decl_global_fn_keys;
 
     // Both tables are fixed before the first function is checked and are already
     // reachable through the shared pointers below — copying them per function
@@ -7114,6 +7222,7 @@ fn seedGlobalValueTypes(state: *state_mod.CompilerState, ta: ir.TypeAlloc, doc: 
         if (s.* != .declaration) continue;
         const d = &s.declaration;
         try recordFnAliasIfAny(state, d.name, d.value);
+        const alias_target = resolveLocalAliasTarget(state, &env, d.value);
         if (d.is_const) {
             const maybe_cval = state.comptime_node_values.get(d.value) orelse
                 (const_eval.evalExpr(state, null, d.value) catch null);
@@ -7137,6 +7246,10 @@ fn seedGlobalValueTypes(state: *state_mod.CompilerState, ta: ir.TypeAlloc, doc: 
         try state.global_type_irs.put(d.name, t);
         try decl_env.globals.put(d.name, t);
         try env.globals.put(d.name, t);
+        if (alias_target) |target| {
+            try decl_env.setFnKey(d.name, target);
+            try env.setFnKey(d.name, target);
+        }
     }
 }
 
@@ -7287,7 +7400,7 @@ pub fn typecheck(state: *state_mod.CompilerState, doc: *ast.Document) TypecheckE
         if (s.* == .function_decl) {
             if (state.hasFuncTemplateExact(s.function_decl.name)) continue;
             if (reach) |*r| if (!r.isFunctionReachable(s.function_decl.name)) continue;
-            checkFunction(state, ta, &s.function_decl, &top_consts, &decl_env.globals) catch |err| switch (err) {
+            checkFunction(state, ta, &s.function_decl, &top_consts, &decl_env.globals, &decl_env.global_fn_keys) catch |err| switch (err) {
                 error.CompileError => continue,
                 else => |e| return e,
             };
@@ -7299,7 +7412,7 @@ pub fn typecheck(state: *state_mod.CompilerState, doc: *ast.Document) TypecheckE
                 // are checked, once the params are bound.
                 if (generics.isTemplate(&m.function_decl)) continue;
                 if (reach) |*r| if (!r.isFunctionReachable(m.function_decl.name)) continue;
-                checkFunction(state, ta, &m.function_decl, &top_consts, &decl_env.globals) catch |err| switch (err) {
+                checkFunction(state, ta, &m.function_decl, &top_consts, &decl_env.globals, &decl_env.global_fn_keys) catch |err| switch (err) {
                     error.CompileError => continue,
                     else => |e| return e,
                 };
@@ -7361,7 +7474,7 @@ pub fn typecheck(state: *state_mod.CompilerState, doc: *ast.Document) TypecheckE
             error.CompileError => continue,
             else => return instantiationFailed(p, e),
         };
-        checkFunction(state, ta, f, &top_consts, &decl_env.globals) catch |e| switch (e) {
+        checkFunction(state, ta, f, &top_consts, &decl_env.globals, &decl_env.global_fn_keys) catch |e| switch (e) {
             error.CompileError => continue,
             else => return instantiationFailed(p, e),
         };
