@@ -763,9 +763,18 @@ pub const CompilerState = struct {
     // Instances share this storage under `.struct_instance` identities.
 
     pub fn structIdExact(self: *const CompilerState, name: []const u8) ?DeclId {
-        const id = self.decls.lookup(.struct_t, name) orelse
-            self.decls.lookup(.struct_instance, name) orelse return null;
-        return if (self.structs.contains(id)) id else null;
+        // A def-less `.struct_t` twin can exist under an instance's name
+        // (`ir.namedType` interns `.struct_t` for any nominal spelling, e.g.
+        // a `Group(K, V)` display probed before instantiation). Prefer the
+        // kind that actually carries a StructDef; never let the twin shadow
+        // the registered instance.
+        if (self.decls.lookup(.struct_instance, name)) |id| {
+            if (self.structs.contains(id)) return id;
+        }
+        if (self.decls.lookup(.struct_t, name)) |id| {
+            if (self.structs.contains(id)) return id;
+        }
+        return null;
     }
 
     pub fn hasStructExact(self: *const CompilerState, name: []const u8) bool {
