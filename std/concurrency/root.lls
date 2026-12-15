@@ -103,12 +103,15 @@ pub @struct Chan(T: sendable) {
     }
 
     pub @func recv_result(self: *Chan(T)): Recv(T) {
-        $buf: [1]T = @zeroed([1]T);
+        # Uninitialized storage: `T` may have no zero value (`Shared`,
+        # enums without a 0 variant). The receive writes the buffer only on
+        # success, and a failed result's `value` is never read (check `ok`).
+        $buf: [1]T = @uninit([1]T);
         $bytes = @bytesOf(buf);
         @if (llts_chan_recv(self.handle, &bytes[0]) != 0) {
             return Recv(T){ value: buf[0], ok: true };
         }
-        return Recv(T){ value: @zeroed(T), ok: false };
+        return Recv(T){ value: @uninit(T), ok: false };
     }
 
     # Never blocks. On an unbuffered channel this succeeds only when a receiver
@@ -127,12 +130,12 @@ pub @struct Chan(T: sendable) {
     }
 
     pub @func try_recv_result(self: *Chan(T)): Recv(T) {
-        $buf: [1]T = @zeroed([1]T);
+        $buf: [1]T = @uninit([1]T);
         $bytes = @bytesOf(buf);
         @if (llts_chan_try_recv(self.handle, &bytes[0]) != 0) {
             return Recv(T){ value: buf[0], ok: true };
         }
-        return Recv(T){ value: @zeroed(T), ok: false };
+        return Recv(T){ value: @uninit(T), ok: false };
     }
 
     # Idempotent. Values already buffered remain receivable.

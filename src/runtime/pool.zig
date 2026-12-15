@@ -43,15 +43,61 @@ fn waitScope(scope: *Scope) void {
     while (scope.pending.load(.acquire) != 0) {
         // Help run queued work instead of only spinning. If every worker is
         // waiting for children, a pure yield loop deadlocks: the children are
-        // sitting in the queue with no free worker. Any waiting thread can
-        // execute them because jobs are independent, and `runJob` restores
-        // this thread's scope when it returns.
-        if (takeJob(false)) |job| {
+        // sitting in the queue with no free worker. Helping is restricted to
+        // this scope's own (descendant) jobs: taking an unrelated job could
+        // park the joining thread inside foreign work that blocks on
+        // something only this thread can produce, deadlocking the join it
+        // was trying to help — and it would violate the scope confinement
+        // `runJob` relies on. `runJob` restores this thread's scope.
+        if (takeJobForScope(scope)) |job| {
             runJob(job);
             continue;
         }
         std.Thread.yield() catch {};
     }
+}
+
+/// True when a job queued under `job_scope` belongs to `target` — its
+/// scope, or a descendant scope contained (transitively) by waiting on it.
+fn scopeOwnsJob(target: *Scope, job_scope: *Scope) bool {
+    var s: ?*Scope = job_scope;
+    while (s) |cur| {
+        if (cur == target) return true;
+        s = cur.parent;
+    }
+    return false;
+}
+
+/// Remove the oldest queued job belonging to `scope` (walking scope
+/// parents), or null when none is queued. Workers use plain FIFO
+/// `takeJob`; only scope joins restrict themselves this way.
+fn takeJobForScope(scope: *Scope) ?Job {
+    acquire();
+    defer release();
+    var i = queue_head;
+    while (i < queue.items.len) : (i += 1) {
+        if (scopeOwnsJob(scope, queue.items[i].scope)) {
+            const job = queue.items[i];
+            _ = queue.orderedRemove(i);
+            if (queue_head >= queue.items.len) {
+                queue.clearRetainingCapacity();
+                queue_head = 0;
+            }
+            return job;
+        }
+    }
+    return null;
+}
+
+/// Drop the consumed prefix `[0, queue_head)` so the backing array tracks
+/// outstanding work rather than total traffic. Called under the lock once
+/// the consumed prefix is large.
+fn compactQueueLocked() void {
+    if (queue_head == 0) return;
+    const remaining = queue.items.len - queue_head;
+    std.mem.copyForwards(Job, queue.items[0..remaining], queue.items[queue_head..]);
+    queue.shrinkRetainingCapacity(remaining);
+    queue_head = 0;
 }
 
 /// Remove the next job. With `block`, wait until one is available or the pool
@@ -72,6 +118,10 @@ fn takeJob(block: bool) ?Job {
     if (queue_head == queue.items.len) {
         queue.clearRetainingCapacity();
         queue_head = 0;
+    } else if (queue_head >= 1024) {
+        // Sustained backlog: without compaction the array grows with total
+        // traffic even though only the tail is outstanding.
+        compactQueueLocked();
     }
     release();
     return job;

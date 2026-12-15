@@ -1232,7 +1232,8 @@ test "chan: close unblocks a parked unbuffered sender" {
     var result: std.atomic.Value(i64) = .init(-1);
     const t = try Thread.spawn(.{}, S.producer, .{ ch, &result });
     // The value is in the rendezvous slot and the sender is parked on it.
-    while (chan.len(ch) == 0) Thread.yield() catch {};
+    // (Unbuffered `len` is always 0 — it counts buffered values only.)
+    while (chan.parkedSenders(ch) == 0) Thread.yield() catch {};
     chan.close(ch);
     t.join();
     // The send reports failure and withdraws its value rather than leaving it
@@ -1240,6 +1241,37 @@ test "chan: close unblocks a parked unbuffered sender" {
     try testing.expectEqual(@as(i64, 0), result.load(.acquire));
     try testing.expectEqual(@as(usize, 0), chan.len(ch));
     var out: i64 = 0;
+    try testing.expect(!chan.recv(ch, @ptrCast(&out)));
+}
+
+test "chan: close does not misattribute completion between rendezvous senders" {
+    // A enqueues and is received; B then takes the slot; close lands while
+    // both senders are still resolving. A must report success (its value
+    // was taken) and B failure (its value withdrawn) — never the reverse,
+    // which a shared slot count cannot distinguish.
+    const ch = chan.create(@sizeOf(i64), 0) orelse return error.OutOfMemory;
+    defer chan.destroy(ch);
+    const S = struct {
+        fn producer(c: *chan.Channel, v: i64, result: *std.atomic.Value(i64)) void {
+            var val = v;
+            const sent = chan.llts_chan_send(@ptrCast(c), @ptrCast(@constCast(&val)));
+            result.store(sent, .release);
+        }
+    };
+    var ra: std.atomic.Value(i64) = .init(-1);
+    var rb: std.atomic.Value(i64) = .init(-1);
+    const ta = try Thread.spawn(.{}, S.producer, .{ ch, 11, &ra });
+    while (chan.parkedSenders(ch) == 0) Thread.yield() catch {};
+    var out: i64 = 0;
+    try testing.expect(chan.recv(ch, @ptrCast(&out)));
+    try testing.expectEqual(@as(i64, 11), out);
+    const tb = try Thread.spawn(.{}, S.producer, .{ ch, 22, &rb });
+    chan.close(ch);
+    ta.join();
+    tb.join();
+    try testing.expectEqual(@as(i64, 1), ra.load(.acquire));
+    try testing.expectEqual(@as(i64, 0), rb.load(.acquire));
+    // B's value was withdrawn, not left for a later receive.
     try testing.expect(!chan.recv(ch, @ptrCast(&out)));
 }
 

@@ -26,6 +26,17 @@ pub const Channel = struct {
     closed: bool = false,
     /// Receivers currently parked waiting for a value. Guarded by `lock`.
     waiting_receivers: usize = 0,
+    /// Blocking unbuffered senders whose value currently sits in the
+    /// rendezvous slot. Guarded by `lock`.
+    parked_senders: usize = 0,
+    /// Rendezvous handoff tickets (capacity 0 only), guarded by `lock`:
+    /// every enqueue into the slot increments `send_seq`, every dequeue
+    /// (receive) increments `recv_seq`. A blocking sender owns ticket
+    /// `my_seq` and completes exactly when `recv_seq >= my_seq` — this
+    /// attributes completion to the right sender even after the slot is
+    /// reused by a later send, which a shared `count` cannot express.
+    send_seq: u64 = 0,
+    recv_seq: u64 = 0,
     lock: std.atomic.Value(u32) = .init(0),
 };
 
@@ -58,12 +69,14 @@ fn enqueueLocked(ch: *Channel, data: [*]const u8) void {
     @memcpy(slotPtr(ch, ch.tail)[0..ch.elem_size], data[0..ch.elem_size]);
     ch.tail = (ch.tail + 1) % slotCount(ch);
     ch.count += 1;
+    if (ch.capacity == 0) ch.send_seq += 1;
 }
 
 fn dequeueLocked(ch: *Channel, out: [*]u8) void {
     @memcpy(out[0..ch.elem_size], slotPtr(ch, ch.head)[0..ch.elem_size]);
     ch.head = (ch.head + 1) % slotCount(ch);
     ch.count -= 1;
+    if (ch.capacity == 0) ch.recv_seq += 1;
 }
 
 /// Drop the oldest queued value without copying it out.
@@ -101,20 +114,28 @@ pub fn send(ch: *Channel, data: [*]const u8) bool {
                 release(ch);
                 return true;
             }
+            const my_seq = ch.send_seq;
+            ch.parked_senders += 1;
             release(ch);
             // Unbuffered: the send completes only after a receiver consumes
-            // the value. This is the rendezvous guarantee.
+            // *this* value — tracked by rendezvous ticket, not the shared
+            // slot count, so slot reuse by a later send cannot misattribute
+            // completion (or a close-withdrawal) to the wrong sender.
             while (true) {
                 acquire(ch);
-                if (ch.count == 0) {
+                if (ch.recv_seq >= my_seq) {
+                    ch.parked_senders -= 1;
                     release(ch);
                     return true;
                 }
                 if (ch.closed) {
                     // Closing unblocks a waiting sender, mirroring Go (where
-                    // the send would panic). Withdraw the value so a later
-                    // receive cannot observe a send that reported failure.
-                    discardHeadLocked(ch);
+                    // the send would panic). Withdraw the value only if it
+                    // is still ours in the slot, so a later receive cannot
+                    // observe a send that reported failure — and never
+                    // discard a later sender's value on our behalf.
+                    if (ch.send_seq == my_seq and ch.count > 0) discardHeadLocked(ch);
+                    ch.parked_senders -= 1;
                     release(ch);
                     return false;
                 }
@@ -199,11 +220,14 @@ pub fn isClosed(ch: *Channel) bool {
     return ch.closed;
 }
 
-/// Number of buffered values currently available.
+/// Number of buffered values currently available. An unbuffered channel
+/// has no buffer: a value in the rendezvous slot is in-flight, not
+/// buffered, so the length is always 0 (as in Go). Use `parkedSenders` to
+/// observe a sender waiting in the slot instead.
 pub fn len(ch: *Channel) usize {
     acquire(ch);
     defer release(ch);
-    return ch.count;
+    return if (ch.capacity == 0) 0 else ch.count;
 }
 
 /// Requested channel capacity (0 for unbuffered).
@@ -219,6 +243,15 @@ pub fn waitingReceivers(ch: *Channel) usize {
     acquire(ch);
     defer release(ch);
     return ch.waiting_receivers;
+}
+
+/// Blocking unbuffered senders whose value currently sits in the
+/// rendezvous slot. Exposed so tests can synchronize with the slot
+/// without sleeping (unbuffered `len` is always 0).
+pub fn parkedSenders(ch: *Channel) usize {
+    acquire(ch);
+    defer release(ch);
+    return ch.parked_senders;
 }
 
 // --- select -----------------------------------------------------------------
