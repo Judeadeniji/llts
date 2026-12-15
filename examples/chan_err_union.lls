@@ -1,0 +1,14 @@
+@const $conc = @import("concurrency");
+@error TaskError { Fail }
+
+pub @func main() {
+    $c = conc.Chan(i64 | TaskError).make(1);
+    _ = c.send(TaskError.Fail);
+    $r = c.recv();
+    @if (@isError(r)) {
+        print("received error");
+    } @else {
+        @if (r) |v| { print(v); } @else { print("closed"); }
+    }
+    c.close();
+}

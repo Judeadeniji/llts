@@ -1,0 +1,31 @@
+@const $conc = @import("concurrency");
+@const $log = @import("log");
+
+@error TaskError { Fail }
+
+$had_error: bool = false;
+
+pub @func worker() {
+    $r: i64 | TaskError = TaskError.Fail;
+    @if (@isError(r)) {
+        had_error = true;
+    }
+    _ = done.send(true);
+}
+
+$done: conc.Chan(bool) = conc.Chan(bool).make(1);
+
+pub @func main() {
+    @spawn(worker);
+    $sig = done.recv();
+    @if (sig != null) {
+        @if (had_error) {
+            log.info("got error");
+        } @else {
+            log.info("got value");
+        }
+    }
+    done.close();
+    conc.scope_wait();
+    log.info("done");
+}

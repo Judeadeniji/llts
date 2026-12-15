@@ -1,0 +1,4 @@
+pub @func main() {
+    $x = @uninit(i64);
+    x = 5;
+}

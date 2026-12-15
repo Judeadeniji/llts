@@ -90,7 +90,8 @@ pub @struct Chan(T: sendable) {
     # Capacity 0 is a rendezvous channel: `send` returns only once a receiver
     # has taken the value. A buffered `send` returns after enqueueing.
     pub @func send(self: *Chan(T), value: T): bool {
-        $buf: [1]T = [value];
+        $buf: [1]T = @uninit([1]T);
+        buf[0] = value;
         $bytes = @bytesOf(buf);
         return llts_chan_send(self.handle, &bytes[0]) != 0;
     }
@@ -113,7 +114,8 @@ pub @struct Chan(T: sendable) {
     # Never blocks. On an unbuffered channel this succeeds only when a receiver
     # is already parked; the value is not left behind for a later receive.
     pub @func try_send(self: *Chan(T), value: T): bool {
-        $buf: [1]T = [value];
+        $buf: [1]T = @uninit([1]T);
+        buf[0] = value;
         $bytes = @bytesOf(buf);
         return llts_chan_try_send(self.handle, &bytes[0]) != 0;
     }

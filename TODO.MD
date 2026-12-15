@@ -2,6 +2,35 @@
 
 Zig implementation. The TypeScript prototype/reference is [`llts-js`](../llts-js).
 
+## 🚧 Blocking: Compiler Semantic Identity
+
+Semantic decisions must follow **declarations**, not mangled names. Today
+sendability, spawn effects, nominal type identity, and call targets are inferred
+from strings (`"concurrency.lls::Chan("`, `symbol == "spawn"`,
+`source_name` substrings, suffix-based name resolution) — so renames, aliases,
+re-exports, vendoring, and same-named modules silently change what programs
+mean. This blocks further language work and is tracked in
+[`docs/design/declaration-identity.md`](docs/design/declaration-identity.md).
+
+Binding alongside identity: **`std` is optional.** The language must compile and
+run without the shipped libraries, and a third-party async package must provide
+tasks/channels with the same capabilities as `std` (`@spawn` currently fails
+without importing `std/concurrency`; shipped libraries outrank declared deps).
+Capability/effect semantics must therefore be language-level **types and
+primitives**, never a registry of `std` declarations.
+
+- [ ] **A** — `DeclId`/`DeclTable` substrate (identity currency, no behavior change)
+- [ ] **B** — `ir.Type` nominal payloads are `DeclId`; `typeEquals` by ID
+- [ ] **C** — generic instances keyed by `(template DeclId, canonical args)`
+- [ ] **D** — scope-based name resolution; delete suffix heuristics
+- [ ] **E** — interim capability bootstrap (single, marked `TODO(J)`); no growth
+- [ ] **F** — `@spawn` intrinsic lowers directly; no std import required
+- [ ] **G** — per-node fact memoization (no re-inference, no duplicate closures)
+- [ ] **H** — provenance/ownership types; remove string literal/`@const` stopgap
+- [ ] **I** — identity lint + vendored-std regression test
+- [ ] **J** — std-optional parity: escaping task type, `sendable` constraint,
+      shared-handle type, import precedence, runtime split, package-native code
+
 ## ✅ Current Capabilities
 
 ### Lexer (Scanner)

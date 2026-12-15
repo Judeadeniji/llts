@@ -1,0 +1,15 @@
+@const $async = @import("async");
+@const $log = @import("log");
+
+$done: bool = false;
+
+pub @func worker() {
+    async.sleep(1);
+    done = true;
+}
+
+pub @func main() {
+    async.spawn(worker);
+    async.run();
+    @if (done) { log.info("slept"); } @else { log.info("not slept"); }
+}

@@ -1,0 +1,16 @@
+@const $conc = @import("concurrency");
+@const $log = @import("log");
+
+@error TaskError { Fail }
+
+pub @func main() {
+    $ch = conc.Chan(TaskError).make(1);
+    _ = ch.send(TaskError.Fail);
+    $r = ch.recv();
+    @if (r != null) {
+        log.info("got error value via channel");
+    }
+    ch.close();
+    conc.scope_wait();
+    log.info("done");
+}

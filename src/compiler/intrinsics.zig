@@ -25,6 +25,7 @@ pub const Intrinsic = enum {
     spawn,
     alignOf,
     zeroed,
+    uninit,
     nameOf,
     fieldCount,
     fieldName,
@@ -58,6 +59,7 @@ const intrinsics = std.StaticStringMap(Intrinsic).initComptime(.{
     .{ "@spawn", .spawn },
     .{ "@alignOf", .alignOf },
     .{ "@zeroed", .zeroed },
+    .{ "@uninit", .uninit },
     .{ "@nameOf", .nameOf },
     .{ "@fieldCount", .fieldCount },
     .{ "@fieldName", .fieldName },
@@ -105,6 +107,7 @@ pub fn arity(intr: Intrinsic) Arity {
         .spawn => .{ .exact = 1 },
         .alignOf => .{ .exact = 1 },
         .zeroed => .{ .exact = 1 },
+        .uninit => .{ .exact = 1 },
         .nameOf => .{ .exact = 1 },
         .fieldCount => .{ .exact = 1 },
         .fieldName => .{ .exact = 2 },
@@ -227,6 +230,9 @@ pub fn typecheck(state: *CompilerState, env: *typecheck_root.Env, ta: ir.TypeAll
             try typecheck_root.validateSpawnTask(state, env, arg, arg_type);
             // `@spawn` is a language primitive: it lowers to the compiler-
             // registered builtin extern, never to a library declaration.
+            // (Main's `synthesizeSpawnExtern` fallback searched externs by
+            // the "spawn" symbol; the builtin is registered unconditionally
+            // in state.zig, so no synthesis is needed.)
             try state.extern_calls.put(call_node, try state.externDeclId(state_mod.builtin_spawn_name));
             return ir.TVoid;
         },
@@ -255,6 +261,17 @@ pub fn typecheck(state: *CompilerState, env: *typecheck_root.Env, ta: ir.TypeAll
             try checkZeroable(state, t, call_node.loc(), env.current_struct);
             try ensureZeroLayout(state, t);
             try state.zeroed_results.put(call_node, t);
+            return t;
+        },
+        .uninit => {
+            const arg = c.args[0];
+            if (!isTypeValueNode(state, env, arg)) {
+                _ = try typecheck_root.inferExpr(state, env, ta, arg);
+                return compile_errors.compileFailFmt(state, "@uninit expects a type argument", .{});
+            }
+            const t = try denotedType(state, env, ta, arg);
+            try ensureZeroLayout(state, t);
+            try state.uninit_results.put(call_node, t);
             return t;
         },
         .fieldCount, .fieldName, .fieldType, .fieldOffset => {

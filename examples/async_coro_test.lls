@@ -1,0 +1,23 @@
+@const $async = @import("async");
+@const $log = @import("log");
+
+$counter: i64 = 0;
+
+pub @func fiberA() {
+    counter = counter + 1;
+    async.yield();
+    counter = counter + 1;
+}
+
+pub @func fiberB() {
+    counter = counter + 10;
+    async.yield();
+    counter = counter + 10;
+}
+
+pub @func main() {
+    async.spawn(fiberA);
+    async.spawn(fiberB);
+    async.run();
+    print(counter);
+}

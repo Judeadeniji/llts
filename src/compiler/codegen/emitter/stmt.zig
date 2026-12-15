@@ -81,14 +81,17 @@ pub fn emitAssignment(self: *Emitter, node: *ast_mod.Node, asn: *const ast_mod.A
                 if (self.state.hasFuncExact(n.name)) return;
                 if (self.state.fn_aliases.contains(n.name)) return;
                 if (self.lookupBindingOptional(n.name)) |b| {
-                    if (b.fn_key != null or b.module_path != null) return;
-                    // A parameter is already discarded by the prologue when it
-                    // is unread, and `_ = param;` next to that prologue
-                    // discard is a "pointless discard" in Zig.
-                    if (b.is_param) return;
+                    // Discarding a bare binding (variable, parameter, or
+                    // function/module alias) emits `_ = name;` in Zig, which is
+                    // a "pointless discard" for a value that is already held.
+                    // Such discards exist only to silence unused-analysis, so
+                    // skip emitting them entirely.
+                    _ = b;
+                    return;
                 }
                 if (self.globals.get(n.name)) |g| {
-                    if (g.fn_key != null or g.module_path != null) return;
+                    _ = g;
+                    return;
                 }
             }
         }
@@ -681,7 +684,12 @@ pub fn emitReturnValue(self: *Emitter, node: *ast_mod.Node, value: *ast_mod.Node
             return;
         }
         if (src.may_error) {
-            if (!std.mem.eql(u8, src.zig, self.cur_ret.zig)) {
+            if (!std.mem.eql(u8, src.zig, self.cur_ret.zig) and
+                !(src.success != null and self.cur_ret.success != null and
+                  self.cur_ret.success.?.kind == .optional and
+                  self.cur_ret.success.?.payload != null and
+                  std.mem.eql(u8, self.cur_ret.success.?.payload.?.zig, src.success.?.zig)))
+            {
                 return self.failAt(value, "cannot return error union '{s}' from a function returning '{s}'", .{ src.display, self.cur_ret.display });
             }
             try self.writeIndent();

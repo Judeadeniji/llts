@@ -1,0 +1,42 @@
+# std/async — experimental coroutines and async readiness poller (Phase 5).
+#
+#   @const $async = @import("async");
+#
+#   async.spawn(@func(): void { ... });  # cooperative fiber (not OS thread)
+#   async.run();                         # run all spawned fibers to completion
+#   async.yield();                       # yield to scheduler
+
+pub @extern "c" @func llts_coro_spawn(task: @func(): void): void;
+pub @extern "c" @func llts_coro_run(): void;
+pub @extern "c" @func llts_coro_yield(): void;
+pub @extern "c" @func llts_coro_sleep(ms: i64): void;
+pub @extern "c" @func llts_coro_wait_fd(fd: i64, mask: u32): void;
+
+pub @func spawn(task: @func(): void) {
+    llts_coro_spawn(task);
+}
+
+pub @func run() {
+    llts_coro_run();
+}
+
+pub @func yield() {
+    llts_coro_yield();
+}
+
+pub @func sleep(ms: i64) {
+    llts_coro_sleep(ms);
+}
+
+pub @func wait_fd(fd: i64, mask: u32) {
+    llts_coro_wait_fd(fd, mask);
+}
+
+# Readiness poller (Linux epoll).
+pub @extern "c" @func llts_netpoll_create(): i64;
+pub @extern "c" @func llts_netpoll_close(epfd: i64): void;
+pub @extern "c" @func llts_netpoll_add(epfd: i64, fd: i64, mask: u32): i64;
+pub @extern "c" @func llts_netpoll_del(epfd: i64, fd: i64): i64;
+pub @extern "c" @func llts_netpoll_wait(epfd: i64, timeout_ms: i32): i64;
+pub @extern "c" @func llts_netpoll_event_fd(i: usize): i64;
+pub @extern "c" @func llts_netpoll_event_mask(i: usize): u32;

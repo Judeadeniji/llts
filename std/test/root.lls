@@ -146,12 +146,11 @@ pub @struct T {
 
     pub @func TempDir(self: *T): string {
         $dir = sio.mkdtemp("/tmp/llts-test-XXXXXX");
-        @if (@isError(dir)) {
-            self.Error("TempDir: failed to create temp dir");
-            return "";
+        @if (dir) |d| {
+            return d;
         }
-        $d = @as(string, dir);
-        return d;
+        self.Error("TempDir: failed to create temp dir");
+        return "";
     }
 
     pub @func Run(self: *T, name: string, body: @func(*T): void): bool {
@@ -338,12 +337,11 @@ pub @struct B {
 
     pub @func TempDir(self: *B): string {
         $dir = sio.mkdtemp("/tmp/llts-bench-XXXXXX");
-        @if (@isError(dir)) {
-            self.Fail();
-            return "";
+        @if (dir) |d| {
+            return d;
         }
-        $d = @as(string, dir);
-        return d;
+        self.Fail();
+        return "";
     }
 
     # One iteration per call, up to `N`; use as `@for (b.Loop()) { … }`.
