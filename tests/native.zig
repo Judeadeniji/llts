@@ -81,6 +81,12 @@ fn runNativeSourceWithArgs(
     var tmp_path_buf: [160]u8 = undefined;
     const tmp_path = try std.fmt.bufPrint(&tmp_path_buf, "/tmp/llts_native_test_{x}.lls", .{rand_id});
 
+    // Several fixtures address files under `.tmpdir/` relative to the
+    // repo-root cwd. `zig build test` runs this binary concurrently with
+    // the suite binary (which creates `.tmpdir` as a side effect), so the
+    // directory must not depend on that race — create it here, idempotently.
+    try support.makePath(".tmpdir");
+
     try support.writeFileAbsolute(tmp_path, source);
     defer support.deleteFileAbsolute(tmp_path);
 
@@ -110,6 +116,8 @@ fn runNativeSourceWithArgs(
 const NativeFileResult = support.RunResult;
 
 fn runNativeFile(allocator: std.mem.Allocator, path: []const u8) !NativeFileResult {
+    // Fixtures use `.tmpdir/`-relative paths; see runNativeSourceWithArgs.
+    try support.makePath(".tmpdir");
     return support.run(allocator, &.{ "zig-out/bin/llts", "run", path });
 }
 

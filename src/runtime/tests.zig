@@ -1322,6 +1322,13 @@ test "chan: select rotates across ready channels" {
     try testing.expectEqual(@as(i64, -1), chan.selectRecvTry(&handles, 0));
 }
 
+test "chan: selectRecv with no channels reports -1 instead of blocking" {
+    var handles = [_]*u8{};
+    var index: i64 = 42;
+    chan.selectRecv(&handles, 0, &index);
+    try testing.expectEqual(@as(i64, -1), index);
+}
+
 // --- Phase 3: thread pool --------------------------------------------------
 
 test "pool: spawn and scope wait" {
@@ -1339,6 +1346,45 @@ test "pool: spawn and scope wait" {
     pool.llts_pool_spawn(@intFromPtr(&State.job));
     pool.llts_pool_scope_wait();
     try testing.expectEqual(@as(i64, 3), State.counter.load(.acquire));
+    try testing.expectEqual(@as(usize, 0), pool.llts_pool_pending());
+}
+
+test "pool: detached job outlives its producer thread" {
+    pool.llts_pool_init(2);
+    defer pool.llts_pool_deinit();
+    const State = struct {
+        var done: std.atomic.Value(i64) = .init(0);
+        fn job() callconv(.c) void {
+            // Outlive the producer thread by a wide margin.
+            const req = std.os.linux.timespec{ .sec = 0, .nsec = 50_000_000 };
+            _ = std.os.linux.nanosleep(&req, null);
+            _ = done.fetchAdd(1, .monotonic);
+        }
+        fn producer() void {
+            pool.llts_pool_spawn(@intFromPtr(&job));
+            // Exit without waiting: the queued job keeps a pointer to
+            // this thread's implicit scope, which must stay valid (and
+            // must not alias a later thread's recycled TLS storage).
+        }
+    };
+    State.done.store(0, .release);
+    const t = try std.Thread.spawn(.{}, State.producer, .{});
+    t.join();
+    while (State.done.load(.acquire) == 0) std.Thread.yield() catch {};
+    try testing.expectEqual(@as(i64, 1), State.done.load(.acquire));
+
+    // A second producer (likely reusing the first thread's TLS) still
+    // spawns and completes cleanly.
+    const t2 = try std.Thread.spawn(.{}, State.producer, .{});
+    t2.join();
+    while (State.done.load(.acquire) == 1) std.Thread.yield() catch {};
+    try testing.expectEqual(@as(i64, 2), State.done.load(.acquire));
+    // Completion accounting lands just after the job body returns;
+    // give the worker a bounded window to publish it.
+    var spins: usize = 0;
+    while (pool.llts_pool_pending() != 0 and spins < 10_000_000) : (spins += 1) {
+        std.Thread.yield() catch {};
+    }
     try testing.expectEqual(@as(usize, 0), pool.llts_pool_pending());
 }
 

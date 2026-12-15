@@ -844,9 +844,11 @@ fn inferRhsType(
         .call => |c| {
             if (c.callee.* != .primary) return ir.TUnknown;
             const callee_name = c.callee.primary.name;
-            // `@as(T, v)` → T.
+            // `@as(T, v)` → T. The qualified display round-trips through
+            // `parseDisplayType` without losing `a.Foo` behind a bare
+            // (potentially ambiguous) `Foo` reparse.
             if (std.mem.eql(u8, callee_name, "@as") and c.args.len == 2) {
-                const disp = (from_ast.typeAstToDisplay(c.args[0], state) catch return ir.TUnknown) orelse return ir.TUnknown;
+                const disp = (from_ast.typeAstToDisplayQualified(c.args[0], state) catch return ir.TUnknown) orelse return ir.TUnknown;
                 return from_ast.parseDisplayType(state, ta, disp, null) catch ir.TUnknown;
             }
             // Named function → its declared return type.

@@ -254,6 +254,49 @@ fn emitCallArguments(
     try args_buf.append(a, rest_slice);
 }
 
+/// Emit the argument list for a function-value call (a known closure's
+/// trampoline or an indirect `.call`), packing trailing arguments into
+/// the slice rest parameter when the callee's recorded type is variadic.
+/// Mirrors the rest handling in `emitCallArguments` for named calls: the
+/// closure ABI always has exactly one trailing slice parameter, so
+/// calling `f(1, 2)` through `@func(...const []i64): void` must emit
+/// `&[_]i64{ 1, 2 }` — and `&[_]i64{}` when no rest arguments are given.
+fn emitFuncValueArgList(
+    self: *Emitter,
+    node: *ast_mod.Node,
+    callee: *ast_mod.Node,
+    r_args: []*ast_mod.Node,
+) ![]const u8 {
+    const a = self.arena.allocator();
+    var args_buf: std.ArrayList([]const u8) = .empty;
+    var rest_elem_vt: ?ValType = null;
+    var fixed_count: usize = r_args.len;
+    if (self.recordedType(callee)) |rec| {
+        const peeled = ir.peelDefined(rec);
+        if (peeled == .func and peeled.func.variadic and peeled.func.params.len > 0) {
+            const rest_param = peeled.func.params[peeled.func.params.len - 1];
+            const elem = if (rest_param == .array) rest_param.array.elem.* else rest_param;
+            rest_elem_vt = self.valTypeOfIR(node, elem) catch null;
+            if (rest_elem_vt != null) fixed_count = peeled.func.params.len - 1;
+        }
+    }
+    var i: usize = 0;
+    while (i < fixed_count and i < r_args.len) : (i += 1) {
+        try args_buf.append(a, try emitExpr(self, r_args[i]));
+    }
+    if (rest_elem_vt) |evt| {
+        var rest_items: std.ArrayList([]const u8) = .empty;
+        while (i < r_args.len) : (i += 1) {
+            try rest_items.append(a, try emitValueCoerced(self, r_args[i], evt));
+        }
+        try args_buf.append(a, try std.fmt.allocPrint(a, "&[_]{s}{{{s}}}", .{
+            evt.zig,
+            try std.mem.join(a, ", ", rest_items.items),
+        }));
+    }
+    return std.mem.join(a, ", ", args_buf.items);
+}
+
 fn externIsBytePtr(t: ir.Type) bool {
     const p = ir.peelDefined(t);
     return p == .ptr and ir.peelDefined(p.ptr.*) == .u8;
@@ -378,22 +421,23 @@ fn closureCallbackSlot(self: *Emitter, node: *ast_mod.Node, arg: *ast_mod.Node, 
         .ret_zig = ret.zig,
         .ret = ret,
         .params = params,
-        .async = self.async_callback,
+        .mode = self.callback_mode,
     });
     const slot = self.c_callback_slots.items[id];
     try self.c_callback_pending.append(a, .{
         .slot = slot.slot,
         .value = try emitExpr(self, arg),
-        .async = self.async_callback,
+        .mode = self.callback_mode,
     });
     // The call site fills the slot before evaluating the arguments, so a slot
     // that stayed empty means the caller passed no callback at all; C must see
     // a null function pointer, not a trampoline that filters everything out.
     if (ct == .optional_func_ptr) {
         const target = try self.externCTypeValType(node, ct);
-        // Async slots are queues, not optionals: "no callback" is an empty
-        // queue (checked after the pending fill has run, before the call).
-        const cond: []const u8 = if (slot.async)
+        // An empty slot means the caller passed no callback (checked
+        // after the pending fill has run, before the call): queue slots
+        // test queue length, the others test for null.
+        const cond: []const u8 = if (slot.mode == .queue)
             try std.fmt.allocPrint(a, "{s}.items.len > 0", .{slot.slot})
         else
             try std.fmt.allocPrint(a, "{s} != null", .{slot.slot});
@@ -468,27 +512,39 @@ fn emitExternCall(
         return self.failAt(node, "native backend cannot resolve extern '{s}'", .{self.state.declName(source_id)});
     };
     const pending_start = self.c_callback_pending.items.len;
-    const prev_async = self.async_callback;
-    // Callback lifetime is classified *per parameter*: an escaping
-    // `@task` parameter keeps its closure reachable after the call
-    // returns (async queue slot); a plain `@func` parameter is consumed
-    // synchronously by the callee and keeps the single-slot trampoline,
-    // which stays valid for repeated invocation during the call. The
-    // parameter type is the only signal.
+    const prev_mode = self.callback_mode;
+    // Callback storage is classified *per parameter* by lifetime:
+    // - a plain `@func` parameter is consumed synchronously by the callee
+    //   and keeps the single-slot trampoline, valid for repeated
+    //   invocation during the call and cleared afterwards;
+    // - the `@spawn` builtin's `@task` parameter uses a one-shot FIFO
+    //   queue: every pool enqueue runs the trampoline exactly once, so
+    //   each registration's env must be consumed exactly once (a loop
+    //   spawning per iteration queues one env per iteration);
+    // - any other escaping `@task` parameter gets a persistent
+    //   latest-registration slot: `@task` promises escaping lifetime,
+    //   not one-shot delivery, so repeated C invocations (signal
+    //   handlers, destroy notifiers) keep reaching the closure.
+    const is_spawn_builtin = std.mem.eql(u8, ext.source_name, state_mod.builtin_spawn_name);
     var args: std.ArrayList([]const u8) = .empty;
     for (c.args, 0..) |arg, i| {
         if (i < ext.params.len) {
-            self.async_callback = state_mod.ctypeIsEscapingTask(ext.params[i].ctype);
+            self.callback_mode = if (!state_mod.ctypeIsEscapingTask(ext.params[i].ctype))
+                .sync
+            else if (is_spawn_builtin)
+                .queue
+            else
+                .persistent;
             try args.append(a, try emitExternFixedArg(self, node, arg, ext.params[i].ctype));
         } else {
-            self.async_callback = false;
+            self.callback_mode = .sync;
             try args.append(a, try emitExternVararg(self, node, arg));
         }
     }
     const symbol = try self.zigIdentifier(ext.symbol);
     const call = try std.fmt.allocPrint(a, "{s}({s})", .{ symbol, try std.mem.join(a, ", ", args.items) });
 
-    self.async_callback = prev_async;
+    self.callback_mode = prev_mode;
     if (self.c_callback_pending.items.len == pending_start) return call;
     // A closure argument is only reachable through its slot while this call
     // runs, so the slot is filled immediately before and cleared afterwards.
@@ -497,16 +553,29 @@ fn emitExternCall(
     var buf: std.ArrayList(u8) = .empty;
     try buf.print(a, "lls_cb_blk_{d}: {{\n", .{id});
     for (self.c_callback_pending.items[pending_start..]) |p| {
-        if (p.async) {
-            try buf.print(a, "    while (!{s}_mtx.tryLock()) std.Thread.yield() catch {{}};\n", .{p.slot});
-            try buf.print(a, "    {s}.append(std.heap.page_allocator, {s}) catch {{}};\n", .{ p.slot, p.value });
-            try buf.print(a, "    {s}_mtx.unlock();\n", .{p.slot});
-        } else {
-            try buf.print(a, "    {s} = {s};\n", .{ p.slot, p.value });
-            // Synchronous slots are cleared after the call (per-slot
-            // classification, not per-extern): the closure env is only
-            // reachable through the slot while the call runs.
-            try buf.print(a, "    defer if ({s}) |cb| {{ if (cb.env != null) {s} = null; }};\n", .{ p.slot, p.slot });
+        switch (p.mode) {
+            .queue => {
+                // One-shot spawn registration: enqueue the env for FIFO
+                // consumption by exactly one trampoline invocation.
+                try buf.print(a, "    while (!{s}_mtx.tryLock()) std.Thread.yield() catch {{}};\n", .{p.slot});
+                try buf.print(a, "    {s}.append(std.heap.page_allocator, {s}) catch {{}};\n", .{ p.slot, p.value });
+                try buf.print(a, "    {s}_mtx.unlock();\n", .{p.slot});
+            },
+            .persistent => {
+                // Escaping `@task` registration: latest registration wins
+                // and stays installed for the callback's declared
+                // lifetime; invocations read it without consuming.
+                try buf.print(a, "    while (!{s}_mtx.tryLock()) std.Thread.yield() catch {{}};\n", .{p.slot});
+                try buf.print(a, "    {s} = {s};\n", .{ p.slot, p.value });
+                try buf.print(a, "    {s}_mtx.unlock();\n", .{p.slot});
+            },
+            .sync => {
+                try buf.print(a, "    {s} = {s};\n", .{ p.slot, p.value });
+                // Synchronous slots are cleared after the call (per-slot
+                // classification, not per-extern): the closure env is only
+                // reachable through the slot while the call runs.
+                try buf.print(a, "    defer if ({s}) |cb| {{ if (cb.env != null) {s} = null; }};\n", .{ p.slot, p.slot });
+            },
         }
     }
     self.c_callback_pending.shrinkRetainingCapacity(pending_start);
@@ -1014,12 +1083,8 @@ pub fn emitCall(self: *Emitter, node: *ast_mod.Node, c: *const ast_mod.Call) any
             }
         }
         if (cinfo_opt) |cinfo| {
-            var args_buf: std.ArrayList([]const u8) = .empty;
             const r_args = self.runtimeArgs(node, c);
-            for (r_args) |arg| {
-                try args_buf.append(a, try emitExpr(self, arg));
-            }
-            const args_joined = try std.mem.join(a, ", ", args_buf.items);
+            const args_joined = try emitFuncValueArgList(self, node, c.callee, r_args);
             if (cinfo.captures.len == 0) {
                 return if (args_joined.len == 0)
                     try std.fmt.allocPrint(a, "(try lls_closure_fn_{d}(ctx, @as(?*anyopaque, null)))", .{cid})
@@ -1111,12 +1176,8 @@ pub fn emitCall(self: *Emitter, node: *ast_mod.Node, c: *const ast_mod.Call) any
 
     const callee_vt = self.valueType(c.callee) catch null;
     if (callee_vt != null and callee_vt.?.kind == .func) {
-        var args_buf: std.ArrayList([]const u8) = .empty;
         const r_args = self.runtimeArgs(node, c);
-        for (r_args) |arg| {
-            try args_buf.append(a, try emitExpr(self, arg));
-        }
-        const args_joined = try std.mem.join(a, ", ", args_buf.items);
+        const args_joined = try emitFuncValueArgList(self, node, c.callee, r_args);
         const callee_expr = try emitExpr(self, c.callee);
 
         if (std.mem.indexOf(u8, callee_vt.?.zig, "callconv(.c)") != null) {

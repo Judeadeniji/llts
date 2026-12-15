@@ -278,6 +278,12 @@ fn scanRecv(channels: [*]*u8, n: usize) i64 {
 /// Block until at least one of `channels[0..n]` has data or is closed.
 /// Returns the index of a ready channel, or -1 when `n == 0`.
 pub fn selectRecv(channels: [*]*u8, n: usize, out_index: *i64) void {
+    if (n == 0) {
+        // Documented empty-input guarantee: report -1 instead of
+        // retrying forever (there is no channel that could become ready).
+        out_index.* = -1;
+        return;
+    }
     while (true) {
         const index = scanRecv(channels, n);
         if (index >= 0) {

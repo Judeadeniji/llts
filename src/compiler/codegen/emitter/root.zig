@@ -294,7 +294,7 @@ pub const Emitter = struct {
     /// Slot assignments discovered while emitting an extern call's arguments;
     /// the call site drains this into a block around the call.
     c_callback_pending: std.ArrayList(CCallbackPending) = .empty,
-    async_callback: bool = false,
+    callback_mode: CallbackMode = .sync,
     current_trace_func: ?[]const u8 = null,
     current_trace_file: []const u8 = "",
     cur_ret: ValType = undefined,
@@ -311,6 +311,14 @@ pub const Emitter = struct {
         owned_slot: ?[]const u8 = null,
     };
 
+    /// How a closure handed to C as a callback is stored for invocation:
+    /// `.sync` — plain slot valid only during the call (cleared after);
+    /// `.queue` — one-shot FIFO queue (the `@spawn` builtin: each pool
+    /// enqueue runs the trampoline exactly once, consuming one env);
+    /// `.persistent` — latest-registration slot read on every invocation
+    /// (general escaping `@task` callbacks, e.g. signal handlers).
+    pub const CallbackMode = enum { sync, queue, persistent };
+
     /// A C callback slot: `slot_zig` is the closure type stored in the slot
     /// (`?T` always, so a null slot means "cleared").
     pub const CCallbackSlot = struct {
@@ -320,13 +328,13 @@ pub const Emitter = struct {
         ret_zig: []const u8,
         ret: ValType,
         params: std.ArrayList([]const u8) = .empty,
-        async: bool = false,
+        mode: CallbackMode = .sync,
     };
 
     pub const CCallbackPending = struct {
         slot: []const u8,
         value: []const u8,
-        async: bool = false,
+        mode: CallbackMode = .sync,
     };
 
     /// Lower a compiler-recorded type. Without a record (or when the recorded

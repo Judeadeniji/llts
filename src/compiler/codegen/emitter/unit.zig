@@ -475,15 +475,23 @@ pub fn emitCCallbackThunks(self: *Emitter) !void {
 /// global `lls_active_ctx` and the closure through its slot.
 fn emitCCallbackClosureSlots(self: *Emitter) !void {
     for (self.c_callback_slots.items) |slot| {
-        if (slot.async) {
-            const inner = if (std.mem.startsWith(u8, slot.slot_zig, "?")) slot.slot_zig[1..] else slot.slot_zig;
-            try self.writer.print("var {s}: std.ArrayList({s}) = .empty;\n", .{ slot.slot, inner });
+        if (slot.mode == .queue or slot.mode == .persistent) {
+            // Locked storage shared by both escaping modes; only the
+            // container and the trampoline's consumption differ: `.queue`
+            // (spawn) pops one env per invocation, `.persistent` reads the
+            // latest registration without consuming it.
+            if (slot.mode == .queue) {
+                const inner = if (std.mem.startsWith(u8, slot.slot_zig, "?")) slot.slot_zig[1..] else slot.slot_zig;
+                try self.writer.print("var {s}: std.ArrayList({s}) = .empty;\n", .{ slot.slot, inner });
+            } else {
+                try self.writer.print("var {s}: {s} = null;\n", .{ slot.slot, slot.slot_zig });
+            }
             try self.writer.print("var {s}_mtx: std.atomic.Mutex = .unlocked;\n", .{slot.slot});
             // The trampoline must match the C callback signature exactly —
             // parameterized `@task(X): R` parameters forward their C
             // arguments (and produce the return value) just like the
             // synchronous trampoline below; only the storage differs
-            // (a locked queue instead of a single slot).
+            // (locked storage instead of a plain slot).
             try self.writer.print("fn {s}(", .{slot.tramp});
             for (slot.params.items, 0..) |p_zig, i| {
                 if (i > 0) try self.writer.writeAll(", ");
@@ -499,7 +507,11 @@ fn emitCCallbackClosureSlots(self: *Emitter) !void {
             }
             try self.writer.writeAll("    while (!");
             try self.writer.print("{s}_mtx.tryLock()) std.Thread.yield() catch {{}};\n", .{slot.slot});
-            try self.writer.print("    const cb = if ({s}.items.len > 0) {s}.orderedRemove(0) else null;\n", .{ slot.slot, slot.slot });
+            if (slot.mode == .queue) {
+                try self.writer.print("    const cb = if ({s}.items.len > 0) {s}.orderedRemove(0) else null;\n", .{ slot.slot, slot.slot });
+            } else {
+                try self.writer.print("    const cb = {s};\n", .{slot.slot});
+            }
             try self.writer.print("    {s}_mtx.unlock();\n", .{slot.slot});
             if (fallback) |fb| {
                 try self.writer.writeAll("    if (cb) |c| return c.call(ctx, c.env");
@@ -625,9 +637,28 @@ fn emitTrampoline(self: *Emitter, fn_name: []const u8) !void {
     var arg_names: std.ArrayList([]const u8) = .empty;
     for (params, 0..) |p, i| {
         var p_vt: ?ValType = null;
-        if (def.param_irs) |pirs| {
-            if (i < pirs.len and !ir.isUnknown(pirs[i])) {
-                p_vt = self.valTypeFor(def.node, pirs[i], "") catch null;
+        if (p.is_rest) {
+            // The rest parameter is absent from `param_irs`; its type is
+            // the slice in `rest_ir` (as in `prepareFunction`), not the
+            // scalar AST annotation. Both the closure ABI and the target
+            // function take the slice.
+            if (def.rest_ir) |rir| {
+                p_vt = self.valTypeFor(def.node, rir, "") catch null;
+            } else if (p.type_annotation) |ann| {
+                const tir = from_ast.typeFromAst(ann, self.state, self.state.typeAlloc()) catch null;
+                if (tir) |t| {
+                    const elem = if (t == .array) t.array.elem.* else t;
+                    if (self.state.typeAlloc().arrayType(elem, null, true)) |sir| {
+                        p_vt = self.valTypeFor(def.node, sir, "") catch null;
+                    } else |_| {}
+                }
+            }
+        }
+        if (p_vt == null) {
+            if (def.param_irs) |pirs| {
+                if (i < pirs.len and !ir.isUnknown(pirs[i])) {
+                    p_vt = self.valTypeFor(def.node, pirs[i], "") catch null;
+                }
             }
         }
         if (p_vt == null) {

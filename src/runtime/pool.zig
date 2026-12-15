@@ -31,12 +31,28 @@ pub const Scope = struct {
 /// The implicit scope of the current thread (usually `main`, or a standalone
 /// caller of the runtime API). Workers replace this with a stack scope while
 /// they execute one job.
-threadlocal var root_scope: Scope = .{};
+///
+/// Heap-allocated on first use and intentionally never destroyed: a job
+/// retains a pointer to its producer's implicit scope, and a detached
+/// producer may exit before that job completes — `completeJob` must never
+/// dereference thread-local storage whose owner thread is gone (the TLS
+/// block may be unmapped or reused by an unrelated thread). One small
+/// allocation per thread that ever spawns is the price of that guarantee.
+threadlocal var root_scope: ?*Scope = null;
 threadlocal var current_scope: ?*Scope = null;
+
+/// Fallback implicit scope if the heap allocation fails (OOM only): shared
+/// and process-lifetime, so detached completions stay memory-safe; joins
+/// may then also observe other threads' implicit work.
+var fallback_root_scope: Scope = .{};
 
 fn activeScope() *Scope {
     if (current_scope) |scope| return scope;
-    return &root_scope;
+    if (root_scope) |s| return s;
+    const s = allocator.create(Scope) catch return &fallback_root_scope;
+    s.* = .{};
+    root_scope = s;
+    return s;
 }
 
 fn waitScope(scope: *Scope) void {
@@ -243,8 +259,8 @@ pub fn scopeWait() void {
 /// Push a nested task group. Paired with `scopeEnd`, which joins it.
 pub fn scopeBegin() void {
     // Parent is the *explicit* scope we are nested in, if any. The implicit
-    // root scope is not a heap object and must never be restored as one, so an
-    // outermost explicit scope pops back to `null`.
+    // root scope is never installed as `current_scope`, so an outermost
+    // explicit scope pops back to `null`.
     const parent = current_scope;
     const scope = allocator.create(Scope) catch {
         io_mod.failMsg("scope alloc failed") catch {};
