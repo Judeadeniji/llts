@@ -254,12 +254,19 @@ pub const Analyzed = struct {
 /// Run compiler frontend analysis (typecheck, reachability, binding facts).
 /// Caller must call `analyzed.deinit()`.
 pub fn analyzeSource(allocator: std.mem.Allocator, source: []const u8, filename: ?[]const u8, strict: bool) !Analyzed {
+    return analyzeSourceWithTarget(allocator, source, filename, strict, null);
+}
+
+/// Run analysis for an explicit target triple (`--target` equivalent), driving
+/// `@targetArch()` / `@targetOs()`.
+pub fn analyzeSourceWithTarget(allocator: std.mem.Allocator, source: []const u8, filename: ?[]const u8, strict: bool, target: ?[]const u8) !Analyzed {
     var doc = try parseSource(allocator, source, filename);
     errdefer doc.deinit();
 
     const state = try compiler.analyze(allocator, &doc, .{
         .debug = true,
         .strict = strict,
+        .target = target,
     });
     return .{ .doc = doc, .state = state };
 }
@@ -286,11 +293,17 @@ pub fn expectCompileFail(allocator: std.mem.Allocator, source: []const u8) !void
 
 /// Emit Zig code from LLTS source and return the emitted string.
 pub fn emitZigString(allocator: std.mem.Allocator, source: []const u8, strict: bool) ![]u8 {
+    return emitZigStringWithTarget(allocator, source, strict, null);
+}
+
+/// Emit Zig for an explicit target triple (`--target` equivalent).
+pub fn emitZigStringWithTarget(allocator: std.mem.Allocator, source: []const u8, strict: bool, target: ?[]const u8) ![]u8 {
     var out: std.Io.Writer.Allocating = .init(allocator);
     errdefer out.deinit();
 
     try pipeline.emitZigCode(allocator, "test.lls", source, &out.writer, .{
         .strict = strict,
+        .target = target,
         .runtime_path = "src/runtime/root.zig",
     });
 
