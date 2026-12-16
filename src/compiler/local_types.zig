@@ -37,7 +37,7 @@ pub fn hoist(state: *CompilerState, statements: []*ast.Node) !void {
     for (statements) |s| {
         switch (s.*) {
             // Template bodies are hoisted per instance (see `generics.zig`).
-            .function_decl => |*f| if (!state.templates.contains(f.name)) try hoistFunction(state, f, f.name),
+            .function_decl => |*f| if (!state.hasFuncTemplateExact(f.name)) try hoistFunction(state, f, f.name),
             .struct_decl => |st| {
                 // Generic struct methods are hoisted per instance (`generics.zig`).
                 if (st.params.len > 0) continue;

@@ -148,39 +148,6 @@ pub fn checkArity(state: *CompilerState, intr: Intrinsic, name: []const u8, got:
     }
 }
 
-fn hasSpawnExtern(state: *CompilerState) bool {
-    var it = state.externs.iterator();
-    while (it.next()) |entry| {
-        if (std.mem.eql(u8, entry.value_ptr.symbol, "spawn")) return true;
-    }
-    return false;
-}
-
-fn synthesizeSpawnExtern(state: *CompilerState, call_node: *ast.Node) !void {
-    const ret_ptr = try state.allocator.create(ir.Type);
-    ret_ptr.* = ir.TVoid;
-    const params_ir = try state.allocator.alloc(ir.Type, 0);
-    const func_ir = ir.Type{ .func = .{ .params = params_ir, .ret = ret_ptr, .variadic = false, .param_is_optional = &.{} } };
-
-    const ext_params = try state.allocator.alloc(state_mod.ExternParam, 1);
-    ext_params[0] = .{ .name = "task", .ctype = .{ .func_ptr = func_ir } };
-
-    const info = state_mod.ExternInfo{
-        .source_name = "spawn",
-        .symbol = "spawn",
-        .abi = "c",
-        .kind = .func,
-        .params = ext_params,
-        .ret = .{ .scalar = ir.TVoid },
-        .data_type = null,
-        .is_c_variadic = false,
-        .is_public = false,
-        .loc = call_node.loc(),
-        .node = call_node,
-    };
-    try state.externs.put("spawn", info);
-}
-
 pub fn typecheck(state: *CompilerState, env: *typecheck_root.Env, ta: ir.TypeAlloc, intr: Intrinsic, call_node: *ast.Node, c: *const ast.Call) !ir.Type {
     const name = c.callee.primary.name;
     if (intr == .@"asm" and c.inline_asm != null) {
@@ -198,7 +165,7 @@ pub fn typecheck(state: *CompilerState, env: *typecheck_root.Env, ta: ir.TypeAll
             const key = modules.resolveImportKey(state, from, arg.literal.value) catch return ir.TUnknown;
             const mod_val = try std.fmt.allocPrint(state.allocator, "module:{s}", .{key});
             try state.owned.append(state.allocator, mod_val);
-            return .{ .struct_ = mod_val };
+            return .{ .struct_ = try state.decls.intern(.module, mod_val, null) };
         },
         .@"asm" => {
             const template = c.args[0];
@@ -251,25 +218,22 @@ pub fn typecheck(state: *CompilerState, env: *typecheck_root.Env, ta: ir.TypeAll
                 try denotedType(state, env, ta, arg)
             else
                 try typecheck_root.inferExpr(state, env, ta, arg);
-            const ok = sendability.isSendable(state, t, 0);
+            const shadowed = if (sendability.rootBindingName(arg)) |rn| env.isLocalBinding(rn) else false;
+            const ok = sendability.isSendableNode(state, arg, t, 0, shadowed);
             try state.sendable_results.put(call_node, ok);
             return ir.TBool;
         },
         .spawn => {
             if (c.args.len != 1) return compile_errors.compileFailFmt(state, "@spawn expects 1 argument", .{});
-            _ = try typecheck_root.inferExpr(state, env, ta, c.args[0]);
-            // Ensure a `spawn` extern exists even when std/concurrency is not
-            // imported, so @spawn works standalone.
-            if (!hasSpawnExtern(state)) {
-                try synthesizeSpawnExtern(state, call_node);
-            }
-            var it = state.externs.iterator();
-            while (it.next()) |entry| {
-                if (std.mem.eql(u8, entry.value_ptr.symbol, "spawn")) {
-                    try state.extern_calls.put(call_node, entry.key_ptr.*);
-                    break;
-                }
-            }
+            const arg = c.args[0];
+            const arg_type = try typecheck_root.inferExpr(state, env, ta, arg);
+            try typecheck_root.validateSpawnTask(state, env, arg, arg_type);
+            // `@spawn` is a language primitive: it lowers to the compiler-
+            // registered builtin extern, never to a library declaration.
+            // (Main's `synthesizeSpawnExtern` fallback searched externs by
+            // the "spawn" symbol; the builtin is registered unconditionally
+            // in state.zig, so no synthesis is needed.)
+            try state.extern_calls.put(call_node, try state.externDeclId(state_mod.builtin_spawn_name));
             return ir.TVoid;
         },
         .alignOf => {
@@ -317,15 +281,17 @@ pub fn typecheck(state: *CompilerState, env: *typecheck_root.Env, ta: ir.TypeAll
             const arg_type = try typecheck_root.inferExpr(state, env, ta, c.args[0]);
             const peeled = ir.peelDefined(arg_type);
             const plan: state_mod.NameOfPlan = switch (peeled) {
-                .enum_lit => |e| .{ .fold = e.variant },
-                .enum_ => |ename| blk: {
+                .enum_lit => |e| .{ .fold = shortVariantName(state.declName(e.variant)) },
+                .enum_ => |eid| blk: {
+                    const ename = state.declName(eid);
                     // `@nameOf(Color)` — bare enum type used as argument: fold to its name.
                     // `@nameOf(someVar)` — runtime enum value: emit a dispatch table.
                     if (isBareName(c.args[0], ename)) break :blk .{ .decl_name = ename };
                     break :blk .{ .enum_type = ename };
                 },
-                .error_lit => |e| .{ .fold = e.variant },
-                .error_set => |ename| blk: {
+                .error_lit => |e| .{ .fold = shortVariantName(state.declName(e.variant)) },
+                .error_set => |eid| blk: {
+                    const ename = state.declName(eid);
                     // `@nameOf(IoError)` — bare error set type: fold to its name.
                     // `@nameOf(err)` — runtime error value: lower to its message.
                     if (isBareName(c.args[0], ename)) break :blk .{ .decl_name = ename };
@@ -459,6 +425,12 @@ pub fn typecheck(state: *CompilerState, env: *typecheck_root.Env, ta: ir.TypeAll
             const dst = try bufferForWrite(state, dst_t, "@memset destination");
             const val_t = try typecheck_root.inferExpr(state, env, ta, c.args[1]);
             try typecheck_root.requireAssignFrom(state, val_t, dst.array.elem.*, "@memset value", c.args[1]);
+            // Bulk-writing a task element is a flow into an `@task` slot:
+            // the written closure's captures must be sendable, exactly as
+            // at a parameter/assignment site.
+            if (ir.unionContainsEscapingFunc(dst.array.elem.*)) {
+                try typecheck_root.validateEscapingTaskArg(state, env, c.args[1], val_t);
+            }
             return ir.TVoid;
         },
         .new => {
@@ -468,9 +440,9 @@ pub fn typecheck(state: *CompilerState, env: *typecheck_root.Env, ta: ir.TypeAll
                 .{},
             );
         },
-        .targetArch => return .{ .enum_ = "TargetArch" },
-        .targetOs => return .{ .enum_ = "TargetOs" },
-        .targetFamily => return .{ .enum_ = "TargetFamily" },
+        .targetArch => return .{ .enum_ = try state.enumDeclId("TargetArch") },
+        .targetOs => return .{ .enum_ = try state.enumDeclId("TargetOs") },
+        .targetFamily => return .{ .enum_ = try state.enumDeclId("TargetFamily") },
         .targetBits => return ir.TInt,
         .targetTriple => return ir.TString,
         .fail => {
@@ -617,8 +589,9 @@ fn asmOperandSize(state: *CompilerState, t: ir.Type) !?i64 {
             }
             break :blk total;
         },
-        .struct_ => |name| blk: {
-            if (state.enums.contains(name)) break :blk 8;
+        .struct_ => |id| blk: {
+            const name = state.declName(id);
+            if (state.hasEnumExact(name)) break :blk 8;
             if (from_ast.lookupStruct(state, name)) |sd| break :blk @as(i64, @intCast(sd.size));
             break :blk 8;
         },
@@ -651,10 +624,10 @@ fn isEnumOrErrorMember(state: *CompilerState, node: *ast.Node) bool {
     if (node.* != .member or node.member.property.* != .primary) return false;
     const prop = node.member.property.primary.name;
     if (from_ast.resolveEnumName(state, node.member.object)) |ename| {
-        if (state.enums.get(ename)) |ed| return ed.variants.contains(prop);
+        if (state.enumDefByName(ename)) |ed| return ed.variants.contains(prop);
     }
     if (from_ast.resolveErrorSetName(state, node.member.object)) |esname| {
-        if (state.error_sets.get(esname)) |ed| return ed.variants.contains(prop);
+        if (state.errorSetDefByName(esname)) |ed| return ed.variants.contains(prop);
     }
     return false;
 }
@@ -682,7 +655,8 @@ const FieldDesc = struct {
 /// shape. `allocator` owns only the returned slice, not the names or types.
 fn collectFieldDescs(state: *CompilerState, allocator: std.mem.Allocator, t: ir.Type) !?[]FieldDesc {
     switch (ir.peelDefined(t)) {
-        .struct_ => |name| {
+        .struct_ => |id| {
+            const name = state.declName(id);
             const sd = from_ast.lookupStruct(state, name) orelse return null;
             var list: std.ArrayList(FieldDesc) = .empty;
             defer list.deinit(allocator);
@@ -871,12 +845,12 @@ fn requireKnownIdentifier(state: *CompilerState, env: *typecheck_root.Env, node:
     if (node.* != .primary or node.primary.kind != .identifier) return;
     const name = node.primary.name;
     if (env.lookup(name) != null) return;
-    if (state.externs.get(name)) |ext| {
+    if (state.externDefByName(name)) |ext| {
         if (ext.kind == .data) return;
         return compile_errors.compileFailFmt(state, "extern function '{s}' can only be called directly", .{ir.cleanTypeName(name)});
     }
     if (state.global_vars.contains(name) or state.global_consts.contains(name) or
-        state.global_types.contains(name) or state.functions.contains(name) or
+        state.global_types.contains(name) or state.hasFuncExact(name) or
         state.native_globals.contains(name)) return;
     return compile_errors.compileFailFmt(state, "Unknown identifier '{s}'", .{name});
 }
@@ -890,15 +864,15 @@ fn isBareTypeNode(state: *CompilerState, env: *typecheck_root.Env, node: *ast.No
             if (env.lookup(name) != null) return false;
             if (state.global_vars.contains(name)) return false;
             if (state.global_consts.contains(name)) return false;
-            if (state.functions.contains(name)) return false;
+            if (state.hasFuncExact(name)) return false;
             if (state.native_globals.contains(name)) return false;
-            if (state.externs.contains(name)) return false;
+            if (state.hasExternExact(name)) return false;
 
             if (widths.fromName(name) != null) return true;
             if (ir.isBuiltinTypeName(name)) return true;
             if (std.mem.eql(u8, name, "string") or std.mem.eql(u8, name, "[]byte")) return true;
-            if (state.structs.contains(name) or state.enums.contains(name) or
-                state.typedefs.contains(name) or state.error_sets.contains(name)) return true;
+            if (state.hasStructExact(name) or state.hasEnumExact(name) or
+                state.hasTypedefExact(name) or state.hasErrorSetExact(name)) return true;
             return false;
         },
         .member => |m| {
@@ -913,8 +887,8 @@ fn isBareTypeNode(state: *CompilerState, env: *typecheck_root.Env, node: *ast.No
                 if (!is_module) {
                     if (env.lookup(root) != null) return false;
                     if (state.global_vars.contains(root) or state.global_consts.contains(root)) return false;
-                    if (state.functions.contains(root) or state.native_globals.contains(root)) return false;
-                    if (state.externs.contains(root)) return false;
+                    if (state.hasFuncExact(root) or state.native_globals.contains(root)) return false;
+                    if (state.hasExternExact(root)) return false;
                 }
             }
             if (isEnumOrErrorMember(state, node)) return false;
@@ -924,7 +898,7 @@ fn isBareTypeNode(state: *CompilerState, env: *typecheck_root.Env, node: *ast.No
             if (path.tryResolveStaticPath(state, node) catch null) |qualified| {
                 if (state.global_consts.contains(qualified) or
                     state.global_vars.contains(qualified) or
-                    state.functions.contains(qualified) or
+                    state.hasFuncExact(qualified) or
                     state.native_globals.contains(qualified))
                 {
                     return false;
@@ -960,6 +934,14 @@ fn memberChainRoot(node: *const ast.Node) ?[]const u8 {
 /// Returns true when `node` is a bare primary identifier whose text equals `name`.
 /// Used to distinguish `@nameOf(Direction)` (the *type* — fold) from
 /// `@nameOf(dir)` (a *variable* of enum type — runtime dispatch).
+/// Bare variant spelling behind a composed variant-decl name
+/// (`Enum.Variant` → `Variant`); declaration names are binder keys, while
+/// variant lookups key on the short spelling.
+fn shortVariantName(name: []const u8) []const u8 {
+    if (std.mem.lastIndexOfScalar(u8, name, '.')) |dot| return name[dot + 1 ..];
+    return name;
+}
+
 fn isBareName(node: *ast.Node, name: []const u8) bool {
     return node.* == .primary and
         node.primary.kind == .identifier and
@@ -985,17 +967,17 @@ fn tryResolveNameOfDecl(state: *CompilerState, node: *ast.Node) ?[]const u8 {
             // Global variable, constant, or function.
             if (state.global_vars.contains(name)) return name;
             if (state.global_consts.contains(name)) return name;
-            if (state.functions.contains(name)) return name;
+            if (state.hasFuncExact(name)) return name;
             if (state.native_globals.contains(name)) return name;
-            if (state.externs.get(name)) |ext| {
+            if (state.externDefByName(name)) |ext| {
                 if (ext.kind == .data) return name;
                 return null;
             }
             // Type declarations used as expressions.
-            if (state.structs.contains(name)) return name;
-            if (state.enums.contains(name)) return name;
-            if (state.error_sets.contains(name)) return name;
-            if (state.typedefs.contains(name)) return name;
+            if (state.hasStructExact(name)) return name;
+            if (state.hasEnumExact(name)) return name;
+            if (state.hasErrorSetExact(name)) return name;
+            if (state.hasTypedefExact(name)) return name;
             return null;
         },
         .member => |m| {
@@ -1004,11 +986,11 @@ fn tryResolveNameOfDecl(state: *CompilerState, node: *ast.Node) ?[]const u8 {
             // `Enum.Variant` — return the variant spelling.
             if (m.object.* == .primary) {
                 const obj_name = m.object.primary.name;
-                if (state.enums.get(obj_name)) |ed| {
+                if (state.enumDefByName(obj_name)) |ed| {
                     if (ed.variants.contains(prop)) return prop;
                 }
                 // `ErrorSet.Member` — return the member spelling.
-                if (state.error_sets.get(obj_name)) |esd| {
+                if (state.errorSetDefByName(obj_name)) |esd| {
                     if (esd.variants.contains(prop)) return prop;
                 }
             }
@@ -1048,8 +1030,8 @@ pub fn tryTypeCastCall(state: *CompilerState, c: *const ast.Call) !?*ast.Node {
 }
 
 fn isCallableName(state: *CompilerState, name: []const u8) bool {
-    if (state.functions.contains(name)) return true;
-    if (state.externs.get(name)) |ext| {
+    if (state.hasFuncExact(name)) return true;
+    if (state.externDefByName(name)) |ext| {
         if (ext.kind == .func) return true;
     }
     if (state.native_globals.contains(name)) return true;
@@ -1059,16 +1041,16 @@ fn isCallableName(state: *CompilerState, name: []const u8) bool {
 fn isTypeName(state: *CompilerState, name: []const u8) bool {
     if (ir.isBuiltinTypeName(name)) return true;
     if (std.mem.eql(u8, name, "[]byte")) return true;
-    if (state.typedefs.contains(name)) return true;
-    if (state.structs.contains(name)) return true;
-    if (state.enums.contains(name)) return true;
+    if (state.hasTypedefExact(name)) return true;
+    if (state.hasStructExact(name)) return true;
+    if (state.hasEnumExact(name)) return true;
     // `Enum.Variant` singleton type
     if (std.mem.indexOf(u8, name, "::") == null) {
         if (std.mem.lastIndexOfScalar(u8, name, '.')) |dot| {
             if (dot > 0 and dot + 1 < name.len) {
                 const ename = name[0..dot];
                 const vname = name[dot + 1 ..];
-                if (state.enums.get(ename)) |ed| {
+                if (state.enumDefByName(ename)) |ed| {
                     if (ed.variants.contains(vname)) return true;
                 }
             }
@@ -1080,7 +1062,7 @@ fn isTypeName(state: *CompilerState, name: []const u8) bool {
 fn isSameExactType(a: ir.Type, b: ir.Type) bool {
     if (a == .defined or b == .defined) {
         if (a != .defined or b != .defined) return false;
-        return std.mem.eql(u8, a.defined.name, b.defined.name);
+        return a.defined.decl == b.defined.decl;
     }
     return ir.typeEquals(a, b);
 }
@@ -1091,6 +1073,12 @@ pub fn typecheckCast(state: *CompilerState, env: *typecheck_root.Env, ta: ir.Typ
     const target = try from_ast.typeFromAst(type_node, state, ta);
     const src = try typecheck_root.inferExpr(state, env, ta, value);
     try checkAsCast(state, src, target, value);
+    // A cast that manufactures an escaping `@task` type from a plain `@func`
+    // value must not skip capture validation: the value is flowing into an
+    // escaping slot here (already-`@task` values are exempt inside).
+    if (ir.unionContainsEscapingFunc(target)) {
+        try typecheck_root.validateEscapingTaskArg(state, env, value, src);
+    }
     // An untyped numeric is display-equal to its default (`@as(i64, 1)` reports
     // i64) but the cast still pins the value's type, so it is not redundant.
     if (!ir.involvesUnknown(src) and !ir.involvesUnknown(target) and !ir.isUntypedNumeric(src) and isSameExactType(src, target)) {
@@ -1292,7 +1280,7 @@ fn checkZeroableEnum(
     variant: ?[]const u8,
     part: []const u8,
 ) !void {
-    const ed = ctx.state.enums.get(name) orelse
+    const ed = ctx.state.enumDefByName(name) orelse
         return zeroFail(ctx, t, part, "an enum whose declaration is unknown", null);
     if (ed.isString()) {
         return zeroFail(ctx, t, part, "a string-valued enum, which has no zero variant", null);
@@ -1323,7 +1311,7 @@ fn zeroCheck(ctx: *ZeroCheck, t: ir.Type, part: []const u8) anyerror!void {
         .null, .untyped_int, .untyped_float => return,
         .void => return zeroFail(ctx, t, part, "a unit type ('void'), which has no zero value", null),
         .never => return zeroFail(ctx, t, part, "an uninhabited type ('never'), which has no value", null),
-        .ptr => {
+        .ptr, .shared => {
             const disp = try typecheck_root.ownDisplay(ctx.state, t);
             const hint = try std.fmt.allocPrint(ctx.ta.allocator, "use '?{s}' if it may be absent", .{disp});
             return zeroFail(ctx, t, part, "a non-null pointer, which has no zero value", hint);
@@ -1350,12 +1338,13 @@ fn zeroCheck(ctx: *ZeroCheck, t: ir.Type, part: []const u8) anyerror!void {
             if (ir.optionalPayload(p) != null) return;
             return zeroFail(ctx, t, part, "a union, which has no zero variant in v1", null);
         },
-        .enum_ => |name| return checkZeroableEnum(ctx, t, name, null, part),
-        .enum_lit => |lit| return checkZeroableEnum(ctx, t, lit.enum_name, lit.variant, part),
-        .struct_ => |name| {
+        .enum_ => |id| return checkZeroableEnum(ctx, t, ctx.state.declName(id), null, part),
+        .enum_lit => |lit| return checkZeroableEnum(ctx, t, ctx.state.declName(lit.enm), shortVariantName(ctx.state.declName(lit.variant)), part),
+        .struct_ => |id| {
+            const name = ctx.state.declName(id);
             // Bare names that denote enums surface as `struct_` in some paths.
-            if (ctx.state.enums.contains(name)) return checkZeroableEnum(ctx, t, name, null, part);
-            const sd = ctx.state.structs.get(name) orelse
+            if (ctx.state.hasEnumExact(name)) return checkZeroableEnum(ctx, t, name, null, part);
+            const sd = ctx.state.structDefByName(name) orelse
                 return zeroFail(ctx, t, part, "an opaque or foreign type with no known layout", null);
             // `@zeroed` outside the declaring struct must not populate its
             // private fields.

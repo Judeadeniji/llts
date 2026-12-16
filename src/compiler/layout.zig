@@ -68,7 +68,7 @@ pub fn sizeOfTypeName(type_name: []const u8) i32 {
     if (isOptionalTypeName(type_name)) return 8;
     const bare = unwrapTypeName(type_name);
     if (bare.len > 0 and bare[0] == '*') return 8; // pointer / heap handle
-    if (std.mem.startsWith(u8, bare, "@func(")) return 8; // function value / handle
+    if (std.mem.startsWith(u8, bare, "@func(") or std.mem.startsWith(u8, bare, "@task(")) return 8; // function value / handle
     if (bare.len > 0 and bare[0] == '{') return 8; // shape / object handle
     if (isTupleName(bare)) return 8; // tuple
     if (widths.fromName(bare)) |w| return w.size();
@@ -94,12 +94,12 @@ pub fn sizeOfNamedType(state: *state_mod.CompilerState, type_name: []const u8) i
     if (isOptionalTypeName(type_name)) return 8;
     const bare = unwrapTypeName(type_name);
     if (bare.len > 0 and bare[0] == '*') return 8;
-    if (std.mem.startsWith(u8, bare, "@func(")) return 8;
-    if (state.typedefs.get(bare)) |td| return sizeOfNamedType(state, td.underlying);
-    if (state.enums.contains(bare)) return 8; // tag-only i64
-    if (state.error_sets.contains(bare)) return 16; // rt.err.Error is a slice
+    if (std.mem.startsWith(u8, bare, "@func(") or std.mem.startsWith(u8, bare, "@task(")) return 8;
+    if (state.typedefDefByName(bare)) |td| return sizeOfNamedType(state, td.underlying);
+    if (state.hasEnumExact(bare)) return 8; // tag-only i64
+    if (state.hasErrorSetExact(bare)) return 16; // rt.err.Error is a slice
     if (from_ast.lookupStruct(state, bare)) |sd| return sd.size;
-    if (state.structs.get(bare)) |sd| return sd.size;
+    if (state.structDefByName(bare)) |sd| return sd.size;
     // Fixed array `[N]T` with named/nested element type
     if (fixedArrayInfo(bare)) |fa| {
         return @as(i32, @intCast(fa.len)) * sizeOfNamedType(state, fa.elem);
@@ -117,13 +117,14 @@ pub fn sizeOfType(state: *state_mod.CompilerState, t: ir.Type) !?i32 {
         .bool_lit => widths.Width.u1.size(),
         .null, .void => 0,
         .defined => |d| try sizeOfType(state, d.underlying.*),
-        .struct_ => |name| blk: {
-            if (state.enums.contains(name)) break :blk 8;
+        .struct_ => |id| blk: {
+            const name = state.declName(id);
+            if (state.hasEnumExact(name)) break :blk 8;
             if (from_ast.lookupStruct(state, name)) |sd| break :blk sd.size;
             break :blk 8;
         },
         .shape => blk: {
-            const disp = try ir.displayTypeQualifiedAlloc(state.allocator, t);
+            const disp = try ir.displayTypeQualifiedAlloc(state.allocator, &state.decls, t);
             try state.owned.append(state.allocator, disp);
             if (from_ast.lookupStruct(state, disp)) |sd| break :blk sd.size;
             break :blk 8;
@@ -166,7 +167,7 @@ pub fn sizeOfType(state: *state_mod.CompilerState, t: ir.Type) !?i32 {
             break :blk 16;
         },
         .str_lit => 16,
-        .enum_, .enum_lit, .c_str, .tuple, .ptr, .func => 8,
+        .enum_, .enum_lit, .c_str, .shared, .tuple, .ptr, .func => 8,
         .error_, .error_set, .error_lit => 16,
         .unknown, .never, .type_ => null,
     };
@@ -191,11 +192,11 @@ pub fn alignOfNamedType(state: *state_mod.CompilerState, type_name: []const u8) 
     if (isOptionalTypeName(type_name)) return 8;
     const bare = unwrapTypeName(type_name);
     if (bare.len > 0 and bare[0] == '*') return 8;
-    if (std.mem.startsWith(u8, bare, "@func(")) return 8;
-    if (state.typedefs.get(bare)) |td| return alignOfNamedType(state, td.underlying);
-    if (state.enums.contains(bare)) return 8;
+    if (std.mem.startsWith(u8, bare, "@func(") or std.mem.startsWith(u8, bare, "@task(")) return 8;
+    if (state.typedefDefByName(bare)) |td| return alignOfNamedType(state, td.underlying);
+    if (state.hasEnumExact(bare)) return 8;
     if (from_ast.lookupStruct(state, bare)) |sd| return sd.alignment;
-    if (state.structs.get(bare)) |sd| return sd.alignment;
+    if (state.structDefByName(bare)) |sd| return sd.alignment;
     if (fixedArrayInfo(bare)) |fa| return alignOfNamedType(state, fa.elem);
     return alignOfTypeName(type_name);
 }
@@ -211,20 +212,21 @@ pub fn alignOfType(state: *state_mod.CompilerState, t: ir.Type) error{ OutOfMemo
         .bool_lit => 1,
         .null, .void => 1,
         .defined => |d| try alignOfType(state, d.underlying.*),
-        .struct_ => |name| blk: {
-            if (state.enums.contains(name)) break :blk 8;
+        .struct_ => |id| blk: {
+            const name = state.declName(id);
+            if (state.hasEnumExact(name)) break :blk 8;
             if (from_ast.lookupStruct(state, name)) |sd| break :blk sd.alignment;
             break :blk 8;
         },
         .shape => blk: {
-            const disp = try ir.displayTypeQualifiedAlloc(state.allocator, t);
+            const disp = try ir.displayTypeQualifiedAlloc(state.allocator, &state.decls, t);
             try state.owned.append(state.allocator, disp);
             if (from_ast.lookupStruct(state, disp)) |sd| break :blk sd.alignment;
             break :blk 8;
         },
         .union_ => if (ir.optionalPayload(t)) |payload| try alignOfType(state, payload) else 8,
         .array => |arr| if (arr.length == null) 8 else try alignOfType(state, arr.elem.*),
-        .enum_, .enum_lit, .str_lit, .c_str, .tuple, .ptr, .func, .error_, .error_set, .error_lit => 8,
+        .enum_, .enum_lit, .str_lit, .c_str, .shared, .tuple, .ptr, .func, .error_, .error_set, .error_lit => 8,
         .unknown, .never, .type_ => 1,
     };
 }
@@ -233,7 +235,7 @@ pub fn fieldKind(state: ?*state_mod.CompilerState, type_name: []const u8) FieldK
     if (isOptionalTypeName(type_name)) return .handle;
     const bare = unwrapTypeName(type_name);
     if (bare.len > 0 and bare[0] == '*') return .handle;
-    if (std.mem.startsWith(u8, bare, "@func(")) return .handle;
+    if (std.mem.startsWith(u8, bare, "@func(") or std.mem.startsWith(u8, bare, "@task(")) return .handle;
     if (bare.len > 0 and bare[0] == '{') return .handle;
     if (isTupleName(bare)) return .handle;
     if (widths.fromName(bare)) |w| return fieldKindFromWidth(w);
@@ -241,11 +243,11 @@ pub fn fieldKind(state: ?*state_mod.CompilerState, type_name: []const u8) FieldK
         return .ptr;
     // Tag-only enums / enum literals are i64 on the wire.
     if (state) |st| {
-        if (st.typedefs.get(bare)) |td| return fieldKind(state, td.underlying);
-        if (st.enums.contains(bare)) return .i64;
+        if (st.typedefDefByName(bare)) |td| return fieldKind(state, td.underlying);
+        if (st.hasEnumExact(bare)) return .i64;
         if (std.mem.lastIndexOfScalar(u8, bare, '.')) |dot| {
             const ename = bare[0..dot];
-            if (st.enums.contains(ename)) return .i64;
+            if (st.hasEnumExact(ename)) return .i64;
         }
     }
     // Literal type displays: `"a"`, `0`, `true`

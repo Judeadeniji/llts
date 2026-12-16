@@ -1,0 +1,11 @@
+# expect: escaping task captures a value that is not sendable across a task boundary
+@struct S {
+    pub t: @task(): void;
+}
+
+pub @func main() {
+    $x = 1;
+    $p = &x;
+    $s = S{ t: @func(): void { print(*p); } };
+    s.t();
+}

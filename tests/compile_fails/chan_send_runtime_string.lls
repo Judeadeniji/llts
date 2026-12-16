@@ -1,0 +1,8 @@
+# expect: must be sendable
+@const $conc = @import("concurrency");
+
+pub @func main() {
+    $ch = conc.Chan(string).make(1);
+    $runtime: string = "runtime";
+    _ = ch.send(runtime);
+}

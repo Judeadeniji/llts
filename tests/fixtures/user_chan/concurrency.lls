@@ -1,0 +1,7 @@
+# A user module whose file name makes its mangled type contain
+# `concurrency.lls::Chan(`. It must NOT be trusted just because of that
+# spelling: this handle is a plain `*u8`, not the language `Shared` type,
+# so values of this struct are not sendable.
+pub @struct Chan(T: type) {
+    pub handle: *u8;
+}

@@ -1,5 +1,12 @@
 const std = @import("std");
 const widths = @import("../widths.zig");
+const decls_mod = @import("../decls.zig");
+
+/// Stable identity of a source declaration (see `../decls.zig`). Nominal
+/// type payloads carry this, never a spelling: type equality is ID
+/// equality, and names are fetched from the table for display only.
+pub const DeclId = decls_mod.DeclId;
+pub const DeclTable = decls_mod.DeclTable;
 
 pub const TypeTag = enum(u8) {
     i64 = 1,
@@ -49,10 +56,10 @@ pub const Type = union(enum) {
     error_,
     unknown,
     never,
-    struct_: []const u8,
-    enum_: []const u8,
+    struct_: DeclId,
+    enum_: DeclId,
     /// Singleton enum variant used as a type (`ExprKind.Literal`).
-    enum_lit: struct { enum_name: []const u8, variant: []const u8 },
+    enum_lit: struct { enm: DeclId, variant: DeclId },
     /// String / int / bool singleton types (`"a"`, `0`, `true`).
     str_lit: []const u8,
     int_lit: i64,
@@ -64,17 +71,25 @@ pub const Type = union(enum) {
     /// `[T, U, …]` fixed heterogeneous product (runtime: value array).
     tuple: []Type,
     ptr: *Type,
+    /// Opaque runtime-owned handle (`Shared`): a single pointer word whose
+    /// provenance is the runtime, not any caller frame, so *copying* the
+    /// handle across a task/channel boundary is sendable by construction.
+    /// The pointee is never accessed through it; FFI boundaries view it as
+    /// `*u8`. This is a language type — any package may use it.
+    shared,
     union_: []Type,
     /// Go-style distinct `@type Name = T` (aliases unwrap and never appear here).
-    defined: struct { name: []const u8, underlying: *Type },
+    defined: struct { decl: DeclId, underlying: *Type },
     /// `@func(T, U): R` — first-class function type (structural).
-    func: struct { params: []Type, ret: *Type, variadic: bool, param_is_optional: []bool },
+    /// `escaping` (`@task(T, U): R`) means the callee may invoke the value
+    /// after the call returns: immortal environment, sendable captures.
+    func: struct { params: []Type, ret: *Type, variadic: bool, param_is_optional: []bool, escaping: bool = false },
     /// `{ field: T; … }` anonymous object shape (structural).
     shape: []ShapeField,
     /// `@error Name` closed error set.
-    error_set: []const u8,
+    error_set: DeclId,
     /// Singleton error member used as a type (`IoError.NotFound`).
-    error_lit: struct { set_name: []const u8, variant: []const u8 },
+    error_lit: struct { set: DeclId, variant: DeclId },
     /// The type of types (`@typeOf(x)`, `i64` used as a value). Compile-time only;
     /// the denoted type of a type-valued node lives in `state.type_call_results`.
     type_,
@@ -117,6 +132,7 @@ pub const TUntypedFloat: Type = .{ .untyped_float = {} };
 var byte_elem: Type = .{ .u8 = {} };
 pub const TString: Type = .{ .array = .{ .elem = &byte_elem, .length = null, .is_const = true } };
 pub const TCStr: Type = .{ .c_str = {} };
+pub const TShared: Type = .{ .shared = {} };
 
 /// Allocator used while building type trees during a typecheck pass.
 pub const TypeAlloc = struct {
@@ -176,9 +192,10 @@ pub const TypeAlloc = struct {
         return .{ .union_ = slice };
     }
 
-    pub fn definedType(self: TypeAlloc, name: []const u8, underlying: Type) !Type {
+    pub fn definedType(self: TypeAlloc, table: *DeclTable, name: []const u8, underlying: Type) !Type {
         const up = try self.allocType(underlying);
-        return .{ .defined = .{ .name = name, .underlying = up } };
+        const decl = try table.intern(.typedef_t, name, null);
+        return .{ .defined = .{ .decl = decl, .underlying = up } };
     }
 
     pub fn funcType(self: TypeAlloc, params: []const Type, ret: Type, variadic: bool, param_is_optional: []bool) !Type {
@@ -188,6 +205,13 @@ pub const TypeAlloc = struct {
         const opt = try self.allocator.alloc(bool, param_is_optional.len);
         @memcpy(opt, param_is_optional);
         return .{ .func = .{ .params = ps, .ret = rp, .variadic = variadic, .param_is_optional = opt } };
+    }
+
+    /// `@task(T, U): R` — an escaping function type (see `Type.func`).
+    pub fn taskType(self: TypeAlloc, params: []const Type, ret: Type, variadic: bool, param_is_optional: []bool) !Type {
+        var t = try self.funcType(params, ret, variadic, param_is_optional);
+        t.func.escaping = true;
+        return t;
     }
 
     pub fn shapeType(self: TypeAlloc, fields: []const ShapeField) !Type {
@@ -202,6 +226,77 @@ pub fn peelDefined(t: Type) Type {
     var cur = t;
     while (cur == .defined) cur = cur.defined.underlying.*;
     return cur;
+}
+
+/// True when `t` is an escaping function type (`@task(...)`, optionally
+/// behind `@type` wrappers or `?`). The compiler keys task lowering and
+/// capture validation off this type — never off a callee's name.
+pub fn isEscapingFunc(t: Type) bool {
+    const p = peelDefined(t);
+    if (p == .func) return p.func.escaping;
+    if (optionalPayload(p)) |payload| return isEscapingFunc(payload);
+    return false;
+}
+
+/// True when `t` is, or (through `@type` wrappers and union arms) contains,
+/// an escaping `@task` function type: a value of this type may be invoked
+/// as a task, so capture validation must run wherever a value flows into a
+/// slot of this type. Descends unions only — aggregate slots (`[N]@task`,
+/// shape fields) are validated element-wise at their own gates.
+pub fn unionContainsEscapingFunc(t: Type) bool {
+    return unionContainsEscapingFuncRec(t, 0);
+}
+
+fn unionContainsEscapingFuncRec(t: Type, depth: u8) bool {
+    if (depth > 32) return false;
+    return switch (peelDefined(t)) {
+        .func => |f| f.escaping,
+        .union_ => |arms| blk: {
+            for (arms) |arm| if (unionContainsEscapingFuncRec(arm, depth + 1)) break :blk true;
+            break :blk false;
+        },
+        else => false,
+    };
+}
+
+/// True when `t` is, or (through `@type` wrappers and union arms)
+/// contains, a function type at all: values of such a type may hold a
+/// closure whose captures need checking. Plain data arms of a union slot
+/// (e.g. the `i64` in `@task(): void | i64`) are not functions.
+pub fn typeContainsFunc(t: Type) bool {
+    return typeContainsFuncRec(t, 0);
+}
+
+fn typeContainsFuncRec(t: Type, depth: u8) bool {
+    if (depth > 32) return false;
+    return switch (peelDefined(t)) {
+        .func => true,
+        .union_ => |arms| blk: {
+            for (arms) |arm| if (typeContainsFuncRec(arm, depth + 1)) break :blk true;
+            break :blk false;
+        },
+        else => false,
+    };
+}
+
+/// True when every value of `t` is either null or an escaping `@task`
+/// function: such values were capture-validated when they were created, so
+/// forwarding them into another escaping slot needs no re-check.
+pub fn escapingOrNullOnly(t: Type) bool {
+    return escapingOrNullOnlyRec(t, 0);
+}
+
+fn escapingOrNullOnlyRec(t: Type, depth: u8) bool {
+    if (depth > 32) return false;
+    const p = peelDefined(t);
+    if (p == .null) return true;
+    if (p == .func) return p.func.escaping;
+    if (optionalPayload(p)) |payload| return escapingOrNullOnlyRec(payload, depth + 1);
+    if (p == .union_) {
+        for (p.union_) |arm| if (!escapingOrNullOnlyRec(arm, depth + 1)) return false;
+        return true;
+    }
+    return false;
 }
 
 /// True when a value carries no frame/immortal reference: scalars and literal
@@ -237,7 +332,7 @@ pub fn isAggregateBacked(t: Type) bool {
 pub fn isPointerSlot(t: Type) bool {
     const p = peelDefined(t);
     return switch (p) {
-        .ptr, .c_str => true,
+        .ptr, .c_str, .shared => true,
         else => if (optionalPayload(p)) |payload| isPointerSlot(payload) else false,
     };
 }
@@ -301,7 +396,9 @@ pub fn widthOf(t: Type) ?widths.Width {
     };
 }
 
-pub fn namedType(name: []const u8) Type {
+/// Resolve a builtin type name (`i64`, `string`, `void`, …) to its scalar
+/// type. Null when `name` is not builtin. Pure: no table needed.
+pub fn namedTypeScalar(name: []const u8) ?Type {
     if (widths.fromName(name)) |w| return typeFromWidth(w);
     if (std.mem.eql(u8, name, "null")) return TNull;
     if (std.mem.eql(u8, name, "void")) return TVoid;
@@ -309,9 +406,18 @@ pub fn namedType(name: []const u8) Type {
     if (std.mem.eql(u8, name, "error")) return TError;
     if (std.mem.eql(u8, name, "string")) return TString;
     if (std.mem.eql(u8, name, "c_str")) return TCStr;
+    if (std.mem.eql(u8, name, "Shared")) return TShared;
     if (std.mem.eql(u8, name, "unknown")) return TUnknown;
     if (std.mem.eql(u8, name, "type")) return TType;
-    return .{ .struct_ = name };
+    return null;
+}
+
+/// Type denoted by a bare name: builtins resolve to scalars, anything else
+/// is interned as a struct declaration. Kind-aware resolution (enum,
+/// typedef, error set) lives in `from_ast.resolveNamedType`.
+pub fn namedType(table: *DeclTable, name: []const u8) !Type {
+    if (namedTypeScalar(name)) |scalar| return scalar;
+    return .{ .struct_ = try table.intern(.struct_t, name, null) };
 }
 
 /// `void` and `never` are not union arms (`?void` / `never | T` rejected).
@@ -325,10 +431,7 @@ pub fn isForbiddenUnionArm(t: Type) bool {
 pub fn isBuiltinTypeName(name: []const u8) bool {
     if (std.mem.eql(u8, name, "TargetArch") or std.mem.eql(u8, name, "TargetOs") or
         std.mem.eql(u8, name, "TargetFamily")) return true;
-    return switch (namedType(name)) {
-        .struct_ => false,
-        else => true,
-    };
+    return namedTypeScalar(name) != null;
 }
 
 pub fn isUntypedNumeric(t: Type) bool {
@@ -359,42 +462,44 @@ pub fn cleanTypeName(name: []const u8) []const u8 {
     return name;
 }
 
-pub fn displayTypeAlloc(allocator: std.mem.Allocator, t: Type) ![]const u8 {
-    return displayTypeAllocFlags(allocator, t, false);
+pub fn displayTypeAlloc(allocator: std.mem.Allocator, table: *const DeclTable, t: Type) ![]const u8 {
+    return displayTypeAllocFlags(allocator, table, t, false);
 }
 
 /// Like `displayTypeAlloc`, but keeps module-qualified names (`mod.lls::Struct`)
 /// intact.  Use for displays that are *stored and re-parsed* (struct field
 /// layouts, typedef underlyings, param types) — stripping the qualifier there
 /// makes same-named types from different modules indistinguishable.
-pub fn displayTypeQualifiedAlloc(allocator: std.mem.Allocator, t: Type) ![]const u8 {
-    return displayTypeAllocFlags(allocator, t, true);
+pub fn displayTypeQualifiedAlloc(allocator: std.mem.Allocator, table: *const DeclTable, t: Type) ![]const u8 {
+    return displayTypeAllocFlags(allocator, table, t, true);
 }
 
-fn dispNamed(allocator: std.mem.Allocator, n: []const u8, qualified: bool) ![]const u8 {
-    return try allocator.dupe(u8, if (qualified) n else cleanTypeName(n));
+fn dispNamed(allocator: std.mem.Allocator, table: *const DeclTable, id: DeclId, qualified: bool) ![]const u8 {
+    const name = table.displayName(id);
+    return try allocator.dupe(u8, if (qualified) name else cleanTypeName(name));
 }
 
-fn displayTypeAllocFlags(allocator: std.mem.Allocator, t: Type, qualified: bool) ![]const u8 {
+fn displayTypeAllocFlags(allocator: std.mem.Allocator, table: *const DeclTable, t: Type, qualified: bool) ![]const u8 {
     return switch (t) {
         .u1, .i8, .i16, .i32, .i64, .u8, .u16, .u32, .u64, .f32, .f64, .isize, .usize, .fsize => try allocator.dupe(u8, displayWidth(t)),
         .c_str => try allocator.dupe(u8, "c_str"),
+        .shared => try allocator.dupe(u8, "Shared"),
         .null => try allocator.dupe(u8, "null"),
         .void => try allocator.dupe(u8, "void"),
         .error_ => try allocator.dupe(u8, "error"),
         .unknown => try allocator.dupe(u8, "unknown"),
         .never => try allocator.dupe(u8, "never"),
         .type_ => try allocator.dupe(u8, "type"),
-        .struct_ => |n| try dispNamed(allocator, n, qualified),
-        .enum_ => |n| try dispNamed(allocator, n, qualified),
-        .enum_lit => |e| try std.fmt.allocPrint(allocator, "{s}.{s}", .{ if (qualified) e.enum_name else cleanTypeName(e.enum_name), e.variant }),
+        .struct_ => |id| try dispNamed(allocator, table, id, qualified),
+        .enum_ => |id| try dispNamed(allocator, table, id, qualified),
+        .enum_lit => |e| try dispNamed(allocator, table, e.variant, qualified),
         .str_lit => |s| try std.fmt.allocPrint(allocator, "\"{s}\"", .{s}),
         .int_lit => |n| try std.fmt.allocPrint(allocator, "{d}", .{n}),
         .bool_lit => |b| try allocator.dupe(u8, if (b) "true" else "false"),
         .untyped_int => try allocator.dupe(u8, "untyped_int"),
         .untyped_float => try allocator.dupe(u8, "untyped_float"),
         .array => |a| blk: {
-            const elem = try displayTypeAllocFlags(allocator, a.elem.*, qualified);
+            const elem = try displayTypeAllocFlags(allocator, table, a.elem.*, qualified);
             defer allocator.free(elem);
             if (a.is_const) {
                 if (a.length) |len| {
@@ -413,7 +518,7 @@ fn displayTypeAllocFlags(allocator: std.mem.Allocator, t: Type, qualified: bool)
                 for (parts.items) |p| allocator.free(p);
                 parts.deinit(allocator);
             }
-            for (elems) |e| try parts.append(allocator, try displayTypeAllocFlags(allocator, e, qualified));
+            for (elems) |e| try parts.append(allocator, try displayTypeAllocFlags(allocator, table, e, qualified));
             var total: usize = 2; // []
             for (parts.items, 0..) |p, i| {
                 total += p.len;
@@ -434,7 +539,7 @@ fn displayTypeAllocFlags(allocator: std.mem.Allocator, t: Type, qualified: bool)
             break :blk out;
         },
         .ptr => |p| blk: {
-            const inner = try displayTypeAllocFlags(allocator, p.*, qualified);
+            const inner = try displayTypeAllocFlags(allocator, table, p.*, qualified);
             defer allocator.free(inner);
             break :blk try std.fmt.allocPrint(allocator, "*{s}", .{inner});
         },
@@ -445,7 +550,7 @@ fn displayTypeAllocFlags(allocator: std.mem.Allocator, t: Type, qualified: bool)
                 parts.deinit(allocator);
             }
             for (f.params, 0..) |p, i| {
-                const d = try displayTypeAllocFlags(allocator, p, qualified);
+                const d = try displayTypeAllocFlags(allocator, table, p, qualified);
                 if (f.variadic and i + 1 == f.params.len) {
                     const with_dots = try std.fmt.allocPrint(allocator, "...{s}", .{d});
                     allocator.free(d);
@@ -470,9 +575,9 @@ fn displayTypeAllocFlags(allocator: std.mem.Allocator, t: Type, qualified: bool)
                 @memcpy(params_s[poff .. poff + p.len], p);
                 poff += p.len;
             }
-            const ret = try displayTypeAllocFlags(allocator, f.ret.*, qualified);
+            const ret = try displayTypeAllocFlags(allocator, table, f.ret.*, qualified);
             defer allocator.free(ret);
-            break :blk try std.fmt.allocPrint(allocator, "@func({s}): {s}", .{ params_s, ret });
+            break :blk try std.fmt.allocPrint(allocator, "{s}({s}): {s}", .{ if (f.escaping) "@task" else "@func", params_s, ret });
         },
         .shape => |fields| blk: {
             var parts: std.ArrayList([]const u8) = .empty;
@@ -481,7 +586,7 @@ fn displayTypeAllocFlags(allocator: std.mem.Allocator, t: Type, qualified: bool)
                 parts.deinit(allocator);
             }
             for (fields) |f| {
-                const ty = try displayTypeAllocFlags(allocator, f.ty, qualified);
+                const ty = try displayTypeAllocFlags(allocator, table, f.ty, qualified);
                 defer allocator.free(ty);
                 try parts.append(allocator, try std.fmt.allocPrint(allocator, "{s}: {s}", .{ f.name, ty }));
             }
@@ -504,12 +609,12 @@ fn displayTypeAllocFlags(allocator: std.mem.Allocator, t: Type, qualified: bool)
             out[offset] = '}';
             break :blk out;
         },
-        .error_set => |n| try dispNamed(allocator, n, qualified),
-        .error_lit => |e| try std.fmt.allocPrint(allocator, "{s}.{s}", .{ if (qualified) e.set_name else cleanTypeName(e.set_name), e.variant }),
-        .defined => |d| try dispNamed(allocator, d.name, qualified),
+        .error_set => |id| try dispNamed(allocator, table, id, qualified),
+        .error_lit => |e| try dispNamed(allocator, table, e.variant, qualified),
+        .defined => |d| try dispNamed(allocator, table, d.decl, qualified),
         .union_ => |arms| blk: {
             if (optionalPayload(t)) |payload| {
-                const inner = try displayTypeAllocFlags(allocator, payload, qualified);
+                const inner = try displayTypeAllocFlags(allocator, table, payload, qualified);
                 defer allocator.free(inner);
                 break :blk try std.fmt.allocPrint(allocator, "?{s}", .{inner});
             }
@@ -518,7 +623,7 @@ fn displayTypeAllocFlags(allocator: std.mem.Allocator, t: Type, qualified: bool)
                 for (parts.items) |p| allocator.free(p);
                 parts.deinit(allocator);
             }
-            for (arms) |arm| try parts.append(allocator, try displayTypeAllocFlags(allocator, arm, qualified));
+            for (arms) |arm| try parts.append(allocator, try displayTypeAllocFlags(allocator, table, arm, qualified));
             var total: usize = 0;
             for (parts.items, 0..) |p, i| {
                 total += p.len;
@@ -539,46 +644,45 @@ fn displayTypeAllocFlags(allocator: std.mem.Allocator, t: Type, qualified: bool)
     };
 }
 
-pub fn displayTypeSimple(t: Type) ?[]const u8 {
+pub fn displayTypeSimple(table: *const DeclTable, t: Type) ?[]const u8 {
     return switch (t) {
         .u1, .i8, .i16, .i32, .i64, .u8, .u16, .u32, .u64, .f32, .f64, .isize, .usize, .fsize => displayWidth(t),
         .c_str => "c_str",
+        .shared => "Shared",
         .null => "null",
         .void => "void",
         .error_ => "error",
         .unknown => "unknown",
         .never => "never",
         .type_ => "type",
-        .struct_ => |n| cleanTypeName(n),
-        .enum_ => |n| cleanTypeName(n),
+        .struct_ => |id| cleanTypeName(table.displayName(id)),
+        .enum_ => |id| cleanTypeName(table.displayName(id)),
         .enum_lit => null,
         .str_lit, .int_lit, .bool_lit => null,
         .untyped_int => "untyped_int",
         .untyped_float => "untyped_float",
         .array => |a| if (a.elem.* == .u8 and a.length == null) (if (a.is_const) "const []u8" else "[]u8") else null,
         .ptr, .union_, .func, .tuple, .shape => null,
-        .error_set => |n| cleanTypeName(n),
+        .error_set => |id| cleanTypeName(table.displayName(id)),
         .error_lit => null,
-        .defined => |d| cleanTypeName(d.name),
+        .defined => |d| cleanTypeName(table.displayName(d.decl)),
     };
 }
 
-pub fn displayType(t: Type) []const u8 {
-    return displayTypeSimple(t) orelse "unknown";
+pub fn displayType(table: *const DeclTable, t: Type) []const u8 {
+    return displayTypeSimple(table, t) orelse "unknown";
 }
 
 pub fn typeEquals(a: Type, b: Type) bool {
     if (std.meta.activeTag(a) != std.meta.activeTag(b)) {
         if (a == .union_ or b == .union_) {
             // Fall through
-        } else if ((a == .struct_ or a == .enum_) and (b == .struct_ or b == .enum_)) {
-            // Fall through
         } else return false;
     }
     return switch (a) {
-        .struct_ => |n| (b == .struct_ and std.mem.eql(u8, n, b.struct_)) or (b == .enum_ and std.mem.eql(u8, n, b.enum_)),
-        .enum_ => |n| (b == .enum_ and std.mem.eql(u8, n, b.enum_)) or (b == .struct_ and std.mem.eql(u8, n, b.struct_)),
-        .enum_lit => |e| b == .enum_lit and std.mem.eql(u8, e.enum_name, b.enum_lit.enum_name) and std.mem.eql(u8, e.variant, b.enum_lit.variant),
+        .struct_ => |id| b == .struct_ and id == b.struct_,
+        .enum_ => |id| b == .enum_ and id == b.enum_,
+        .enum_lit => |e| b == .enum_lit and e.enm == b.enum_lit.enm and e.variant == b.enum_lit.variant,
         .str_lit => |s| b == .str_lit and std.mem.eql(u8, s, b.str_lit),
         .int_lit => |n| b == .int_lit and n == b.int_lit,
         .bool_lit => |v| b == .bool_lit and v == b.bool_lit,
@@ -593,10 +697,12 @@ pub fn typeEquals(a: Type, b: Type) bool {
             break :blk true;
         },
         .ptr => |p| b == .ptr and typeEquals(p.*, b.ptr.*),
+        .shared => b == .shared,
         .func => |fa| blk: {
             if (b != .func) break :blk false;
             const fb = b.func;
             if (fa.variadic != fb.variadic) break :blk false;
+            if (fa.escaping != fb.escaping) break :blk false;
             if (fa.params.len != fb.params.len) break :blk false;
             if (!typeEquals(fa.ret.*, fb.ret.*)) break :blk false;
             for (fa.params, fb.params) |pa, pb| {
@@ -614,9 +720,9 @@ pub fn typeEquals(a: Type, b: Type) bool {
             }
             break :blk true;
         },
-        .error_set => |n| b == .error_set and std.mem.eql(u8, n, b.error_set),
-        .error_lit => |e| b == .error_lit and std.mem.eql(u8, e.set_name, b.error_lit.set_name) and std.mem.eql(u8, e.variant, b.error_lit.variant),
-        .defined => |d| (b == .defined and std.mem.eql(u8, d.name, b.defined.name)) or typeEquals(d.underlying.*, b),
+        .error_set => |id| b == .error_set and id == b.error_set,
+        .error_lit => |e| b == .error_lit and e.set == b.error_lit.set and e.variant == b.error_lit.variant,
+        .defined => |d| (b == .defined and d.decl == b.defined.decl) or typeEquals(d.underlying.*, b),
         .u1, .i8, .i16, .i32, .i64, .u8, .u16, .u32, .u64, .f32, .f64, .isize, .usize, .fsize, .c_str, .null, .void, .error_, .unknown, .never, .type_, .untyped_int, .untyped_float => std.meta.activeTag(a) == std.meta.activeTag(b),
         .union_ => |arms| blk: {
             if (b != .union_) break :blk false;
@@ -636,6 +742,169 @@ pub fn typeEquals(a: Type, b: Type) bool {
     };
 }
 
+/// Canonical encoding of a type for instantiation identity (design §4.3):
+/// a pure function of the type's structure and declaration IDs — never of
+/// display spellings or of union arm order. Two types encode alike iff they
+/// are the same type (modulo the func `param_is_optional` distinction, which
+/// display-era memo keys also distinguished). The encoding is self-delimiting
+/// so concatenated argument encodings cannot alias.
+pub fn encodeType(t: Type, buf: *std.ArrayList(u8), allocator: std.mem.Allocator) !void {
+    // IDs are the encoding; names never enter the key.
+    switch (t) {
+        .u1, .i8, .i16, .i32, .i64, .u8, .u16, .u32, .u64, .f32, .f64, .isize, .usize, .fsize => {
+            try buf.appendSlice(allocator, "w");
+            try buf.appendSlice(allocator, displayWidth(t));
+            try buf.appendSlice(allocator, ";");
+        },
+        .c_str => try buf.appendSlice(allocator, "cs;"),
+        .shared => try buf.appendSlice(allocator, "sh;"),
+        .null => try buf.appendSlice(allocator, "n;"),
+        .void => try buf.appendSlice(allocator, "v;"),
+        .error_ => try buf.appendSlice(allocator, "err;"),
+        .unknown => try buf.appendSlice(allocator, "?;"),
+        .never => try buf.appendSlice(allocator, "!;"),
+        .type_ => try buf.appendSlice(allocator, "T;"),
+        .untyped_int => try buf.appendSlice(allocator, "ui;"),
+        .untyped_float => try buf.appendSlice(allocator, "uf;"),
+        .struct_ => |id| {
+            try buf.appendSlice(allocator, "s");
+            try appendDec(buf, allocator, @intFromEnum(id));
+            try buf.appendSlice(allocator, ";");
+        },
+        .enum_ => |id| {
+            try buf.appendSlice(allocator, "e");
+            try appendDec(buf, allocator, @intFromEnum(id));
+            try buf.appendSlice(allocator, ";");
+        },
+        .error_set => |id| {
+            try buf.appendSlice(allocator, "r");
+            try appendDec(buf, allocator, @intFromEnum(id));
+            try buf.appendSlice(allocator, ";");
+        },
+        .enum_lit => |e| {
+            try buf.appendSlice(allocator, "L");
+            try appendDec(buf, allocator, @intFromEnum(e.enm));
+            try buf.appendSlice(allocator, ".");
+            try appendDec(buf, allocator, @intFromEnum(e.variant));
+            try buf.appendSlice(allocator, ";");
+        },
+        .error_lit => |e| {
+            try buf.appendSlice(allocator, "R");
+            try appendDec(buf, allocator, @intFromEnum(e.set));
+            try buf.appendSlice(allocator, ".");
+            try appendDec(buf, allocator, @intFromEnum(e.variant));
+            try buf.appendSlice(allocator, ";");
+        },
+        .defined => |d| {
+            try buf.appendSlice(allocator, "d");
+            try appendDec(buf, allocator, @intFromEnum(d.decl));
+            try buf.appendSlice(allocator, "(");
+            try encodeType(d.underlying.*, buf, allocator);
+            try buf.appendSlice(allocator, ")");
+        },
+        .ptr => |p| {
+            try buf.appendSlice(allocator, "p(");
+            try encodeType(p.*, buf, allocator);
+            try buf.appendSlice(allocator, ")");
+        },
+        .array => |a| {
+            try buf.appendSlice(allocator, "a");
+            if (a.length) |len| {
+                try appendDec(buf, allocator, @intCast(len));
+            } else {
+                try buf.appendSlice(allocator, "-");
+            }
+            try buf.appendSlice(allocator, if (a.is_const) "c(" else "v(");
+            try encodeType(a.elem.*, buf, allocator);
+            try buf.appendSlice(allocator, ")");
+        },
+        .tuple => |elems| {
+            try buf.appendSlice(allocator, "t[");
+            for (elems, 0..) |elem, i| {
+                if (i > 0) try buf.appendSlice(allocator, ",");
+                try encodeType(elem, buf, allocator);
+            }
+            try buf.appendSlice(allocator, "]");
+        },
+        .shape => |fields| {
+            try buf.appendSlice(allocator, "h[");
+            for (fields) |f| {
+                try buf.appendSlice(allocator, f.name);
+                try buf.appendSlice(allocator, "=");
+                try encodeType(f.ty, buf, allocator);
+                try buf.appendSlice(allocator, ";");
+            }
+            try buf.appendSlice(allocator, "]");
+        },
+        .func => |f| {
+            try buf.appendSlice(allocator, "f");
+            if (f.escaping) try buf.appendSlice(allocator, "t");
+            if (f.variadic) try buf.appendSlice(allocator, "v");
+            try buf.appendSlice(allocator, "(");
+            for (f.params, 0..) |param, i| {
+                if (i > 0) try buf.appendSlice(allocator, ",");
+                if (i < f.param_is_optional.len and f.param_is_optional[i]) {
+                    try buf.appendSlice(allocator, "?");
+                }
+                try encodeType(param, buf, allocator);
+            }
+            try buf.appendSlice(allocator, ")->");
+            try encodeType(f.ret.*, buf, allocator);
+        },
+        .union_ => |arms| {
+            // Set semantics (as in `typeEquals`): sort arm encodings so the
+            // key does not depend on spelling order.
+            var encoded: std.ArrayList([]const u8) = .empty;
+            defer encoded.deinit(allocator);
+            defer {
+                for (encoded.items) |e| allocator.free(e);
+            }
+            for (arms) |arm| {
+                var tmp: std.ArrayList(u8) = .empty;
+                errdefer tmp.deinit(allocator);
+                try encodeType(arm, &tmp, allocator);
+                try encoded.append(allocator, try tmp.toOwnedSlice(allocator));
+            }
+            // Insertion sort: arm counts are small and this avoids depending
+            // on a sort helper's signature.
+            var i: usize = 1;
+            while (i < encoded.items.len) : (i += 1) {
+                var j = i;
+                while (j > 0 and std.mem.order(u8, encoded.items[j], encoded.items[j - 1]) == .lt) : (j -= 1) {
+                    std.mem.swap([]const u8, &encoded.items[j], &encoded.items[j - 1]);
+                }
+            }
+            try buf.appendSlice(allocator, "u[");
+            for (encoded.items, 0..) |e, idx| {
+                if (idx > 0) try buf.appendSlice(allocator, ",");
+                try buf.appendSlice(allocator, e);
+            }
+            try buf.appendSlice(allocator, "]");
+        },
+        .str_lit => |s| {
+            try buf.appendSlice(allocator, "S");
+            try appendDec(buf, allocator, @intCast(s.len));
+            try buf.appendSlice(allocator, ":");
+            try buf.appendSlice(allocator, s);
+            try buf.appendSlice(allocator, ";");
+        },
+        .int_lit => |n| {
+            try buf.appendSlice(allocator, "i");
+            var tmp: [32]u8 = undefined;
+            const s = std.fmt.bufPrint(&tmp, "{d}", .{n}) catch unreachable;
+            try buf.appendSlice(allocator, s);
+            try buf.appendSlice(allocator, ";");
+        },
+        .bool_lit => |v| try buf.appendSlice(allocator, if (v) "b1;" else "b0;"),
+    }
+}
+
+fn appendDec(buf: *std.ArrayList(u8), allocator: std.mem.Allocator, value: u64) !void {
+    var tmp: [32]u8 = undefined;
+    const s = std.fmt.bufPrint(&tmp, "{d}", .{value}) catch unreachable;
+    try buf.appendSlice(allocator, s);
+}
+
 pub fn optionalPayload(t: Type) ?Type {
     if (t != .union_) return null;
     var payload: ?Type = null;
@@ -652,13 +921,16 @@ pub fn optionalPayload(t: Type) ?Type {
     return payload;
 }
 
-pub fn structNameOf(t: Type) ?[]const u8 {
+/// Declaration identity of the named struct a type denotes, peeling
+/// pointers, optionals, and `@type` wrappers. Callers fetch the display
+/// name from the declaration table when they need one (binding/diagnostics).
+pub fn structIdOf(t: Type) ?DeclId {
     return switch (t) {
-        .struct_ => |n| n,
-        .ptr => |p| structNameOf(p.*),
+        .struct_ => |id| id,
+        .ptr => |p| structIdOf(p.*),
         // `@type Name = {…}` layouts are registered under Name.
-        .defined => |d| if (d.underlying.* == .shape) d.name else structNameOf(d.underlying.*),
-        else => if (optionalPayload(t)) |p| structNameOf(p) else null,
+        .defined => |d| if (d.underlying.* == .shape) d.decl else structIdOf(d.underlying.*),
+        else => if (optionalPayload(t)) |p| structIdOf(p) else null,
     };
 }
 
@@ -668,6 +940,13 @@ pub fn shapeFieldsOf(t: Type) ?[]ShapeField {
         .shape => |f| f,
         else => if (optionalPayload(t)) |p| shapeFieldsOf(p) else null,
     };
+}
+
+/// True when `t` (through `@type` wrappers) is exactly `Shared`: such
+/// values may be copied (`Shared ⊑ *u8`) but never viewed through a
+/// covariant container — see the guards in `isSubtype`.
+fn peelIsShared(t: Type) bool {
+    return peelDefined(t) == .shared;
 }
 
 /// `a ⊑ b` — assignability. Prefer switching on the *expected* type (`b`).
@@ -683,7 +962,7 @@ pub fn isSubtype(a: Type, b: Type) bool {
     return switch (b) {
         // Distinct `@type Name`: coerce *into* Name from underlying; Name values do not unwrap.
         .defined => |d| switch (a) {
-            .defined => |ad| std.mem.eql(u8, ad.name, d.name),
+            .defined => |ad| ad.decl == d.decl,
             else => isSubtype(a, d.underlying.*),
         },
         .union_ => |arms| switch (a) {
@@ -701,6 +980,7 @@ pub fn isSubtype(a: Type, b: Type) bool {
             .tuple => |ae| blk: {
                 if (ae.len != be.len) break :blk false;
                 for (ae, be) |x, y| {
+                    if (peelIsShared(x) and !peelIsShared(y)) break :blk false;
                     if (!isSubtype(x, y)) break :blk false;
                 }
                 break :blk true;
@@ -709,6 +989,7 @@ pub fn isSubtype(a: Type, b: Type) bool {
             .array => |aa| blk: {
                 if (aa.length == null or aa.length.? != be.len) break :blk false;
                 for (be) |bt| {
+                    if (peelIsShared(aa.elem.*) and !peelIsShared(bt)) break :blk false;
                     if (!isSubtype(aa.elem.*, bt)) break :blk false;
                 }
                 break :blk true;
@@ -719,12 +1000,34 @@ pub fn isSubtype(a: Type, b: Type) bool {
         },
         .ptr => |bp| switch (a) {
             // Covariant pointees: `*Lit ⊑ *Expr` when `Lit ⊑ Expr` (e.g. Expr = Lit | Bin).
-            .ptr => |ap| isSubtype(ap.*, bp.*),
+            // Exception: a pointer *to* a `Shared` handle is invariant —
+            // covariance would let a `**u8` alias overwrite runtime-owned
+            // handle storage with raw pointers. (By-value `Shared ⊑ *u8`
+            // below stays: copying a handle is not storing into one.)
+            .ptr => |ap| blk: {
+                if (peelIsShared(ap.*) and !peelIsShared(bp.*)) break :blk false;
+                break :blk isSubtype(ap.*, bp.*);
+            },
+            // A `Shared` handle may be viewed as the raw `*u8` an FFI
+            // boundary expects — never the reverse (that would launder
+            // frame provenance into a trusted handle).
+            .shared => bp.* == .u8,
             .union_ => |arms| subtypeAll(arms, b),
             .defined => false,
             else => false,
         },
+        .shared => switch (a) {
+            .shared => true,
+            .union_ => |arms| subtypeAll(arms, b),
+            else => false,
+        },
         .func => |bf| switch (a) {
+            // `@func` and `@task` are mutually assignable at the top level:
+            // escaping is a demand on the *creation* site (env lifetime +
+            // captures), checked where a value flows into an escaping slot.
+            // Parameter positions are the exception (see `funcSubtype`):
+            // weakening an inner `@task` demand to `@func` would launder
+            // unvalidated closures past every call-site gate.
             .func => |af| funcSubtype(af, bf),
             .union_ => |arms| subtypeAll(arms, b),
             .defined => false,
@@ -737,15 +1040,15 @@ pub fn isSubtype(a: Type, b: Type) bool {
             .union_ => |arms| subtypeAll(arms, b),
             else => false,
         },
-        .error_set => |ename| switch (a) {
-            .error_set => |an| std.mem.eql(u8, an, ename),
-            .error_lit => |e| std.mem.eql(u8, e.set_name, ename),
+        .error_set => |set_id| switch (a) {
+            .error_set => |an| an == set_id,
+            .error_lit => |e| e.set == set_id,
             .union_ => |arms| subtypeAll(arms, b),
             .defined => false,
             else => false,
         },
         .error_lit => |el| switch (a) {
-            .error_lit => |al| std.mem.eql(u8, al.set_name, el.set_name) and std.mem.eql(u8, al.variant, el.variant),
+            .error_lit => |al| al.set == el.set and al.variant == el.variant,
             .union_ => |arms| subtypeAll(arms, b),
             .defined => false,
             else => false,
@@ -756,8 +1059,8 @@ pub fn isSubtype(a: Type, b: Type) bool {
             .defined => false,
             else => false,
         },
-        .enum_ => |ename| switch (a) {
-            .enum_lit => |e| std.mem.eql(u8, e.enum_name, ename),
+        .enum_ => |enm| switch (a) {
+            .enum_lit => |e| e.enm == enm,
             .i64 => true,
             .union_ => |arms| subtypeAll(arms, b),
             .defined => false,
@@ -813,6 +1116,9 @@ fn subtypeAll(arms: []const Type, b: Type) bool {
 fn arraySubtype(a: Type, b: Type) bool {
     const aa = a.array;
     const ba = b.array;
+    // Stored `Shared` elements stay `Shared` (see the pointer case in
+    // `isSubtype`): an `[]*u8` view must not alias handle storage.
+    if (peelIsShared(aa.elem.*) and !peelIsShared(ba.elem.*)) return false;
     if (!isSubtype(aa.elem.*, ba.elem.*)) return false;
     if (aa.is_const and !ba.is_const) return false;
     if (ba.length == null) return true;
@@ -824,8 +1130,21 @@ fn arraySubtype(a: Type, b: Type) bool {
 fn funcSubtype(a: anytype, b: anytype) bool {
     if (a.variadic != b.variadic) return false;
     if (a.params.len != b.params.len) return false;
+    // Symmetric to parameters: a return position must not *introduce* an
+    // escaping guarantee the supplier never declared. A plain-`@func`
+    // factory whose result is consumed as `@task` would launder
+    // unvalidated closures past the consumer's spawn gates; factories
+    // must declare the `@task` return (their bodies are then checked at
+    // the return gate). Direct closure-to-task conversions at validated
+    // flow sites are unaffected (they do not go through `funcSubtype`).
+    if (unionContainsEscapingFunc(b.ret.*) and !unionContainsEscapingFunc(a.ret.*)) return false;
     if (!isSubtype(a.ret.*, b.ret.*)) return false;
     for (a.params, b.params) |ap, bp| {
+        // A parameter position must not weaken an escaping demand: if the
+        // supplied function demands `@task` but the expected type only
+        // promises `@func`, values the caller passes are checked against
+        // the weakened type and never capture-validated.
+        if (unionContainsEscapingFunc(ap) and !unionContainsEscapingFunc(bp)) return false;
         if (!isSubtype(bp, ap)) return false;
     }
     return true;
@@ -837,6 +1156,7 @@ fn shapeSubtype(got: []const ShapeField, expected: []const ShapeField) bool {
         var found = false;
         for (got) |gf| {
             if (std.mem.eql(u8, gf.name, ef.name)) {
+                if (peelIsShared(gf.ty) and !peelIsShared(ef.ty)) return false;
                 if (!isSubtype(gf.ty, ef.ty)) return false;
                 found = true;
                 break;
@@ -1051,8 +1371,9 @@ pub fn typeTag(t: Type) ?TypeTag {
 }
 
 /// Split `@func(…): R` into the params interior and optional return display.
-pub fn splitFuncDisplay(s: []const u8) !?struct { params: []const u8, ret: ?[]const u8 } {
-    if (!std.mem.startsWith(u8, s, "@func(")) return null;
+pub fn splitFuncDisplay(s: []const u8) !?struct { params: []const u8, ret: ?[]const u8, escaping: bool } {
+    const escaping = std.mem.startsWith(u8, s, "@task(");
+    if (!escaping and !std.mem.startsWith(u8, s, "@func(")) return null;
     const open = "@func(".len - 1; // index of '('
     var depth: i32 = 0;
     var close: ?usize = null;
@@ -1075,192 +1396,7 @@ pub fn splitFuncDisplay(s: []const u8) !?struct { params: []const u8, ret: ?[]co
     if (std.mem.startsWith(u8, rest, ":")) {
         ret = std.mem.trim(u8, rest[1..], " \t");
     }
-    return .{ .params = params, .ret = ret };
-}
-
-pub fn parseDisplayType(ta: TypeAlloc, s_in: []const u8) !Type {
-    const s = std.mem.trim(u8, s_in, " \t");
-    const union_parts = try splitTopLevel(ta.allocator, s, " | ");
-    defer ta.allocator.free(union_parts);
-    if (union_parts.len > 1) {
-        var arms: std.ArrayList(Type) = .empty;
-        defer arms.deinit(ta.allocator);
-        for (union_parts) |part| {
-            try arms.append(ta.allocator, try parseDisplayType(ta, part));
-        }
-        var has_error = false;
-        var unresolved = false;
-        for (arms.items) |arm| {
-            if (isErrorArm(arm)) has_error = true;
-            if (isUnknown(arm)) unresolved = true;
-        }
-        for (arms.items) |arm| {
-            if (!isForbiddenUnionArm(arm)) continue;
-            if (isVoid(arm) and (has_error or unresolved)) continue;
-            return error.CompileError;
-        }
-        return try ta.unionType(arms.items);
-    }
-    if (s.len > 0 and s[0] == '?') {
-        const inner = try parseDisplayType(ta, s[1..]);
-        if (isForbiddenUnionArm(inner)) return error.CompileError;
-        return try ta.unionType(&.{ inner, TNull });
-    }
-    if (s.len > 0 and s[0] == '*') {
-        return try ta.ptrType(try parseDisplayType(ta, s[1..]));
-    }
-    if (std.mem.startsWith(u8, s, "const ")) {
-        const inner_str = std.mem.trim(u8, s[6..], " \t");
-        const inner = try parseDisplayType(ta, inner_str);
-        if (inner == .array) {
-            var arr = inner.array;
-            arr.is_const = true;
-            return .{ .array = arr };
-        }
-    }
-    if (s.len > 0 and s[0] == '[') {
-        if (s.len >= 2 and s[1] == ']') {
-            var has_const = false;
-            var rest = std.mem.trim(u8, s[2..], " \t");
-            if (std.mem.startsWith(u8, rest, "const ")) {
-                has_const = true;
-                rest = std.mem.trim(u8, rest[6..], " \t");
-            }
-            var elem = try parseDisplayType(ta, rest);
-            var is_const = false;
-            if (has_const) {
-                if (elem == .array) {
-                    elem.array.is_const = true;
-                } else {
-                    is_const = true;
-                }
-            }
-            return try ta.arrayType(elem, null, is_const);
-        }
-        var depth: i32 = 0;
-        var close: ?usize = null;
-        var i: usize = 0;
-        while (i < s.len) : (i += 1) {
-            const c = s[i];
-            if (c == '[') depth += 1;
-            if (c == ']') {
-                depth -= 1;
-                if (depth == 0) {
-                    close = i;
-                    break;
-                }
-            }
-        }
-        const end = close orelse return error.CompileError;
-        const interior = s[1..end];
-        var rest = std.mem.trim(u8, s[end + 1 ..], " \t");
-        if (rest.len > 0) {
-            // `[N]T`
-            const len = try std.fmt.parseInt(usize, interior, 10);
-            var has_const = false;
-            if (std.mem.startsWith(u8, rest, "const ")) {
-                has_const = true;
-                rest = std.mem.trim(u8, rest[6..], " \t");
-            }
-            var elem = try parseDisplayType(ta, rest);
-            var is_const = false;
-            if (has_const) {
-                if (elem == .array) {
-                    elem.array.is_const = true;
-                } else {
-                    is_const = true;
-                }
-            }
-            return try ta.arrayType(elem, len, is_const);
-        }
-        // `[T, U, …]` tuple (including 1-tuples)
-        const parts = try splitTopLevel(ta.allocator, interior, ", ");
-        defer ta.allocator.free(parts);
-        var elems: std.ArrayList(Type) = .empty;
-        defer elems.deinit(ta.allocator);
-        for (parts) |part| {
-            const p = std.mem.trim(u8, part, " \t");
-            if (p.len == 0) continue;
-            try elems.append(ta.allocator, try parseDisplayType(ta, p));
-        }
-        return try ta.tupleType(elems.items);
-    }
-    if (s.len > 0 and s[0] == '{') {
-        if (s[s.len - 1] != '}') return error.CompileError;
-        const interior = s[1 .. s.len - 1];
-        const parts = try splitTopLevel(ta.allocator, interior, ";");
-        defer ta.allocator.free(parts);
-        var fields: std.ArrayList(ShapeField) = .empty;
-        defer fields.deinit(ta.allocator);
-        for (parts) |part| {
-            const p = std.mem.trim(u8, part, " \t");
-            if (p.len == 0) continue;
-            const colon = blk: {
-                var depth: i32 = 0;
-                var i: usize = 0;
-                while (i < p.len) : (i += 1) {
-                    const c = p[i];
-                    if (c == '[' or c == '(' or c == '{') depth += 1;
-                    if (c == ']' or c == ')' or c == '}') depth -= 1;
-                    if (depth == 0 and c == ':') break :blk i;
-                }
-                return error.CompileError;
-            };
-            const fname = std.mem.trim(u8, p[0..colon], " \t");
-            const fty = std.mem.trim(u8, p[colon + 1 ..], " \t");
-            if (fname.len == 0 or fty.len == 0) return error.CompileError;
-            const name_owned = try ta.allocator.dupe(u8, fname);
-            try fields.append(ta.allocator, .{
-                .name = name_owned,
-                .ty = try parseDisplayType(ta, fty),
-            });
-        }
-        return try ta.shapeType(fields.items);
-    }
-    if (try splitFuncDisplay(s)) |parts| {
-        var params: std.ArrayList(Type) = .empty;
-        defer params.deinit(ta.allocator);
-        var variadic = false;
-        if (parts.params.len > 0) {
-            const param_parts = try splitTopLevel(ta.allocator, parts.params, ", ");
-            defer ta.allocator.free(param_parts);
-            for (param_parts, 0..) |part, pi| {
-                var p = std.mem.trim(u8, part, " \t");
-                if (std.mem.startsWith(u8, p, "...")) {
-                    if (pi + 1 != param_parts.len) return error.CompileError;
-                    variadic = true;
-                    p = std.mem.trim(u8, p[3..], " \t");
-                }
-                try params.append(ta.allocator, try parseDisplayType(ta, p));
-            }
-        }
-        const ret = if (parts.ret) |r| try parseDisplayType(ta, r) else TUnknown;
-        return try ta.funcType(params.items, ret, variadic, &.{});
-    }
-    // Historical display used "int" / "byte".
-    if (std.mem.eql(u8, s, "int") or std.mem.eql(u8, s, "number")) return TI64;
-    if (std.mem.eql(u8, s, "byte")) return TU8;
-    if (std.mem.eql(u8, s, "untyped_int")) return TUntypedInt;
-    if (std.mem.eql(u8, s, "untyped_float")) return TUntypedFloat;
-    if (s.len >= 2 and s[0] == '"' and s[s.len - 1] == '"') {
-        return .{ .str_lit = s[1 .. s.len - 1] };
-    }
-    if (std.mem.eql(u8, s, "true")) return .{ .bool_lit = true };
-    if (std.mem.eql(u8, s, "false")) return .{ .bool_lit = false };
-    if (s.len > 0 and (s[0] == '-' or (s[0] >= '0' and s[0] <= '9'))) {
-        if (std.mem.indexOfScalar(u8, s, '.') == null) {
-            if (std.fmt.parseInt(i64, s, 10)) |n| return .{ .int_lit = n } else |_| {}
-        }
-    }
-    // `Enum.Variant` literal types (local names; module types use `::`).
-    if (std.mem.indexOf(u8, s, "::") == null) {
-        if (std.mem.lastIndexOfScalar(u8, s, '.')) |dot| {
-            if (dot > 0 and dot + 1 < s.len) {
-                return .{ .enum_lit = .{ .enum_name = s[0..dot], .variant = s[dot + 1 ..] } };
-            }
-        }
-    }
-    return namedType(s);
+    return .{ .params = params, .ret = ret, .escaping = escaping };
 }
 
 pub fn splitTopLevel(allocator: std.mem.Allocator, s: []const u8, sep: []const u8) ![][]const u8 {
@@ -1283,4 +1419,70 @@ pub fn splitTopLevel(allocator: std.mem.Allocator, s: []const u8, sep: []const u
     }
     try parts.append(allocator, std.mem.trim(u8, s[start..], " \t"));
     return try parts.toOwnedSlice(allocator);
+}
+
+test "typeEquals is by DeclId; struct and enum never unify" {
+    var table = DeclTable.init(std.testing.allocator);
+    defer table.deinit();
+    const s = try table.intern(.struct_t, "mod::Foo", null);
+    const e = try table.intern(.enum_t, "mod::Foo", null);
+    const same = try table.intern(.struct_t, "mod::Foo", null);
+    try std.testing.expectEqual(s, same);
+    // Same spelling, different declaration kind: distinct types, never equal.
+    try std.testing.expect(!typeEquals(.{ .struct_ = s }, .{ .enum_ = e }));
+    try std.testing.expect(!isSubtype(.{ .struct_ = s }, .{ .enum_ = e }));
+    try std.testing.expect(typeEquals(.{ .struct_ = s }, .{ .struct_ = same }));
+}
+
+test "encodeType is canonical by DeclId and union-order independent" {
+    const alloc = std.testing.allocator;
+    var table = DeclTable.init(alloc);
+    defer table.deinit();
+    const s = try table.intern(.struct_t, "mod::Foo", null);
+    const e = try table.intern(.enum_t, "mod::Foo", null);
+    const bar = try table.intern(.struct_t, "mod::Bar", null);
+
+    const Enc = struct {
+        fn enc(t: Type) ![]const u8 {
+            var buf: std.ArrayList(u8) = .empty;
+            defer buf.deinit(std.testing.allocator);
+            try encodeType(t, &buf, std.testing.allocator);
+            return buf.toOwnedSlice(std.testing.allocator);
+        }
+    };
+
+    const es = try Enc.enc(.{ .struct_ = s });
+    defer alloc.free(es);
+    const ee = try Enc.enc(.{ .enum_ = e });
+    defer alloc.free(ee);
+    // Same spelling, different declaration: different keys.
+    try std.testing.expect(!std.mem.eql(u8, es, ee));
+
+    const eb = try Enc.enc(.{ .struct_ = bar });
+    defer alloc.free(eb);
+    try std.testing.expect(!std.mem.eql(u8, es, eb));
+
+    // Union arm order must not change the key.
+    var arms1 = [_]Type{ .{ .struct_ = s }, .{ .struct_ = bar } };
+    var arms2 = [_]Type{ .{ .struct_ = bar }, .{ .struct_ = s } };
+    const enc1 = try Enc.enc(.{ .union_ = &arms1 });
+    defer alloc.free(enc1);
+    const enc2 = try Enc.enc(.{ .union_ = &arms2 });
+    defer alloc.free(enc2);
+    try std.testing.expectEqualStrings(enc1, enc2);
+
+    // Structure matters: `*Foo` is not `Foo`, `[3]u8` is not `[]u8`.
+    var arena = std.heap.ArenaAllocator.init(alloc);
+    defer arena.deinit();
+    const ta = TypeAlloc{ .allocator = arena.allocator() };
+    const ps = try Enc.enc(try ta.ptrType(.{ .struct_ = s }));
+    defer alloc.free(ps);
+    try std.testing.expect(!std.mem.eql(u8, ps, es));
+    const a3 = try Enc.enc(try ta.arrayType(TU8, 3, false));
+    defer alloc.free(a3);
+    const aslice = try Enc.enc(try ta.arrayType(TU8, null, false));
+    defer alloc.free(aslice);
+    try std.testing.expect(!std.mem.eql(u8, a3, aslice));
+    _ = &arms1;
+    _ = &arms2;
 }

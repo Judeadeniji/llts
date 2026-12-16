@@ -1,0 +1,10 @@
+# expect: type 'Mode' is not assignable to 'Mode'
+# A struct and an enum that share a spelling are different declarations:
+# type identity is by declaration, never by name (Phase B).
+@enum Mode { On, Off }
+@struct Mode { pub x: int; }
+@func take(m: Mode): int { return 0; }
+pub @func main() {
+    $s = Mode{ x: 1 };
+    print(take(s));
+}

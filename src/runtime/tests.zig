@@ -1158,6 +1158,177 @@ test "chan: blocking send/recv across threads" {
     t.join();
 }
 
+test "chan: unbuffered send completes only after a receive" {
+    const ch = chan.create(@sizeOf(i64), 0) orelse return error.OutOfMemory;
+    defer chan.destroy(ch);
+    const S = struct {
+        fn producer(
+            c: *chan.Channel,
+            started: *std.atomic.Value(u8),
+            sent: *std.atomic.Value(u8),
+        ) void {
+            started.store(1, .release);
+            var v: i64 = 55;
+            _ = chan.llts_chan_send(@ptrCast(c), @ptrCast(@constCast(&v)));
+            sent.store(1, .release);
+        }
+    };
+    var started: std.atomic.Value(u8) = .init(0);
+    var sent: std.atomic.Value(u8) = .init(0);
+    const t = try Thread.spawn(.{}, S.producer, .{ ch, &started, &sent });
+    while (started.load(.acquire) == 0) Thread.yield() catch {};
+    // Give a broken (asynchronous) send ample time to return before recv.
+    var i: usize = 0;
+    while (i < 2000) : (i += 1) Thread.yield() catch {};
+    try testing.expectEqual(@as(u8, 0), sent.load(.acquire));
+
+    var out: i64 = 0;
+    try testing.expectEqual(@as(i64, 1), chan.llts_chan_recv(@ptrCast(ch), @ptrCast(&out)));
+    try testing.expectEqual(@as(i64, 55), out);
+    t.join();
+    try testing.expectEqual(@as(u8, 1), sent.load(.acquire));
+}
+
+test "chan: unbuffered try_send/try_recv do not buffer" {
+    const ch = chan.create(@sizeOf(i64), 0) orelse return error.OutOfMemory;
+    defer chan.destroy(ch);
+    var v: i64 = 1;
+    try testing.expectEqual(@as(i64, 0), chan.llts_chan_try_send(@ptrCast(ch), @ptrCast(@constCast(&v))));
+    var out: i64 = 0;
+    try testing.expectEqual(@as(i64, 0), chan.llts_chan_try_recv(@ptrCast(ch), @ptrCast(&out)));
+}
+
+test "chan: unbuffered try_send hands off to a parked receiver" {
+    const ch = chan.create(@sizeOf(i64), 0) orelse return error.OutOfMemory;
+    defer chan.destroy(ch);
+    const S = struct {
+        fn consumer(c: *chan.Channel, out: *i64, got: *std.atomic.Value(u8)) void {
+            if (chan.llts_chan_recv(@ptrCast(c), @ptrCast(out)) != 0) got.store(1, .release);
+        }
+    };
+    var out: i64 = 0;
+    var got: std.atomic.Value(u8) = .init(0);
+    const t = try Thread.spawn(.{}, S.consumer, .{ ch, &out, &got });
+    while (chan.waitingReceivers(ch) == 0) Thread.yield() catch {};
+    var v: i64 = 31;
+    try testing.expectEqual(@as(i64, 1), chan.llts_chan_try_send(@ptrCast(ch), @ptrCast(@constCast(&v))));
+    t.join();
+    try testing.expectEqual(@as(u8, 1), got.load(.acquire));
+    try testing.expectEqual(@as(i64, 31), out);
+    // With no receiver parked, an unbuffered non-blocking send cannot buffer.
+    try testing.expectEqual(@as(i64, 0), chan.llts_chan_try_send(@ptrCast(ch), @ptrCast(@constCast(&v))));
+}
+
+test "chan: close unblocks a parked unbuffered sender" {
+    const ch = chan.create(@sizeOf(i64), 0) orelse return error.OutOfMemory;
+    defer chan.destroy(ch);
+    const S = struct {
+        fn producer(c: *chan.Channel, result: *std.atomic.Value(i64)) void {
+            var v: i64 = 8;
+            const sent = chan.llts_chan_send(@ptrCast(c), @ptrCast(@constCast(&v)));
+            result.store(sent, .release);
+        }
+    };
+    var result: std.atomic.Value(i64) = .init(-1);
+    const t = try Thread.spawn(.{}, S.producer, .{ ch, &result });
+    // The value is in the rendezvous slot and the sender is parked on it.
+    // (Unbuffered `len` is always 0 — it counts buffered values only.)
+    while (chan.parkedSenders(ch) == 0) Thread.yield() catch {};
+    chan.close(ch);
+    t.join();
+    // The send reports failure and withdraws its value rather than leaving it
+    // for a receive that would contradict the failed send.
+    try testing.expectEqual(@as(i64, 0), result.load(.acquire));
+    try testing.expectEqual(@as(usize, 0), chan.len(ch));
+    var out: i64 = 0;
+    try testing.expect(!chan.recv(ch, @ptrCast(&out)));
+}
+
+test "chan: close does not misattribute completion between rendezvous senders" {
+    // A enqueues and is received; B then takes the slot; close lands while
+    // both senders are still resolving. A must report success (its value
+    // was taken) and B failure (its value withdrawn) — never the reverse,
+    // which a shared slot count cannot distinguish.
+    const ch = chan.create(@sizeOf(i64), 0) orelse return error.OutOfMemory;
+    defer chan.destroy(ch);
+    const S = struct {
+        fn producer(c: *chan.Channel, v: i64, result: *std.atomic.Value(i64)) void {
+            var val = v;
+            const sent = chan.llts_chan_send(@ptrCast(c), @ptrCast(@constCast(&val)));
+            result.store(sent, .release);
+        }
+    };
+    var ra: std.atomic.Value(i64) = .init(-1);
+    var rb: std.atomic.Value(i64) = .init(-1);
+    const ta = try Thread.spawn(.{}, S.producer, .{ ch, 11, &ra });
+    while (chan.parkedSenders(ch) == 0) Thread.yield() catch {};
+    var out: i64 = 0;
+    try testing.expect(chan.recv(ch, @ptrCast(&out)));
+    try testing.expectEqual(@as(i64, 11), out);
+    const tb = try Thread.spawn(.{}, S.producer, .{ ch, 22, &rb });
+    chan.close(ch);
+    ta.join();
+    tb.join();
+    try testing.expectEqual(@as(i64, 1), ra.load(.acquire));
+    try testing.expectEqual(@as(i64, 0), rb.load(.acquire));
+    // B's value was withdrawn, not left for a later receive.
+    try testing.expect(!chan.recv(ch, @ptrCast(&out)));
+}
+
+test "chan: select treats a closed channel as ready" {
+    const ch = chan.create(@sizeOf(i64), 1) orelse return error.OutOfMemory;
+    defer chan.destroy(ch);
+    chan.close(ch);
+    var handles = [1]*u8{@ptrCast(ch)};
+    try testing.expectEqual(@as(i64, 0), chan.selectRecvTry(&handles, handles.len));
+    var out: i64 = 0;
+    try testing.expect(!chan.recv(ch, @ptrCast(&out)));
+}
+
+test "chan: len, cap, and closed introspection" {
+    const ch = chan.create(@sizeOf(i64), 2) orelse return error.OutOfMemory;
+    defer chan.destroy(ch);
+    try testing.expectEqual(@as(usize, 2), chan.capacityOf(ch));
+    try testing.expectEqual(@as(usize, 0), chan.len(ch));
+    var v: i64 = 1;
+    _ = chan.send(ch, @ptrCast(@constCast(&v)));
+    try testing.expectEqual(@as(usize, 1), chan.len(ch));
+    try testing.expect(!chan.isClosed(ch));
+    chan.close(ch);
+    try testing.expect(chan.isClosed(ch));
+    var out: i64 = 0;
+    try testing.expect(chan.recv(ch, @ptrCast(&out)));
+    try testing.expectEqual(@as(usize, 0), chan.len(ch));
+    try testing.expect(!chan.recv(ch, @ptrCast(&out)));
+}
+
+test "chan: select rotates across ready channels" {
+    const a = chan.create(@sizeOf(i64), 1) orelse return error.OutOfMemory;
+    defer chan.destroy(a);
+    const b = chan.create(@sizeOf(i64), 1) orelse return error.OutOfMemory;
+    defer chan.destroy(b);
+    var v: i64 = 7;
+    _ = chan.send(a, @ptrCast(@constCast(&v)));
+    _ = chan.send(b, @ptrCast(@constCast(&v)));
+    var handles = [2]*u8{ @ptrCast(a), @ptrCast(b) };
+
+    const first = chan.selectRecvTry(&handles, handles.len);
+    const second = chan.selectRecvTry(&handles, handles.len);
+    try testing.expect(first >= 0 and second >= 0);
+    try testing.expect(first != second);
+
+    const selected = chan.selectRecvTry(&handles, handles.len);
+    try testing.expect(selected >= 0);
+    try testing.expectEqual(@as(i64, -1), chan.selectRecvTry(&handles, 0));
+}
+
+test "chan: selectRecv with no channels reports -1 instead of blocking" {
+    var handles = [_]*u8{};
+    var index: i64 = 42;
+    chan.selectRecv(&handles, 0, &index);
+    try testing.expectEqual(@as(i64, -1), index);
+}
+
 // --- Phase 3: thread pool --------------------------------------------------
 
 test "pool: spawn and scope wait" {
@@ -1174,6 +1345,131 @@ test "pool: spawn and scope wait" {
     pool.llts_pool_spawn(@intFromPtr(&State.job));
     pool.llts_pool_spawn(@intFromPtr(&State.job));
     pool.llts_pool_scope_wait();
+    try testing.expectEqual(@as(i64, 3), State.counter.load(.acquire));
+    try testing.expectEqual(@as(usize, 0), pool.llts_pool_pending());
+}
+
+test "pool: detached job outlives its producer thread" {
+    pool.llts_pool_init(2);
+    defer pool.llts_pool_deinit();
+    const State = struct {
+        var done: std.atomic.Value(i64) = .init(0);
+        fn job() callconv(.c) void {
+            // Outlive the producer thread by a wide margin.
+            const req = std.os.linux.timespec{ .sec = 0, .nsec = 50_000_000 };
+            _ = std.os.linux.nanosleep(&req, null);
+            _ = done.fetchAdd(1, .monotonic);
+        }
+        fn producer() void {
+            pool.llts_pool_spawn(@intFromPtr(&job));
+            // Exit without waiting: the queued job keeps a pointer to
+            // this thread's implicit scope, which must stay valid (and
+            // must not alias a later thread's recycled TLS storage).
+        }
+    };
+    State.done.store(0, .release);
+    const t = try std.Thread.spawn(.{}, State.producer, .{});
+    t.join();
+    while (State.done.load(.acquire) == 0) std.Thread.yield() catch {};
+    try testing.expectEqual(@as(i64, 1), State.done.load(.acquire));
+
+    // A second producer (likely reusing the first thread's TLS) still
+    // spawns and completes cleanly.
+    const t2 = try std.Thread.spawn(.{}, State.producer, .{});
+    t2.join();
+    while (State.done.load(.acquire) == 1) std.Thread.yield() catch {};
+    try testing.expectEqual(@as(i64, 2), State.done.load(.acquire));
+    // Completion accounting lands just after the job body returns;
+    // give the worker a bounded window to publish it.
+    var spins: usize = 0;
+    while (pool.llts_pool_pending() != 0 and spins < 10_000_000) : (spins += 1) {
+        std.Thread.yield() catch {};
+    }
+    try testing.expectEqual(@as(usize, 0), pool.llts_pool_pending());
+}
+
+test "pool: a task can spawn and wait without counting itself" {
+    pool.llts_pool_init(2);
+    defer pool.llts_pool_deinit();
+    const State = struct {
+        var inner: std.atomic.Value(i64) = .init(0);
+        var outer: std.atomic.Value(i64) = .init(0);
+
+        fn innerJob() callconv(.c) void {
+            _ = inner.fetchAdd(1, .monotonic);
+        }
+
+        fn outerJob() callconv(.c) void {
+            pool.llts_pool_spawn(@intFromPtr(&innerJob));
+            // Before per-scope counters this waited on the global pending
+            // count, which still included outerJob itself, and never returned.
+            pool.llts_pool_scope_wait();
+            _ = outer.fetchAdd(1, .monotonic);
+        }
+    };
+    State.inner.store(0, .release);
+    State.outer.store(0, .release);
+
+    pool.llts_pool_spawn(@intFromPtr(&State.outerJob));
+    pool.llts_pool_scope_wait();
+
+    try testing.expectEqual(@as(i64, 1), State.inner.load(.acquire));
+    try testing.expectEqual(@as(i64, 1), State.outer.load(.acquire));
+    try testing.expectEqual(@as(usize, 0), pool.llts_pool_pending());
+}
+
+test "pool: waiting tasks help run queued children" {
+    pool.llts_pool_init(2);
+    defer pool.llts_pool_deinit();
+    const State = struct {
+        var done: std.atomic.Value(i64) = .init(0);
+
+        fn child() callconv(.c) void {
+            _ = done.fetchAdd(1, .monotonic);
+        }
+
+        fn parent() callconv(.c) void {
+            pool.llts_pool_spawn(@intFromPtr(&child));
+            pool.llts_pool_scope_wait();
+        }
+    };
+    State.done.store(0, .release);
+
+    // With two workers and two parents, both workers can end up waiting for a
+    // queued child. Waiting must execute queued work instead of only yielding.
+    pool.llts_pool_spawn(@intFromPtr(&State.parent));
+    pool.llts_pool_spawn(@intFromPtr(&State.parent));
+    pool.llts_pool_scope_wait();
+
+    try testing.expectEqual(@as(i64, 2), State.done.load(.acquire));
+    try testing.expectEqual(@as(usize, 0), pool.llts_pool_pending());
+}
+
+test "pool: nested explicit scopes join independently" {
+    pool.llts_pool_init(2);
+    defer pool.llts_pool_deinit();
+    const State = struct {
+        var counter: std.atomic.Value(i64) = .init(0);
+
+        fn job() callconv(.c) void {
+            _ = counter.fetchAdd(1, .monotonic);
+        }
+
+        fn nested() callconv(.c) void {
+            pool.llts_scope_begin();
+            pool.llts_pool_spawn(@intFromPtr(&job));
+            pool.llts_pool_spawn(@intFromPtr(&job));
+            pool.llts_scope_end();
+            _ = counter.fetchAdd(1, .monotonic);
+        }
+    };
+    State.counter.store(0, .release);
+
+    pool.llts_scope_begin();
+    pool.llts_pool_spawn(@intFromPtr(&State.nested));
+    pool.llts_scope_end();
+
+    // Two nested jobs plus the nested task itself.
     try testing.expectEqual(@as(i64, 3), State.counter.load(.acquire));
     try testing.expectEqual(@as(usize, 0), pool.llts_pool_pending());
 }

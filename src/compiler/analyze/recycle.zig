@@ -383,7 +383,7 @@ const Ctx = struct {
         if (self.state.call_targets.get(@constCast(c.callee)) != null) return false;
         if (c.callee.* == .primary) {
             const p = c.callee.primary;
-            if ((p.kind == .identifier or p.kind == .register) and self.state.functions.contains(p.name)) return false;
+            if ((p.kind == .identifier or p.kind == .register) and self.state.hasFuncExact(p.name)) return false;
         }
         return true;
     }

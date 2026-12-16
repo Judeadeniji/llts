@@ -369,7 +369,7 @@ fn typeCarriesRef(state: *CompilerState, t: ir.Type, depth: u8) bool {
     return switch (ir.peelDefined(t)) {
         .array => |a| a.length == null or typeCarriesRef(state, a.elem.*, depth + 1),
         .ptr => true,
-        .struct_ => |name| structCarriesRef(state, name, depth + 1),
+        .struct_ => |id| structCarriesRef(state, id, depth + 1),
         .tuple => |items| blk: {
             for (items) |item| if (typeCarriesRef(state, item, depth + 1)) break :blk true;
             break :blk false;
@@ -386,9 +386,9 @@ fn typeCarriesRef(state: *CompilerState, t: ir.Type, depth: u8) bool {
     };
 }
 
-fn structCarriesRef(state: *CompilerState, name: []const u8, depth: u8) bool {
+fn structCarriesRef(state: *CompilerState, id: state_mod.DeclId, depth: u8) bool {
     if (depth > 8) return false;
-    const sd = state.structs.get(name) orelse return false;
+    const sd = state.structDefById(id) orelse return false;
     if (sd.field_irs.count() > 0) {
         var it = sd.field_irs.iterator();
         while (it.next()) |entry| {

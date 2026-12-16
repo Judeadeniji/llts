@@ -161,7 +161,7 @@ fn recordClosureParams(state: *state_mod.CompilerState) !void {
 
     var sit = sites.iterator();
     while (sit.next()) |entry| {
-        const def = state.functions.get(entry.key_ptr.*) orelse continue;
+        const def = state.funcDefByName(entry.key_ptr.*) orelse continue;
         if (def.node.* != .function_decl) continue;
         const f = &def.node.function_decl;
         if (f.params.* != .params) continue;
@@ -711,11 +711,35 @@ const Ctx = struct {
         }
     }
 
+    /// True when a parameter's declared type is (or contains) an escaping
+    /// `@task` function type: the callee may keep and invoke the closure
+    /// after returning, so the caller's environment must be immortal.
+    fn annotationIsEscaping(n: ?*const ast.Node) bool {
+        const t = n orelse return false;
+        return switch (t.*) {
+            .func_type => |f| f.is_escaping,
+            .union_type => |u| Ctx.annotationIsEscaping(u.left) or Ctx.annotationIsEscaping(u.right),
+            else => false,
+        };
+    }
+
+    /// True when the binding currently visible under `name` (a local decl or
+    /// a parameter) was declared with an escaping `@task` annotation:
+    /// storing a closure there is a store into an escaping slot.
+    fn bindingAnnotationIsEscaping(ctx: *Ctx, name: []const u8) bool {
+        const entry = ctx.lookup(name) orelse return false;
+        return switch (entry) {
+            .decl => |decl_node| decl_node.* == .declaration and annotationIsEscaping(decl_node.declaration.type_annotation),
+            .param => |param| annotationIsEscaping(param.type_annotation),
+            else => false,
+        };
+    }
+
     /// Does the callee keep the pointer passed at `index`? Unknown callees
     /// (builtins, externs, variadics) are assumed to keep it.
     fn argEscapes(ctx: *Ctx, call_node: *ast.Node, c: ast.Call, index: usize) bool {
         const target = ctx.state.call_targets.get(c.callee) orelse return true;
-        const def = ctx.state.functions.getPtr(target.key) orelse return true;
+        const def = ctx.state.funcDefPtrByName(target.key) orelse return true;
         if (def.is_variadic or def.node.* != .function_decl) return true;
         const f = &def.node.function_decl;
         if (f.params.* != .params) return true;
@@ -736,6 +760,7 @@ const Ctx = struct {
             break :blk vi + offset;
         } else index + offset;
         if (slot >= params.len) return true;
+        if (annotationIsEscaping(params[slot].type_annotation)) return true;
         return ctx.state.escaping_params.contains(&params[slot]);
     }
 
@@ -847,6 +872,11 @@ const Ctx = struct {
                     else => false,
                 };
                 if (stores_into_place) try ctx.noteEscape(asn.right);
+                // Assigning into an existing `@task`-typed local or parameter
+                // is the same store into an escaping slot.
+                if (asn.left.* == .primary and ctx.bindingAnnotationIsEscaping(asn.left.primary.name)) {
+                    try ctx.noteEscape(asn.right);
+                }
             },
             .call => |c| {
                 if (c.inline_asm) |spec| {
@@ -1002,6 +1032,10 @@ const Ctx = struct {
         switch (node.*) {
             .declaration => |d| {
                 try ctx.walkExpr(d.value);
+                // `$t: @task(): void = closure` stores the closure in an
+                // escaping slot: its environment must outlive this frame,
+                // exactly as when passed straight to an escaping parameter.
+                if (annotationIsEscaping(d.type_annotation) or ctx.bindingAnnotationIsEscaping(d.name)) try ctx.noteEscape(d.value);
                 // Insert *after* walking initializer to match runtime scoping.
                 // `getOrPut`: repeated fixpoint rounds must not clear flags.
                 _ = try ctx.state.binding_facts.getOrPut(node);

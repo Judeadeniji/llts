@@ -39,12 +39,26 @@ pub fn isTypeAnnotation(n: ?*const ast.Node) bool {
     return t.* == .primary and t.primary.kind == .identifier and std.mem.eql(u8, t.primary.name, "type");
 }
 
+/// The `sendable` generic constraint (`T: sendable`): a type parameter
+/// whose argument must be sendable across a task/channel boundary,
+/// enforced at instantiation. This is a language type-system constraint —
+/// any package may impose it on its own generics.
+pub fn isSendableAnnotation(n: ?*const ast.Node) bool {
+    const t = n orelse return false;
+    return t.* == .primary and t.primary.kind == .identifier and std.mem.eql(u8, t.primary.name, "sendable");
+}
+
+pub fn paramRequiresSendable(p: ast.Param) bool {
+    return isSendableAnnotation(p.type_annotation);
+}
+
 pub fn returnsType(f: *const ast.FunctionDecl) bool {
     return isTypeAnnotation(f.return_type);
 }
 
 pub fn isTypeParam(p: ast.Param) bool {
-    return isTypeAnnotation(p.type_annotation);
+    // Both `T: type` and the constrained `T: sendable` declare type params.
+    return isTypeAnnotation(p.type_annotation) or isSendableAnnotation(p.type_annotation);
 }
 
 pub fn params(f: *const ast.FunctionDecl) []ast.Param {
@@ -114,12 +128,61 @@ pub fn registerTemplate(state: *CompilerState, node: *ast.Node, struct_name: ?[]
             }
         }
     }
-    try state.templates.put(f.name, node);
+    const tid = try state.funcDeclId(f.name);
+    try state.templates.put(tid, node);
 }
 
-/// Memo key: template name plus the *qualified* type arguments, so same-named
-/// types from different modules never share an instance.
-pub fn memoKey(state: *CompilerState, template_name: []const u8, qualified_args: []const []const u8) ![]const u8 {
+/// Canonical identity of an instantiation (design §4.3): the template
+/// declaration plus one `ir.encodeType` key per argument. Display text never
+/// enters identity — arguments are parsed back to IR types and encoded by
+/// declaration ID (integer value arguments as int literals; the raw fallback
+/// covers displays the parser rejects and is still canonical per display).
+pub fn instanceKeyBytes(state: *CompilerState, template: state_mod.DeclId, qualified_args: []const []const u8) ![]const u8 {
+    var buf: std.ArrayList(u8) = .empty;
+    defer buf.deinit(state.allocator);
+    var tmp: [32]u8 = undefined;
+    try buf.appendSlice(state.allocator, std.fmt.bufPrint(&tmp, "{d};", .{@intFromEnum(template)}) catch unreachable);
+    for (qualified_args) |arg| {
+        var enc: std.ArrayList(u8) = .empty;
+        defer enc.deinit(state.allocator);
+        try encodeTypeArg(state, arg, &enc);
+        try buf.appendSlice(state.allocator, std.fmt.bufPrint(&tmp, "{d}:", .{enc.items.len}) catch unreachable);
+        try buf.appendSlice(state.allocator, enc.items);
+        try buf.appendSlice(state.allocator, ";");
+    }
+    const key = try state.allocator.dupe(u8, buf.items);
+    try state.owned.append(state.allocator, key);
+    return key;
+}
+
+fn encodeTypeArg(state: *CompilerState, arg: []const u8, buf: *std.ArrayList(u8)) !void {
+    if (isIntArgDisplay(arg)) {
+        if (std.fmt.parseInt(i64, arg, 10)) |n| {
+            return ir.encodeType(.{ .int_lit = n }, buf, state.allocator);
+        } else |_| {} // overflow: raw fallback below
+    } else if (from_ast.parseDisplayType(state, state.typeAlloc(), arg, null)) |t| {
+        return ir.encodeType(t, buf, state.allocator);
+    } else |_| {}
+    var tmp: [32]u8 = undefined;
+    try buf.appendSlice(state.allocator, "R");
+    try buf.appendSlice(state.allocator, std.fmt.bufPrint(&tmp, "{d}:", .{arg.len}) catch unreachable);
+    try buf.appendSlice(state.allocator, arg);
+    try buf.appendSlice(state.allocator, ";");
+}
+
+fn isIntArgDisplay(arg: []const u8) bool {
+    if (arg.len == 0) return false;
+    const start: usize = if (arg[0] == '-') 1 else 0;
+    if (start == arg.len) return false;
+    for (arg[start..]) |c| {
+        if (c < '0' or c > '9') return false;
+    }
+    return true;
+}
+
+/// Display/binder key for an instance (`Name(mod::T, 4)`): diagnostics and
+/// the still name-keyed binder maps only — never identity (§4.3).
+fn binderName(state: *CompilerState, template_name: []const u8, qualified_args: []const []const u8) ![]const u8 {
     var buf: std.ArrayList(u8) = .empty;
     defer buf.deinit(state.allocator);
     try buf.appendSlice(state.allocator, template_name);
@@ -129,14 +192,17 @@ pub fn memoKey(state: *CompilerState, template_name: []const u8, qualified_args:
         try buf.appendSlice(state.allocator, a);
     }
     try buf.append(state.allocator, ')');
-    const key = try state.allocator.dupe(u8, buf.items);
-    try state.owned.append(state.allocator, key);
-    return key;
+    const name = try state.allocator.dupe(u8, buf.items);
+    try state.owned.append(state.allocator, name);
+    return name;
 }
 
-/// Readable instance function name (`max(i64)`), suffixed when two distinct
-/// argument lists display alike.
-fn instanceName(state: *CompilerState, template_name: []const u8, clean_args: []const []const u8) ![]const u8 {
+/// Readable instance function name (`max(i64)`). Distinct argument lists can
+/// clean-display alike (`a.lls::T` vs `b.lls::T` both read `T`); the suffix
+/// then derives deterministically from the canonical key bytes — never from
+/// instantiation order — because the function table is name-keyed until
+/// phase D.
+fn instanceName(state: *CompilerState, template_name: []const u8, clean_args: []const []const u8, key_bytes: []const u8) ![]const u8 {
     var buf: std.ArrayList(u8) = .empty;
     defer buf.deinit(state.allocator);
     try buf.appendSlice(state.allocator, template_name);
@@ -147,10 +213,15 @@ fn instanceName(state: *CompilerState, template_name: []const u8, clean_args: []
     }
     try buf.append(state.allocator, ')');
     var name = try state.allocator.dupe(u8, buf.items);
-    var n: u32 = 2;
-    while (state.functions.contains(name)) : (n += 1) {
-        state.allocator.free(name);
-        name = try std.fmt.allocPrint(state.allocator, "{s}#{d}", .{ buf.items, n });
+    if (state.hasFuncExact(name)) {
+        const h = std.hash.Wyhash.hash(0, key_bytes);
+        var attempt: u64 = 0;
+        while (true) {
+            state.allocator.free(name);
+            name = try std.fmt.allocPrint(state.allocator, "{s}#{x:0>8}", .{ buf.items, @as(u32, @truncate(h + attempt)) });
+            if (!state.hasFuncExact(name)) break;
+            attempt += 1;
+        }
     }
     try state.owned.append(state.allocator, name);
     return name;
@@ -200,7 +271,8 @@ fn bindCopyInner(state: *CompilerState, template: *ast.Node, name: []const u8, q
         }
         const underlying = qualified_args[ai];
         ai += 1;
-        try state.typedefs.put(key, .{
+        const tid = try state.typedefDeclId(key);
+        try state.typedefs.put(tid, .{
             .name = key,
             .underlying = underlying,
             .ir = try from_ast.parseDisplayType(state, state.typeAlloc(), underlying, null),
@@ -239,7 +311,8 @@ pub fn registerStructTemplate(state: *CompilerState, node: *ast.Node) Error!void
             );
         }
     }
-    try state.struct_templates.put(s.name, node);
+    const sid = try state.structDeclId(s.name);
+    try state.struct_templates.put(sid, node);
 }
 
 /// Instantiate a generic struct for `qualified_args` and return its key
@@ -255,8 +328,10 @@ pub fn instantiateStruct(
     qualified_args: []const []const u8,
     site: ast.Location,
 ) Error![]const u8 {
-    const name = try memoKey(state, template_name, qualified_args);
-    if (state.structs.contains(name)) return name;
+    const template_id = try state.structDeclId(template_name);
+    const inst_key = try instanceKeyBytes(state, template_id, qualified_args);
+    if (state.instances.get(inst_key)) |rec| return rec.name;
+    const name = try binderName(state, template_name, qualified_args);
 
     const depth = state.instance_depth + 1;
     if (depth > max_depth) {
@@ -266,9 +341,16 @@ pub fn instantiateStruct(
     // Register an empty layout first. A self-referential field (`?*Name(T)`)
     // then resolves to this instance instead of instantiating it forever; the
     // real layout replaces it below.
-    try state.structs.put(name, .{
+    const inst_id = try state.instanceStructId(template_name, name);
+    // Memoize before layout: self-referential fields (`?*Name(T)`) resolve
+    // back to this instance instead of instantiating it forever.
+    try state.instances.put(state.allocator, inst_key, .{ .decl = inst_id, .name = name });
+    try state.structs.put(inst_id, .{
         .name = name,
-        .id = try state.structId(name),
+        .id = inst_id,
+        // Identity of the instantiated declaration is its template; flags and
+        // well-known lang-item status are inherited by this link.
+        .origin = template,
         .size = 0,
         .offsets = std.StringHashMap(i32).init(state.allocator),
         .types = std.StringHashMap([]const u8).init(state.allocator),
@@ -300,7 +382,8 @@ pub fn instantiateStruct(
         }
         const key = try std.fmt.allocPrint(state.allocator, "{s}::{s}", .{ prefix, p.name });
         try state.owned.append(state.allocator, key);
-        try state.typedefs.put(key, .{
+        const tid = try state.typedefDeclId(key);
+        try state.typedefs.put(tid, .{
             .name = key,
             .underlying = arg,
             .ir = try from_ast.parseDisplayType(state, state.typeAlloc(), arg, null),
@@ -330,13 +413,20 @@ pub fn instantiateStruct(
         local_types.substituteLengths(f.body, &lengths);
     }
 
-    try layoutStructInstance(state, env, ta, name, s);
+    try layoutStructInstance(state, env, ta, template_name, name, s);
 
     // Methods: mangled under the instance key, then registered like ordinary
     // methods so typecheck, reachability and the emitter all see them.
-    for (s.methods) |m| {
+    for (s.methods, 0..) |m, method_index| {
         if (m.* != .function_decl) continue;
         const f = &m.function_decl;
+        // The clone keeps a link to the template method declaration so its
+        // declared effect is identifiable by identity after instantiation.
+        if (method_index < template.struct_decl.methods.len and
+            template.struct_decl.methods[method_index].* == .function_decl)
+        {
+            f.origin = template.struct_decl.methods[method_index];
+        }
         // Module structs already carry `<module>::<Type>::<method>`; keep only
         // the method and re-prefix with this instance's key.
         const short = if (std.mem.lastIndexOf(u8, f.name, "::")) |i| f.name[i + 2 ..] else f.name;
@@ -363,13 +453,14 @@ pub fn instantiateStruct(
         local_types.hoistFunction(state, f, f.name) catch |e| return narrow(e);
         compiler_root.registerFunction(state, m) catch |e| return narrow(e);
         // An instance's methods belong to the instance struct.
-        if (state.functions.getPtr(f.name)) |def| def.owner_struct = try state.structId(name);
+        if (state.funcDefPtrByName(f.name)) |def| def.owner_struct = try state.instanceStructId(template_name, name);
         // A method with its own type params is a template (instantiated on call).
-        if (state.templates.contains(f.name)) continue;
+        if (state.hasFuncTemplateExact(f.name)) continue;
         // Lazily checked: typecheck queues an instance method when it sees a
         // call to it, so an unused method that only holds for some element
         // types cannot break the instances that never use it.
-        try state.instance_methods.put(f.name, .{ .name = f.name, .depth = depth, .site = site });
+        const fid = state.funcIdExact(f.name) orelse try state.funcDeclId(f.name);
+        try state.instance_methods.put(fid, .{ .name = f.name, .depth = depth, .site = site });
     }
     return name;
 }
@@ -379,8 +470,8 @@ pub fn instantiateStruct(
 /// method name in the call index would otherwise pull them in as candidates.
 pub fn dropUnusedInstanceMethods(state: *CompilerState) void {
     var it = state.instance_methods.keyIterator();
-    while (it.next()) |name| {
-        if (state.functions.fetchRemove(name.*)) |kv| {
+    while (it.next()) |fid| {
+        if (state.functions.fetchRemove(fid.*)) |kv| {
             var def = kv.value;
             def.calls.deinit();
         }
@@ -392,6 +483,7 @@ fn layoutStructInstance(
     state: *CompilerState,
     env: *typecheck_root.Env,
     ta: ir.TypeAlloc,
+    template_name: []const u8,
     name: []const u8,
     s: *const ast.StructDecl,
 ) Error!void {
@@ -406,7 +498,7 @@ fn layoutStructInstance(
         if (field.type_annotation) |ann| {
             t = typecheck_root.resolveStructFieldType(state, env, ta, ann) catch |e| return narrow(e);
         }
-        const disp = try ir.displayTypeQualifiedAlloc(state.allocator, t);
+        const disp = try ir.displayTypeQualifiedAlloc(state.allocator, &state.decls, t);
         try state.owned.append(state.allocator, disp);
         try type_map.put(field.name, disp);
         try field_irs.put(state.allocator, field.name, t);
@@ -419,8 +511,8 @@ fn layoutStructInstance(
     }
 
     const laid = try layout.layoutFieldsWithState(state, state.allocator, specs.items);
-    const def = state.structs.getPtr(name) orelse return error.CompileError;
-    def.id = try state.structId(name);
+    const def = state.structDefPtrByName(name) orelse return error.CompileError;
+    def.id = try state.instanceStructId(template_name, name);
     def.size = laid.size;
     def.offsets = laid.offsets;
     def.types = type_map;
@@ -438,18 +530,20 @@ pub fn instantiateFunction(
     clean_args: []const []const u8,
     site: ast.Location,
 ) Error![]const u8 {
-    const memo = try memoKey(state, template_name, qualified_args);
-    if (state.instances.get(memo)) |existing| return existing;
+    const template_id = try state.funcDeclId(template_name);
+    const key = try instanceKeyBytes(state, template_id, qualified_args);
+    if (state.instances.get(key)) |rec| return rec.name;
 
     const depth = state.instance_depth + 1;
     if (depth > max_depth) {
-        return compile_errors.compileFailFmt(state, "Generic instantiation too deep (instantiating '{s}')", .{memo});
+        return compile_errors.compileFailFmt(state, "Generic instantiation too deep (instantiating '{s}')", .{cleanName(template_name)});
     }
-    const name = try instanceName(state, template_name, clean_args);
+    const name = try instanceName(state, template_name, clean_args, key);
     const copy = try bindCopy(state, template, name, qualified_args);
     compiler_root.registerFunction(state, copy) catch |e| return narrow(e);
-    try state.instance_fns.put(name, {});
-    try state.instances.put(memo, name);
+    const decl_id = state.funcDeclId(name) catch template_id;
+    try state.instance_fns.put(state.allocator, name, decl_id);
+    try state.instances.put(state.allocator, key, .{ .decl = decl_id, .name = name });
     try state.pending_instances.append(state.allocator, .{ .name = name, .depth = depth, .site = site });
     return name;
 }

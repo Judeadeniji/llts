@@ -1,0 +1,4 @@
+# expect: @spawn expects a task function '() -> void', got 'untyped_int'
+pub @func main() {
+    @spawn(5);
+}

@@ -53,7 +53,7 @@ pub fn analyze(state: *CompilerState) !void {
             // Externs and other non-emitted entries: stay conservative.
             scan.allocates = true;
         }
-        try scans.put(entry.key_ptr.*, scan);
+        try scans.put(state.declName(entry.key_ptr.*), scan);
     }
 
     // Start with direct facts, then raise any function that reaches an
@@ -119,7 +119,7 @@ fn directAllocates(state: *CompilerState, node: *ast.Node, callees: *std.ArrayLi
         .call => |c| {
             const target = state.call_targets.get(node) orelse state.call_targets.get(c.callee);
             if (target) |t| {
-                if (!state.functions.contains(t.key)) return true;
+                if (!state.hasFuncExact(t.key)) return true;
                 callees.append(state.allocator, t.key) catch return true;
             } else {
                 // Native helper, extern, closure value, or unresolved target.

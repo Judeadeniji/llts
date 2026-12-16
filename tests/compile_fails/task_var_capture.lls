@@ -1,0 +1,7 @@
+# expect: escaping task captures a value that is not sendable across a task boundary
+pub @func main() {
+    $x = 1;
+    $p = &x;
+    $t: @task(): void = @func(): void { print(*p); };
+    @spawn(t);
+}

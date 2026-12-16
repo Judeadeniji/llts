@@ -4,7 +4,7 @@ const std = @import("std");
 /// Keep in sync with `src/compiler/intrinsics.zig` and parser `@` forms.
 const compiler_map = std.StaticStringMap(void).initComptime(.{
     // Declarations / control
-    .{ "import", {} }, .{ "const", {} }, .{ "func", {} }, .{ "for", {} }, .{ "if", {} }, .{ "else", {} },
+    .{ "import", {} }, .{ "const", {} }, .{ "func", {} }, .{ "task", {} }, .{ "for", {} }, .{ "if", {} }, .{ "else", {} },
     .{ "switch", {} }, .{ "struct", {} }, .{ "enum", {} }, .{ "error", {} }, .{ "type", {} }, .{ "alias", {} },
     .{ "extern", {} }, .{ "comptime", {} }, .{ "new", {} },
     // Intrinsics (see docs/intrinsics.md)

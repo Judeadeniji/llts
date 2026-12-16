@@ -24,9 +24,10 @@ pub fn compileDeclaration(state: *CompilerState, node: *ast.Node) !void {
     if (loc.line > 0) state.diag_line = loc.line;
     if (loc.column > 0) state.diag_column = loc.column;
     if (loc.path.len > 0) state.diag_path = loc.path;
+    if (loc.path.len > 0) state.module_hint = loc.path;
 
     switch (node.*) {
-        .struct_decl => |*s| try compileStruct(state, s),
+        .struct_decl => |*s| try compileStruct(state, s, node),
         .enum_decl => |*e| try compileEnum(state, e),
         .error_decl => |*e| try compileErrorDecl(state, e),
         .type_decl => |*td| try compileTypeDecl(state, td),
@@ -34,7 +35,7 @@ pub fn compileDeclaration(state: *CompilerState, node: *ast.Node) !void {
     }
 }
 
-pub fn compileStruct(state: *CompilerState, s: *const ast.StructDecl) !void {
+pub fn compileStruct(state: *CompilerState, s: *const ast.StructDecl, origin: ?*ast.Node) !void {
     var type_map = std.StringHashMap([]const u8).init(state.allocator);
     var field_irs: std.StringHashMapUnmanaged(ir.Type) = .{};
     var field_list: std.ArrayList(layout.FieldSpec) = .empty;
@@ -49,9 +50,9 @@ pub fn compileStruct(state: *CompilerState, s: *const ast.StructDecl) !void {
         }
         try type_map.put(field.name, disp);
         const field_ir = if (field.type_annotation) |ann|
-            from_ast.typeFromAst(ann, state, state.typeAlloc()) catch ir.namedType(disp)
+            from_ast.typeFromAst(ann, state, state.typeAlloc()) catch try ir.namedType(&state.decls, disp)
         else
-            ir.namedType(disp);
+            try ir.namedType(&state.decls, disp);
         try field_irs.put(state.allocator, field.name, field_ir);
         try field_list.append(state.allocator, .{ .name = field.name, .type_name = disp });
     }
@@ -64,7 +65,8 @@ pub fn compileStruct(state: *CompilerState, s: *const ast.StructDecl) !void {
         });
     }
     const laid = try layout.layoutFieldsWithState(state, state.allocator, field_list.items);
-    if (state.structs.fetchRemove(s.name)) |kv| {
+    const sid0 = try state.structDeclId(s.name);
+    if (state.structs.fetchRemove(sid0)) |kv| {
         var old = kv.value;
         old.offsets.deinit();
         old.types.deinit();
@@ -72,8 +74,8 @@ pub fn compileStruct(state: *CompilerState, s: *const ast.StructDecl) !void {
         old.field_metadata.deinit(state.allocator);
         if (old.field_names.len > 0) state.allocator.free(old.field_names);
     }
-    const struct_id = try state.structId(s.name);
-    try state.structs.put(s.name, .{
+    const struct_id = sid0;
+    try state.structs.put(struct_id, .{
         .name = s.name,
         // Identity of the declaration — privacy is decided against this, not
         // against the type's (possibly aliased) spelling or its module.
@@ -82,6 +84,7 @@ pub fn compileStruct(state: *CompilerState, s: *const ast.StructDecl) !void {
         .alignment = laid.alignment,
         .is_extern = s.is_extern,
         .abi = s.abi,
+        .origin = origin,
         .offsets = laid.offsets,
         .types = type_map,
         .field_irs = field_irs,
@@ -93,21 +96,26 @@ pub fn compileStruct(state: *CompilerState, s: *const ast.StructDecl) !void {
     for (s.methods) |m| {
         if (m.* != .function_decl) continue;
         if (std.mem.indexOf(u8, m.function_decl.name, "::") != null) {
-            if (state.functions.getPtr(m.function_decl.name)) |def| def.owner_struct = struct_id;
+            if (state.funcDefPtrByName(m.function_decl.name)) |def| def.owner_struct = struct_id;
             continue;
         }
         const q = try std.fmt.allocPrint(state.allocator, "{s}::{s}", .{ s.name, m.function_decl.name });
         try state.owned.append(state.allocator, q);
         // Update pending function registry key
-        if (state.functions.fetchRemove(m.function_decl.name)) |kv| {
+        const old_id = state.funcIdExact(m.function_decl.name);
+        if (old_id) |oid| if (state.functions.fetchRemove(oid)) |kv| {
             var def = kv.value;
             m.function_decl.name = q;
             def.node = m;
             def.owner_struct = struct_id;
-            try state.functions.put(q, def);
+            const qid = try state.funcDeclId(q);
+            try state.functions.put(qid, def);
         } else {
             m.function_decl.name = q;
-            if (state.functions.getPtr(q)) |def| def.owner_struct = struct_id;
+            if (state.funcDefPtrByName(q)) |def| def.owner_struct = struct_id;
+        } else {
+            m.function_decl.name = q;
+            if (state.funcDefPtrByName(q)) |def| def.owner_struct = struct_id;
         }
     }
 }
@@ -163,12 +171,13 @@ pub fn compileEnum(state: *CompilerState, e: *const ast.EnumDecl) !void {
             next += 1;
         }
     }
-    if (state.enums.fetchRemove(e.name)) |kv| {
+    const eid = try state.enumDeclId(e.name);
+    if (state.enums.fetchRemove(eid)) |kv| {
         var old = kv.value;
         old.variants.deinit();
         if (old.string_values) |*sv| sv.deinit();
     }
-    try state.enums.put(e.name, .{
+    try state.enums.put(eid, .{
         .name = e.name,
         .variants = variants,
         .string_values = string_values,
@@ -176,7 +185,7 @@ pub fn compileEnum(state: *CompilerState, e: *const ast.EnumDecl) !void {
 }
 
 pub fn compileErrorDecl(state: *CompilerState, e: *const ast.ErrorDecl) !void {
-    if (state.structs.contains(e.name) or state.enums.contains(e.name) or state.typedefs.contains(e.name)) {
+    if (state.hasStructExact(e.name) or state.hasEnumExact(e.name) or state.hasTypedefExact(e.name)) {
         return compile_errors.compileFailFmt(state, "Type name '{s}' already used", .{e.name});
     }
     var variants = std.StringHashMap([]const u8).init(state.allocator);
@@ -187,21 +196,22 @@ pub fn compileErrorDecl(state: *CompilerState, e: *const ast.ErrorDecl) !void {
         }
         try variants.put(name, e.name);
     }
-    if (state.error_sets.fetchRemove(e.name)) |kv| {
+    const eid = try state.errorSetDeclId(e.name);
+    if (state.error_sets.fetchRemove(eid)) |kv| {
         var old = kv.value;
         old.variants.deinit();
     }
-    try state.error_sets.put(e.name, .{
+    try state.error_sets.put(eid, .{
         .name = e.name,
         .variants = variants,
     });
 }
 
 pub fn compileTypeDecl(state: *CompilerState, td: *const ast.TypeDecl) !void {
-    if (state.structs.contains(td.name) or state.enums.contains(td.name) or state.error_sets.contains(td.name)) {
+    if (state.hasStructExact(td.name) or state.hasEnumExact(td.name) or state.hasErrorSetExact(td.name)) {
         return compile_errors.compileFailFmt(state, "Type name '{s}' already used by a struct, enum, or error set", .{td.name});
     }
-    if (state.typedefs.get(td.name)) |existing| {
+    if (state.typedefDefByName(td.name)) |existing| {
         if (!existing.stub) {
             return compile_errors.compileFailFmt(state, "Duplicate type '{s}'", .{td.name});
         }
@@ -212,7 +222,8 @@ pub fn compileTypeDecl(state: *CompilerState, td: *const ast.TypeDecl) !void {
     const disp = (try from_ast.typeAstToDisplayQualified(td.type_expr, state)) orelse {
         return compile_errors.compileFailFmt(state, "Invalid type expression for '{s}'", .{td.name});
     };
-    try state.typedefs.put(td.name, .{
+    const tid = try state.typedefDeclId(td.name);
+    try state.typedefs.put(tid, .{
         .name = td.name,
         .underlying = disp,
         .ir = try from_ast.typeFromAst(td.type_expr, state, state.typeAlloc()),
@@ -240,7 +251,7 @@ pub fn compileTypeDecl(state: *CompilerState, td: *const ast.TypeDecl) !void {
 }
 
 fn registerShapeLayout(state: *CompilerState, key: []const u8, shape: *const ast.ShapeType) !void {
-    if (state.structs.contains(key)) return;
+    if (state.hasStructExact(key)) return;
     var type_map = std.StringHashMap([]const u8).init(state.allocator);
     var field_irs: std.StringHashMapUnmanaged(ir.Type) = .{};
     var field_list: std.ArrayList(layout.FieldSpec) = .empty;
@@ -253,14 +264,16 @@ fn registerShapeLayout(state: *CompilerState, key: []const u8, shape: *const ast
         }
         try type_map.put(field.name, field_disp);
         const field_ir = if (field.type_annotation) |ann|
-            from_ast.typeFromAst(ann, state, state.typeAlloc()) catch ir.namedType(field_disp)
+            from_ast.typeFromAst(ann, state, state.typeAlloc()) catch try ir.namedType(&state.decls, field_disp)
         else
-            ir.namedType(field_disp);
+            try ir.namedType(&state.decls, field_disp);
         try field_irs.put(state.allocator, field.name, field_ir);
         try field_list.append(state.allocator, .{ .name = field.name, .type_name = field_disp });
     }
     const laid = try layout.layoutFields(state.allocator, field_list.items);
-    try state.structs.put(key, .{
+    const kid = try state.structDeclId(key);
+    try state.structs.put(kid, .{
+        .id = kid,
         .name = key,
         .size = laid.size,
         .offsets = laid.offsets,

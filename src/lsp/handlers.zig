@@ -415,7 +415,7 @@ fn computeHover(ra: std.mem.Allocator, analysis: anytype, target_line: u32, targ
                             var str_val: ?[]const u8 = null;
                             if (cs) |state_ptr| {
                                 const canon_name = from_ast.findEnumKey(state_ptr, site.type_name) orelse site.type_name;
-                                if (state_ptr.enums.get(canon_name)) |ed| {
+                                if (state_ptr.enumDefByName(canon_name)) |ed| {
                                     if (ed.variants.get(site.variant)) |v| val = v;
                                     if (ed.string_values) |*sv| {
                                         if (sv.get(site.variant)) |s| str_val = s;
@@ -466,12 +466,12 @@ fn computeHover(ra: std.mem.Allocator, analysis: anytype, target_line: u32, targ
                         }
                         if (resolved) |resolved_type| {
                             const clean_rt = ir.cleanTypeName(resolved_type);
-                            if (primary_node.* == .member and (state_ptr.enums.contains(resolved_type) or from_ast.findEnumKey(state_ptr, resolved_type) != null) and primary_node.member.property.* == .primary) {
+                            if (primary_node.* == .member and (state_ptr.hasEnumExact(resolved_type) or from_ast.findEnumKey(state_ptr, resolved_type) != null) and primary_node.member.property.* == .primary) {
                                 const canon_name = from_ast.findEnumKey(state_ptr, resolved_type) orelse resolved_type;
                                 const variant_name = primary_node.member.property.primary.name;
                                 var val: i32 = 0;
                                 var str_val: ?[]const u8 = null;
-                                if (state_ptr.enums.get(canon_name)) |ed| {
+                                if (state_ptr.enumDefByName(canon_name)) |ed| {
                                     if (ed.variants.get(variant_name)) |v| val = v;
                                     if (ed.string_values) |*sv| {
                                         if (sv.get(variant_name)) |s| str_val = s;
@@ -482,7 +482,7 @@ fn computeHover(ra: std.mem.Allocator, analysis: anytype, target_line: u32, targ
                                 } else {
                                     type_str = std.fmt.allocPrint(ra, "(@enum {s}) {s} = {d}", .{ clean_rt, variant_name, val }) catch "unknown";
                                 }
-                            } else if (primary_node.* == .member and (state_ptr.error_sets.contains(resolved_type) or from_ast.findErrorSetKey(state_ptr, resolved_type) != null) and primary_node.member.property.* == .primary) {
+                            } else if (primary_node.* == .member and (state_ptr.hasErrorSetExact(resolved_type) or from_ast.findErrorSetKey(state_ptr, resolved_type) != null) and primary_node.member.property.* == .primary) {
                                 const member_name = primary_node.member.property.primary.name;
                                 type_str = std.fmt.allocPrint(ra, "(@error {s}) {s}", .{ clean_rt, member_name }) catch "unknown";
                             } else {

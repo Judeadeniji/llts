@@ -669,7 +669,7 @@ fn evalExprInner(state: *CompilerState, scope: ?*ComptimeScope, n: *ast.Node) an
 
             // Enum variant check: Color.Red
             if (from_ast.resolveEnumName(state, m.object)) |ename| {
-                if (state.enums.get(ename)) |ed| {
+                if (state.enumDefByName(ename)) |ed| {
                     if (ed.variants.get(prop_name)) |tag| {
                         return .{ .enum_variant = .{
                             .enum_name = ename,
@@ -877,7 +877,7 @@ pub fn evalComptimeBlock(state: *CompilerState, parent_scope: ?*ComptimeScope, b
 
                     if (obj_val == .struct_val) {
                         const s = obj_val.struct_val;
-                        if (state.structs.get(s.type_name)) |sd| {
+                        if (state.structDefByName(s.type_name)) |sd| {
                             if (!sd.offsets.contains(prop_name)) {
                                 return compile_errors.compileFailFmt(state, "Field '{s}' does not exist on '{s}'", .{ prop_name, s.type_name });
                             }
@@ -1210,7 +1210,7 @@ pub fn evalComptimeCall(state: *CompilerState, scope: ?*ComptimeScope, call: *co
         fn_name = call.callee.primary.name;
     } else if (call.callee.* == .member and call.callee.member.property.* == .primary) {
         const prop_name = call.callee.member.property.primary.name;
-        if (call.callee.member.object.* == .primary and state.structs.contains(call.callee.member.object.primary.name)) {
+        if (call.callee.member.object.* == .primary and state.hasStructExact(call.callee.member.object.primary.name)) {
             const sname = call.callee.member.object.primary.name;
             fn_name = try std.fmt.allocPrint(state.comptimeAlloc(), "{s}::{s}", .{ sname, prop_name });
         } else {
@@ -1226,7 +1226,7 @@ pub fn evalComptimeCall(state: *CompilerState, scope: ?*ComptimeScope, call: *co
         return null;
     }
 
-    const fn_def = state.functions.get(fn_name) orelse return null;
+    const fn_def = state.funcDefByName(fn_name) orelse return null;
     if (fn_def.node.* != .function_decl) return null;
     const fdecl = fn_def.node.function_decl;
 

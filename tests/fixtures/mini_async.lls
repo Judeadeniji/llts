@@ -1,0 +1,52 @@
+# A third-party async package, built only on language primitives: an
+# `@task` escaping parameter, a `Shared` handle field, and a `sendable`
+# constraint. The compiler knows nothing about this module — no name,
+# path, or declaration identity — yet every capability works exactly as
+# it does for std/concurrency.
+@extern "c" @func llts_pool_spawn(task: @task(): void): void;
+@extern "c" @func llts_pool_scope_wait(): void;
+@extern "c" @func llts_chan_create(elem_size: usize, capacity: usize): *u8;
+@extern "c" @func llts_chan_destroy(ch: *u8): void;
+@extern "c" @func llts_chan_send(ch: *u8, data: *u8): i64;
+@extern "c" @func llts_chan_recv(ch: *u8, out: *u8): i64;
+@extern "c" @func llts_chan_close(ch: *u8): void;
+
+pub @func go(task: @task(): void) {
+    llts_pool_spawn(task);
+}
+
+pub @func wait() {
+    llts_pool_scope_wait();
+}
+
+pub @struct Queue(T: sendable) {
+    pub handle: Shared;
+
+    static @func make(capacity: usize): Queue(T) {
+        $h = llts_chan_create(@as(usize, @sizeOf(T)), capacity);
+        return Queue(T){ handle: @as(Shared, h) };
+    }
+
+    pub @func send(self: *Queue(T), value: T): bool {
+        $buf: [1]T = [value];
+        $bytes = @bytesOf(buf);
+        return llts_chan_send(self.handle, &bytes[0]) != 0;
+    }
+
+    pub @func recv(self: *Queue(T)): ?T {
+        $buf: [1]T = @zeroed([1]T);
+        $bytes = @bytesOf(buf);
+        @if (llts_chan_recv(self.handle, &bytes[0]) != 0) {
+            return buf[0];
+        }
+        return null;
+    }
+
+    pub @func close(self: *Queue(T)) {
+        llts_chan_close(self.handle);
+    }
+
+    pub @func destroy(self: *Queue(T)) {
+        llts_chan_destroy(self.handle);
+    }
+}

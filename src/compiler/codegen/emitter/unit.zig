@@ -98,7 +98,7 @@ pub fn emitEntry(self: *Emitter) !void {
     );
     self.indent = 1;
     try self.writeIndent();
-    const main_t = if (self.state.functions.get("main")) |def| try functionReturnType(self, "main", def) else null;
+    const main_t = if (self.state.funcDefByName("main")) |def| try functionReturnType(self, "main", def) else null;
     if (main_t) |t| {
         if (t.may_error) {
             try self.writer.print("const lls_main_result = {s}(&ctx) catch |err| lls_finish(err);\n", .{try self.fnName("main")});
@@ -261,7 +261,7 @@ pub fn emitFunctions(self: *Emitter) !void {
     }.lessThan);
 
     for (names.items) |name| {
-        const def = self.state.functions.get(name) orelse continue;
+        const def = self.state.funcDefByName(name) orelse continue;
         // Declaration-boundary recovery: an unsupported function is reported
         // and the rest are still emitted (the output is discarded anyway when
         // any diagnostic was recorded).
@@ -475,17 +475,59 @@ pub fn emitCCallbackThunks(self: *Emitter) !void {
 /// global `lls_active_ctx` and the closure through its slot.
 fn emitCCallbackClosureSlots(self: *Emitter) !void {
     for (self.c_callback_slots.items) |slot| {
-        if (slot.async) {
-            const inner = if (std.mem.startsWith(u8, slot.slot_zig, "?")) slot.slot_zig[1..] else slot.slot_zig;
-            try self.writer.print("var {s}: std.ArrayList({s}) = .empty;\n", .{ slot.slot, inner });
+        if (slot.mode == .queue or slot.mode == .persistent) {
+            // Locked storage shared by both escaping modes; only the
+            // container and the trampoline's consumption differ: `.queue`
+            // (spawn) pops one env per invocation, `.persistent` reads the
+            // latest registration without consuming it.
+            if (slot.mode == .queue) {
+                const inner = if (std.mem.startsWith(u8, slot.slot_zig, "?")) slot.slot_zig[1..] else slot.slot_zig;
+                try self.writer.print("var {s}: std.ArrayList({s}) = .empty;\n", .{ slot.slot, inner });
+            } else {
+                try self.writer.print("var {s}: {s} = null;\n", .{ slot.slot, slot.slot_zig });
+            }
             try self.writer.print("var {s}_mtx: std.atomic.Mutex = .unlocked;\n", .{slot.slot});
-            try self.writer.print("fn {s}() callconv(.c) void {{\n", .{slot.tramp});
-            try self.writer.writeAll("    const ctx = rt.test_runner.active_ctx orelse return;\n");
+            // The trampoline must match the C callback signature exactly —
+            // parameterized `@task(X): R` parameters forward their C
+            // arguments (and produce the return value) just like the
+            // synchronous trampoline below; only the storage differs
+            // (locked storage instead of a plain slot).
+            try self.writer.print("fn {s}(", .{slot.tramp});
+            for (slot.params.items, 0..) |p_zig, i| {
+                if (i > 0) try self.writer.writeAll(", ");
+                try self.writer.print("arg_{d}: {s}", .{ i, p_zig });
+            }
+            try self.writer.print(") callconv(.c) {s} {{\n", .{slot.ret_zig});
+            try self.writer.writeAll("    const ctx = rt.test_runner.active_ctx orelse ");
+            const fallback: ?[]const u8 = if (std.mem.eql(u8, slot.ret_zig, "void")) null else try zeroValue(self, slot.ret);
+            if (fallback) |fb| {
+                try self.writer.print("return {s};\n", .{fb});
+            } else {
+                try self.writer.writeAll("return;\n");
+            }
             try self.writer.writeAll("    while (!");
             try self.writer.print("{s}_mtx.tryLock()) std.Thread.yield() catch {{}};\n", .{slot.slot});
-            try self.writer.print("    const cb = if ({s}.items.len > 0) {s}.orderedRemove(0) else null;\n", .{ slot.slot, slot.slot });
+            if (slot.mode == .queue) {
+                try self.writer.print("    const cb = if ({s}.items.len > 0) {s}.orderedRemove(0) else null;\n", .{ slot.slot, slot.slot });
+            } else {
+                try self.writer.print("    const cb = {s};\n", .{slot.slot});
+            }
             try self.writer.print("    {s}_mtx.unlock();\n", .{slot.slot});
-            try self.writer.writeAll("    if (cb) |c| c.call(ctx, c.env) catch {};\n}\n\n");
+            if (fallback) |fb| {
+                try self.writer.writeAll("    if (cb) |c| return c.call(ctx, c.env");
+                for (slot.params.items, 0..) |_, i| {
+                    try self.writer.print(", arg_{d}", .{i});
+                }
+                try self.writer.print(") catch {s};\n", .{fb});
+                try self.writer.print("    return {s};\n", .{fb});
+            } else {
+                try self.writer.writeAll("    if (cb) |c| c.call(ctx, c.env");
+                for (slot.params.items, 0..) |_, i| {
+                    try self.writer.print(", arg_{d}", .{i});
+                }
+                try self.writer.writeAll(") catch {};\n");
+            }
+            try self.writer.writeAll("}\n\n");
             continue;
         }
         try self.writer.print("var {s}: {s} = null;\n", .{ slot.slot, slot.slot_zig });
@@ -522,7 +564,7 @@ fn emitCCallbackClosureSlots(self: *Emitter) !void {
 
 fn emitCCallbackThunk(self: *Emitter, fn_name: []const u8) !void {
     const a = self.arena.allocator();
-    const def = self.state.functions.get(fn_name) orelse return;
+    const def = self.state.funcDefByName(fn_name) orelse return;
     if (def.node.* != .function_decl) return;
     const f = &def.node.function_decl;
     const params = switch (f.params.*) {
@@ -581,7 +623,7 @@ fn emitCCallbackThunk(self: *Emitter, fn_name: []const u8) !void {
 
 fn emitTrampoline(self: *Emitter, fn_name: []const u8) !void {
     const a = self.arena.allocator();
-    const def = self.state.functions.get(fn_name) orelse return;
+    const def = self.state.funcDefByName(fn_name) orelse return;
     if (def.node.* != .function_decl) return;
     const f = &def.node.function_decl;
     const params = switch (f.params.*) {
@@ -595,9 +637,28 @@ fn emitTrampoline(self: *Emitter, fn_name: []const u8) !void {
     var arg_names: std.ArrayList([]const u8) = .empty;
     for (params, 0..) |p, i| {
         var p_vt: ?ValType = null;
-        if (def.param_irs) |pirs| {
-            if (i < pirs.len and !ir.isUnknown(pirs[i])) {
-                p_vt = self.valTypeFor(def.node, pirs[i], "") catch null;
+        if (p.is_rest) {
+            // The rest parameter is absent from `param_irs`; its type is
+            // the slice in `rest_ir` (as in `prepareFunction`), not the
+            // scalar AST annotation. Both the closure ABI and the target
+            // function take the slice.
+            if (def.rest_ir) |rir| {
+                p_vt = self.valTypeFor(def.node, rir, "") catch null;
+            } else if (p.type_annotation) |ann| {
+                const tir = from_ast.typeFromAst(ann, self.state, self.state.typeAlloc()) catch null;
+                if (tir) |t| {
+                    const elem = if (t == .array) t.array.elem.* else t;
+                    if (self.state.typeAlloc().arrayType(elem, null, true)) |sir| {
+                        p_vt = self.valTypeFor(def.node, sir, "") catch null;
+                    } else |_| {}
+                }
+            }
+        }
+        if (p_vt == null) {
+            if (def.param_irs) |pirs| {
+                if (i < pirs.len and !ir.isUnknown(pirs[i])) {
+                    p_vt = self.valTypeFor(def.node, pirs[i], "") catch null;
+                }
             }
         }
         if (p_vt == null) {
@@ -947,11 +1008,11 @@ pub fn prepareFunction(
         if (p.type_annotation) |ann| {
             ir_type = from_ast.typeFromAst(ann, self.state, self.state.typeAlloc()) catch null;
         } else if (i == 0 and method_struct != null and std.mem.eql(u8, p.name, "self")) {
-            const struct_ty: ir.Type = .{ .struct_ = method_struct.? };
+            const struct_ty: ir.Type = .{ .struct_ = try self.state.structDeclId(method_struct.?) };
             ir_type = try self.state.typeAlloc().ptrType(struct_ty);
         }
         if (p.is_rest) {
-            const def_lookup = self.state.functions.get(f.name);
+            const def_lookup = self.state.funcDefByName(f.name);
             if (def_lookup != null and def_lookup.?.rest_ir != null) {
                 ir_type = def_lookup.?.rest_ir;
             } else if (ir_type) |irt| {
@@ -971,14 +1032,14 @@ pub fn prepareFunction(
             display = try std.fmt.allocPrint(a, "*{s}", .{method_struct.?});
         }
         if (p.is_rest and ir_type != null) {
-            display = try ir.displayTypeQualifiedAlloc(a, ir_type.?);
+            display = try ir.displayTypeQualifiedAlloc(a, &self.state.decls, ir_type.?);
         }
         // An optional param (`x?: T`) is `?T` in the body and in the Zig
         // signature, so omitted calls can pass `null`.
         if (p.is_optional and ir_type != null and ir.optionalPayload(ir_type.?) == null) {
             const ta = self.state.typeAlloc();
             ir_type = try ta.unionType(&.{ ir_type.?, ir.TNull });
-            display = try ir.displayTypeQualifiedAlloc(a, ir_type.?);
+            display = try ir.displayTypeQualifiedAlloc(a, &self.state.decls, ir_type.?);
         }
         const vt = try self.valTypeFor(f.params, ir_type, display);
         try self.requireValueType(f.params, vt);

@@ -342,10 +342,11 @@ Rules, in order:
    frame-borrowing provenance → not sendable;
 4. `@const`-backed strings and string literals remain allowed (I8 stopgap).
 
-Rule 2 is what makes `struct Chan(T) { handle: Shared(T) }` structurally sendable
-without any library-specific knowledge. **Interim:** until rule 2 exists,
-`Chan` is recognized through the current type-name check, confined to one
-bootstrap and marked `TODO(phase J)`; it is debt, not the model.
+Rule 2 is what makes `struct Chan(T) { handle: Shared }` structurally sendable
+without any library-specific knowledge. **Implemented (Phase J):** `Shared` is a
+unit language type — a runtime-owned opaque handle, sendable by construction,
+viewable as `*u8` at FFI boundaries (`Shared ⊑ *u8`, never the reverse). The
+interim bootstrap recognition of `Chan` was deleted with it.
 
 ### 4.6 Effects (spawn and transfer)
 
@@ -362,8 +363,13 @@ bootstrap and marked `TODO(phase J)`; it is debt, not the model.
   `send`/`try_send` sendable-checked at the call site because of the *type*, not
   because the method is named `send` (phase J).
 
-**Interim:** `validateSpawnTask` is gated on the current symbol match, and
-`send`/`try_send` on the current name check; both are removed by J.
+**Implemented (Phase J):** every parameter declared `@task(...)` — extern,
+function, method, generic, or function-value — is a task boundary by type:
+its argument's captures are validated at the call site and at every other
+store into an `@task` slot (annotated/rebound declarations, assignments,
+struct fields, returns). `validateSpawnTask` keeps only `@spawn`'s intrinsic
+signature rule (zero params, void return) plus the same capture check. The
+`::send` name check is deleted; `T: sendable` on the channel type does the work.
 
 ### 4.7 Where strings are still allowed
 
@@ -388,7 +394,8 @@ same capabilities as `std`. Concretely: no analysis may know any declaration fro
 **Invariant S.** The compiler knows language *types* and *primitives*. It never
 knows library *declarations*.
 
-Today the coupling is real, not theoretical:
+Today the coupling is real, not theoretical (rows 1–4 describe the pre-J
+state; Phase J fixed all four — row 5, import precedence, remains open):
 
 | Need | Today | Where it breaks |
 |---|---|---|
@@ -432,6 +439,16 @@ current checks remain (`isChannelType`, `isChannelSendMethod`, `symbol ==
 marked `TODO(phase J)` and must not grow; it is debt, not architecture. It may
 not be cited as the way LLTS does sendability, and it must not appear in any new
 analysis.
+
+**Status: (2)–(4) implemented in Phase J; the debt is discharged.** The
+bootstrap and every name-based check above are deleted — `src/compiler`
+contains no reference to `concurrency`, `::send`, or any other package's
+declarations. `@task` (2), `T: sendable` (3), and `Shared` (4) are language
+types; `std/concurrency` is an ordinary consumer (`spawn(task: @task(): void)`,
+`Chan(T: sendable)`, `handle: Shared`), and the third-party parity test
+(`tests/fixtures/mini_async.lls`) exercises the same capabilities from a
+package the compiler knows nothing about. **Open:** (5) — import precedence
+for declared dependencies and the runtime split are still future work.
 
 **Deferred, not rejected:** declaration attributes or a conformance system, as
 sugar over (2)–(4) if the language ever grows traits. They would be *available to
@@ -530,6 +547,10 @@ are follow-ons; I is the guardrail.
    is an ordinary call.
 
 ### Phase J — `std` optional parity (language primitives)
+
+**Status:** items 1–3 implemented (the `registerWellKnownDecls` bootstrap is
+deleted; capabilities come from `@task`, `sendable`, and `Shared`).
+Items 4–5 remain open.
 
 1. **Escaping task type.** A distinct function type (working name
    `@task(): void`) meaning "may be invoked after the call returns". Heap/immortal

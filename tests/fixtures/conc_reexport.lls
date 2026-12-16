@@ -1,0 +1,4 @@
+# Re-export the std concurrency module under a local alias. Semantics must
+# follow the language types (`@task`, `Shared`, `sendable`), not the
+# spelling used by the importer.
+pub @const $conc = @import("concurrency");

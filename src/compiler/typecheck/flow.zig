@@ -641,7 +641,7 @@ fn kindDiscrimFact(
     const ename = resolveVariantEnum(state, variant_node.?) orelse return false;
 
     // Build variant → struct map for the union.
-    const disp = try ir.displayTypeAlloc(ta.allocator, peeled);
+    const disp = try ir.displayTypeQualifiedAlloc(ta.allocator, &state.decls, peeled);
     var info = (try from_ast.discrimVariantMap(state, ta.allocator, disp)) orelse return false;
     defer info.map.deinit();
 
@@ -651,14 +651,14 @@ fn kindDiscrimFact(
     // True edge: subject is the matching struct arm.
     // False edge: remaining arms (if any).
     const true_is_match = if (negated) !eq_on_true else eq_on_true;
-    const match_type: ir.Type = .{ .struct_ = arm_struct };
+    const match_type: ir.Type = .{ .struct_ = try state.structDeclId(arm_struct) };
 
     var remaining: std.ArrayList(ir.Type) = .empty;
     defer remaining.deinit(ta.allocator);
     var it = info.map.iterator();
     while (it.next()) |e| {
         if (!std.mem.eql(u8, e.key_ptr.*, vname)) {
-            try remaining.append(ta.allocator, .{ .struct_ = e.value_ptr.* });
+            try remaining.append(ta.allocator, .{ .struct_ = try state.structDeclId(e.value_ptr.*) });
         }
     }
     const else_type: ?ir.Type = if (remaining.items.len == 0)
@@ -844,16 +844,18 @@ fn inferRhsType(
         .call => |c| {
             if (c.callee.* != .primary) return ir.TUnknown;
             const callee_name = c.callee.primary.name;
-            // `@as(T, v)` → T.
+            // `@as(T, v)` → T. The qualified display round-trips through
+            // `parseDisplayType` without losing `a.Foo` behind a bare
+            // (potentially ambiguous) `Foo` reparse.
             if (std.mem.eql(u8, callee_name, "@as") and c.args.len == 2) {
-                const disp = (from_ast.typeAstToDisplay(c.args[0], null) catch return ir.TUnknown) orelse return ir.TUnknown;
-                return from_ast.parseDisplayType(null, ta, disp, null) catch ir.TUnknown;
+                const disp = (from_ast.typeAstToDisplayQualified(c.args[0], state) catch return ir.TUnknown) orelse return ir.TUnknown;
+                return from_ast.parseDisplayType(state, ta, disp, null) catch ir.TUnknown;
             }
             // Named function → its declared return type.
-            if (state.functions.get(callee_name)) |def| {
+            if (state.funcDefByName(callee_name)) |def| {
                 if (def.return_ir) |t| return t;
                 if (def.return_type) |rt| {
-                    return from_ast.parseDisplayType(null, ta, rt, null) catch ir.TUnknown;
+                    return from_ast.parseDisplayType(state, ta, rt, null) catch ir.TUnknown;
                 }
             }
             return ir.TUnknown;
@@ -863,32 +865,24 @@ fn inferRhsType(
         // `@for (cur != null)` can narrow the loop body.
         .member => |m| {
             if (m.property.* != .primary) return ir.TUnknown;
-            const named = structNameOfType(inferRhsType(state, ta, env, m.object)) orelse return ir.TUnknown;
+            const sid = ir.structIdOf(inferRhsType(state, ta, env, m.object)) orelse return ir.TUnknown;
+            const named = state.declName(sid);
             const sd = from_ast.lookupStruct(state, named) orelse return ir.TUnknown;
             const field_disp = sd.types.get(m.property.primary.name) orelse return ir.TUnknown;
-            return from_ast.parseDisplayType(null, ta, field_disp, null) catch ir.TUnknown;
+            return from_ast.parseDisplayType(state, ta, field_disp, null) catch ir.TUnknown;
         },
         .struct_init => |si| {
             // `User { … }` → `User` (resolveStructName never emits diagnostics).
             if (si.type_expr) |te| {
                 if (from_ast.resolveStructName(state, te)) |sn| {
-                    return .{ .struct_ = sn };
+                    const sid = state.structIdByName(sn) orelse (state.structDeclId(sn) catch return ir.TUnknown);
+                    return .{ .struct_ = sid };
                 }
             }
             return ir.TUnknown;
         },
         else => return ir.TUnknown,
     }
-}
-
-/// Struct name behind `t`, looking through aliases and pointers (`*List` →
-/// `List`): a member access needs the struct, not its pointer.
-fn structNameOfType(t: ir.Type) ?[]const u8 {
-    return switch (ir.peelDefined(t)) {
-        .struct_ => |name| name,
-        .ptr => |elem| structNameOfType(elem.*),
-        else => null,
-    };
 }
 
 /// Per-block dataflow results: the flow env at block entry.
@@ -1061,7 +1055,7 @@ pub fn analyze(
                         if (cur.get(sn)) |subj_t| {
                             const peeled = ir.peelDefined(subj_t);
                             if (peeled == .union_) {
-                                const disp = try ir.displayTypeAlloc(ta.allocator, peeled);
+                                const disp = try ir.displayTypeQualifiedAlloc(ta.allocator, &state.decls, peeled);
                                 if (try from_ast.discrimVariantMap(state, ta.allocator, disp)) |found| {
                                     var info = found;
                                     defer info.map.deinit();
@@ -1073,7 +1067,7 @@ pub fn analyze(
                                         var it = info.map.iterator();
                                         while (it.next()) |e| {
                                             if (!covered.contains(e.key_ptr.*)) {
-                                                try remaining.append(ta.allocator, .{ .struct_ = e.value_ptr.* });
+                                                try remaining.append(ta.allocator, .{ .struct_ = try state.structDeclId(e.value_ptr.*) });
                                             }
                                         }
                                         if (remaining.items.len == 1) {
@@ -1085,7 +1079,7 @@ pub fn analyze(
                                         if (resolveVariantName(arm.patterns[0])) |vn| {
                                             try covered.put(vn, {});
                                             if (info.map.get(vn)) |sname| {
-                                                try arm_env.put(sn, .{ .struct_ = sname });
+                                                try arm_env.put(sn, .{ .struct_ = try state.structDeclId(sname) });
                                             }
                                         }
                                     }

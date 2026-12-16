@@ -81,6 +81,12 @@ fn runNativeSourceWithArgs(
     var tmp_path_buf: [160]u8 = undefined;
     const tmp_path = try std.fmt.bufPrint(&tmp_path_buf, "/tmp/llts_native_test_{x}.lls", .{rand_id});
 
+    // Several fixtures address files under `.tmpdir/` relative to the
+    // repo-root cwd. `zig build test` runs this binary concurrently with
+    // the suite binary (which creates `.tmpdir` as a side effect), so the
+    // directory must not depend on that race — create it here, idempotently.
+    try support.makePath(".tmpdir");
+
     try support.writeFileAbsolute(tmp_path, source);
     defer support.deleteFileAbsolute(tmp_path);
 
@@ -110,6 +116,8 @@ fn runNativeSourceWithArgs(
 const NativeFileResult = support.RunResult;
 
 fn runNativeFile(allocator: std.mem.Allocator, path: []const u8) !NativeFileResult {
+    // Fixtures use `.tmpdir/`-relative paths; see runNativeSourceWithArgs.
+    try support.makePath(".tmpdir");
     return support.run(allocator, &.{ "zig-out/bin/llts", "run", path });
 }
 
@@ -3827,4 +3835,147 @@ test "native execution: std/process args, env, and exit" {
         "len= 3\narg1= alpha\narg2= beta\nprogram= 1\nenv= set-by-test\nfallback= dflt\nunset\npast\n",
         res.stdout,
     );
+}
+
+test "native execution: @spawn accepts a named task function" {
+    const allocator = std.testing.allocator;
+    const src =
+        \\@const $conc = @import("concurrency");
+        \\
+        \\@func task() {
+        \\    print("task");
+        \\}
+        \\
+        \\pub @func main() {
+        \\    @spawn(task);
+        \\    conc.scope_wait();
+        \\    print("done");
+        \\}
+    ;
+    try expectNativeStdout(allocator, src, "task\ndone\n");
+}
+
+test "native execution: spawning helper in a loop keeps per-iteration captures" {
+    const allocator = std.testing.allocator;
+    // `work` spawns a closure that captures `x`. The emitter must not rewind
+    // the loop's immortal arena: every task's environment has to stay distinct
+    // even though the call to `work` itself returns before the task runs.
+    const src =
+        \\@const $conc = @import("concurrency");
+        \\
+        \\@func work(x: i64, ch: conc.Chan(i64)) {
+        \\    conc.spawn(@func(): void {
+        \\        _ = ch.send(x);
+        \\    });
+        \\}
+        \\
+        \\pub @func main() {
+        \\    $ch = conc.Chan(i64).make(8);
+        \\    @for (0..5) |i| {
+        \\        work(i, ch);
+        \\    }
+        \\    $sum = 0;
+        \\    @for (0..5) |_| {
+        \\        @if (ch.recv()) |v| {
+        \\            sum = sum + v;
+        \\        }
+        \\    }
+        \\    print(sum);
+        \\    conc.scope_wait();
+        \\    ch.close();
+        \\}
+    ;
+    try expectNativeStdout(allocator, src, "10\n");
+}
+
+test "native execution: concurrency alias/re-export keeps @sendable and spawn checks" {
+    const allocator = std.testing.allocator;
+    const src =
+        \\@const $w = @import("tests/fixtures/conc_reexport");
+        \\
+        \\@struct Handle { pub raw: *u8; }
+        \\
+        \\pub @func main() {
+        \\    @if (@sendable(w.conc.Chan(i64))) { print("chan-sendable"); } @else { print("chan-bad"); }
+        \\    @if (@sendable(Handle)) { print("handle-sendable"); } @else { print("handle-bad"); }
+        \\    $ch = w.conc.Chan(i64).make(1);
+        \\    w.conc.spawn(@func(): void {
+        \\        _ = ch.send(7);
+        \\    });
+        \\    w.conc.scope_wait();
+        \\    @if (ch.recv()) |v| { print(v); }
+        \\    ch.destroy();
+        \\}
+    ;
+    try expectNativeStdout(allocator, src, "chan-sendable\nhandle-bad\n7\n");
+}
+
+test "native execution: @task-annotated variable forwards to @spawn" {
+    const allocator = std.testing.allocator;
+    // A closure stored in an `@task`-typed variable must get an immortal
+    // environment (not just validation): forwarding it to `@spawn` after
+    // the creating frame's locals are gone still reads the capture.
+    const src =
+        \\@const $conc = @import("concurrency");
+        \\
+        \\pub @func main() {
+        \\    $x = 41;
+        \\    $t: @task(): void = @func(): void { print(x + 1); };
+        \\    @spawn(t);
+        \\    conc.scope_wait();
+        \\    print("done");
+        \\}
+    ;
+    try expectNativeStdout(allocator, src, "42\ndone\n");
+}
+
+test "native execution: third-party async package on language primitives only" {
+    const allocator = std.testing.allocator;
+    // `mini_async` is a user package: an `@task`-typed `go`, a `Queue` with a
+    // `Shared` handle and a `T: sendable` constraint. It never imports
+    // std/concurrency, and the compiler recognizes none of its declarations —
+    // every capability comes from the language types.
+    const src =
+        \\@const $mini = @import("tests/fixtures/mini_async");
+        \\
+        \\pub @func main() {
+        \\    print(@sendable(mini.Queue(i64)));
+        \\    $q = mini.Queue(i64).make(1);
+        \\    $x = 41;
+        \\    mini.go(@func(): void {
+        \\        _ = q.send(x + 1);
+        \\    });
+        \\    mini.wait();
+        \\    @if (q.recv()) |v| { print(v); }
+        \\    q.close();
+        \\    q.destroy();
+        \\}
+    ;
+    try expectNativeStdout(allocator, src, "1\n42\n");
+}
+
+test "native execution: @sendable accepts u1/bool and rejects pointers and slices" {
+    const allocator = std.testing.allocator;
+    const src =
+        \\@struct S { pub b: bool; pub n: i64; }
+        \\
+        \\@const $text = "const-text";
+        \\
+        \\pub @func main() {
+        \\    print(@sendable(i64));
+        \\    print(@sendable(bool));
+        \\    print(@sendable(u1));
+        \\    print(@sendable(S));
+        \\    $x = 1;
+        \\    $p = &x;
+        \\    @if (@sendable(@typeOf(p))) { print("ptr-yes"); } @else { print("ptr-no"); }
+        \\    $s: []i64 = [1, 2];
+        \\    @if (@sendable(@typeOf(s))) { print("slice-yes"); } @else { print("slice-no"); }
+        \\    print(@sendable("literal"));
+        \\    print(@sendable(text));
+        \\    $runtime: string = "runtime";
+        \\    @if (@sendable(runtime)) { print("str-yes"); } @else { print("str-no"); }
+        \\}
+    ;
+    try expectNativeStdout(allocator, src, "1\n1\n1\n1\nptr-no\nslice-no\n1\n1\nstr-no\n");
 }

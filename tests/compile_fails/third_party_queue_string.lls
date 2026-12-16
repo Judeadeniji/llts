@@ -1,0 +1,7 @@
+# expect: must be sendable
+@const $mini = @import("tests/fixtures/mini_async");
+
+pub @func main() {
+    $q = mini.Queue(string).make(1);
+    _ = q;
+}

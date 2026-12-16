@@ -1,5 +1,8 @@
 const std = @import("std");
 const ast = @import("../ast/root.zig");
+pub const decls_mod = @import("decls.zig");
+pub const DeclId = decls_mod.DeclId;
+pub const DeclKind = decls_mod.DeclKind;
 pub const const_eval = @import("const_eval.zig");
 pub const ConstValue = const_eval.ConstValue;
 const layout = @import("layout.zig");
@@ -30,6 +33,13 @@ pub const ExternParam = struct {
     ctype: CType,
 };
 
+/// Compiler-registered builtin extern backing the `@spawn` intrinsic. It is a
+/// language primitive, not a library declaration: `@spawn` lowers to it
+/// directly, so spawning works with no imports and no `std`. The link symbol is
+/// the runtime's fixed spawn entry.
+pub const builtin_spawn_name = "__llts_spawn";
+pub const builtin_spawn_symbol = "llts_pool_spawn";
+
 pub const ExternInfo = struct {
     /// Module-qualified source name.
     source_name: []const u8,
@@ -48,6 +58,27 @@ pub const ExternInfo = struct {
     /// The `extern_decl` statement, retained for emitter diagnostics and type mapping.
     node: *ast.Node,
 };
+
+/// True when a C parameter type is an escaping task function (`@task(...)`
+/// or `?@task(...)`): the callee may invoke it after the call returns, so
+/// its captures must be sendable and its environment must outlive the call.
+/// This is the *only* task-effect signal — derived from the declared type,
+/// never from a declaration's name or identity.
+pub fn ctypeIsEscapingTask(ct: CType) bool {
+    return switch (ct) {
+        .func_ptr => |t| ir.isEscapingFunc(t),
+        .optional_func_ptr => |t| ir.isEscapingFunc(t),
+        else => false,
+    };
+}
+
+/// True when any parameter of `ext` has an escaping task type.
+pub fn externHasEscapingTaskParam(ext: ExternInfo) bool {
+    for (ext.params) |p| {
+        if (ctypeIsEscapingTask(p.ctype)) return true;
+    }
+    return false;
+}
 
 pub fn cTypeEquals(a: CType, b: CType) bool {
     if (std.meta.activeTag(a) != std.meta.activeTag(b)) return false;
@@ -129,6 +160,77 @@ pub const PendingInstance = struct {
     site: ast.Location,
 };
 
+/// Canonical identity of one generic instantiation (design §4.3): the
+/// template declaration plus one `ir.encodeType` key per type argument.
+/// Serialized to bytes for hashing; full bytes are retained and compared, so
+/// a hash collision cannot alias two instantiations.
+pub const InstanceKey = struct {
+    template: DeclId,
+    args: []const []const u8,
+};
+
+/// What an instantiation produced. `name` is the binder/display key
+/// (name-keyed maps until phase D); `decl` is the identity semantic
+/// decisions follow. `result_ir` carries type-function results.
+pub const InstanceRecord = struct {
+    decl: DeclId,
+    name: []const u8,
+    result_ir: ?ir.Type = null,
+};
+
+/// Declaration kinds that live in a module namespace (phase D). Templates
+/// share the namespace entry of their instantiated kind (a generic struct
+/// template is found where its instances would be), and externs get their
+/// own map so a function and an extern never alias.
+pub const NamespaceKind = enum { struct_t, enum_t, error_set_t, typedef_t, func, extern_fn };
+
+/// One module's namespace: short (unqualified) name -> declaration identity
+/// (design phase D). Scope resolution is the writing module's namespace ->
+/// the entry module (prelude) -> a program-wide unique candidate. Multiple
+/// candidates are an ambiguity error, never a tie-break by module prefix
+/// or registration order.
+pub const Namespace = struct {
+    module: []const u8,
+    module_id: DeclId,
+    structs: std.StringHashMap(DeclId),
+    enums: std.StringHashMap(DeclId),
+    error_sets: std.StringHashMap(DeclId),
+    typedefs: std.StringHashMap(DeclId),
+    funcs: std.StringHashMap(DeclId),
+    externs: std.StringHashMap(DeclId),
+
+    pub fn mapFor(self: *Namespace, kind: NamespaceKind) *std.StringHashMap(DeclId) {
+        return switch (kind) {
+            .struct_t => &self.structs,
+            .enum_t => &self.enums,
+            .error_set_t => &self.error_sets,
+            .typedef_t => &self.typedefs,
+            .func => &self.funcs,
+            .extern_fn => &self.externs,
+        };
+    }
+
+    pub fn mapForConst(self: *const Namespace, kind: NamespaceKind) *const std.StringHashMap(DeclId) {
+        return switch (kind) {
+            .struct_t => &self.structs,
+            .enum_t => &self.enums,
+            .error_set_t => &self.error_sets,
+            .typedef_t => &self.typedefs,
+            .func => &self.funcs,
+            .extern_fn => &self.externs,
+        };
+    }
+
+    pub fn deinit(self: *Namespace) void {
+        self.structs.deinit();
+        self.enums.deinit();
+        self.error_sets.deinit();
+        self.typedefs.deinit();
+        self.funcs.deinit();
+        self.externs.deinit();
+    }
+};
+
 pub const FieldMetadata = struct {
     is_public: bool = false,
     is_readonly: bool = false,
@@ -137,12 +239,17 @@ pub const FieldMetadata = struct {
 
 /// Dense identity for a struct declaration. Field and method privacy is
 /// struct-scoped: a non-`pub` member belongs to this id, not to a module.
-pub const StructId = enum(u32) { _ };
+/// `StructId` is `DeclId`: one identity currency for every declaration
+/// (design: docs/design/declaration-identity.md §4.1).
+pub const StructId = DeclId;
 
 pub const StructDef = struct {
     name: []const u8,
     /// Identity of the declaration; stable across re-layouts and re-parses.
     id: ?StructId = null,
+    /// Source declaration node. Generic instances point at their template, so
+    /// declaration identity survives instantiation without a name lookup.
+    origin: ?*ast.Node = null,
     size: i32,
     /// Maximum natural field alignment for ABI layout; default 1.
     alignment: i32 = 1,
@@ -265,41 +372,46 @@ pub const CompilerState = struct {
     sources: std.ArrayList(SourceFile) = .empty,
     /// Names exported from imported modules, keyed by qualified spelling.
     exports: std.StringHashMap(void),
-    functions: std.StringHashMap(FunctionDef),
-    structs: std.StringHashMap(StructDef),
-    /// Struct name → identity, stable across re-layouts and re-parses.
-    struct_ids: std.StringHashMapUnmanaged(StructId) = .{},
+    functions: std.AutoHashMap(DeclId, FunctionDef),
+    structs: std.AutoHashMap(DeclId, StructDef),
+    /// Declaration identity table. Populated by registration sites;
+    /// name-keyed maps above remain as binders during the migration to
+    /// ID-keyed tables (phases B–D).
+    decls: decls_mod.DeclTable,
     /// Declaration site of each named struct, keyed like `structs`, so
     /// diagnostics can point at where the fields were declared.
-    struct_nodes: std.StringHashMap(*ast.Node),
-    unions: std.StringHashMap(UnionDef),
-    enums: std.StringHashMap(EnumDef),
-    error_sets: std.StringHashMap(ErrorSetDef),
-    typedefs: std.StringHashMap(TypeDef),
+    struct_nodes: std.AutoHashMap(DeclId, *ast.Node),
+    unions: std.AutoHashMap(DeclId, UnionDef),
+    enums: std.AutoHashMap(DeclId, EnumDef),
+    error_sets: std.AutoHashMap(DeclId, ErrorSetDef),
+    typedefs: std.AutoHashMap(DeclId, TypeDef),
     /// `@type` / `@alias` declared inside a function body. Registered ahead of
     /// typecheck under a function-scoped key (see `local_types.zig`), so the
     /// statement itself compiles to nothing.
     local_type_decls: std.AutoHashMap(*const ast.TypeDecl, void),
     /// Functions with a `type` param or `: type` return (see `generics.zig`).
     /// Never typechecked or emitted; only their instances are.
-    templates: std.StringHashMap(*ast.Node),
+    templates: std.AutoHashMap(DeclId, *ast.Node),
     /// Generic struct declarations (`@struct Name(T: type)`), keyed by their
     /// (possibly module-qualified) name. Never laid out or emitted; each
     /// distinct argument list instantiates one entry of `structs`.
-    struct_templates: std.StringHashMap(*ast.Node),
-    /// `template(qualified type args)` → type display (type functions) or
-    /// instance function name (generic functions).
-    instances: std.StringHashMap([]const u8),
-    /// Canonical IR for type-function results (keyed like `instances`).
-    instance_type_irs: std.StringHashMap(ir.Type),
-    /// Generic function instances registered in `functions`.
-    instance_fns: std.StringHashMap(void),
+    struct_templates: std.AutoHashMap(DeclId, *ast.Node),
+    /// Instantiation identity (§4.3): canonical `InstanceKey` bytes →
+    /// instance record. Never keyed by display text.
+    instances: std.StringHashMapUnmanaged(InstanceRecord),
+    /// Generic function instances registered in `functions`: name → DeclId.
+    instance_fns: std.StringHashMapUnmanaged(DeclId),
     /// Call to a generic function → its instance.
     generic_calls: std.AutoHashMap(*ast.Node, GenericCall),
-    /// Bare name → every `Type::name` / `module::name` function key. Built once
+    /// Bare name → every `Type::name` / `module::name` function declaration.
+    /// Built once
     /// before the call-graph walk so unqualified edges resolve in O(matches)
     /// instead of rescanning the whole function table per edge.
-    method_index: std.StringHashMap(std.ArrayList([]const u8)),
+    method_index: std.StringHashMap(std.ArrayList(DeclId)),
+    /// Per-module namespaces (phase D): module key -> short-name -> DeclId.
+    /// Built by `buildNamespaces` after registration; the binder maps above
+    /// stay as the storage the namespaces index into.
+    namespaces: std.StringHashMap(Namespace),
     /// Instances created during typecheck, checked before typecheck ends.
     pending_instances: std.ArrayList(PendingInstance) = .empty,
     /// Methods of generic struct instances that exist but have not been called.
@@ -307,7 +419,7 @@ pub const CompilerState = struct {
     /// typechecked (and emitted) once something actually calls them — a method
     /// that does not hold for every element type must not break unrelated uses
     /// of the instance (`@sizeOf(Name(u8, 4))` must not typecheck `sum`).
-    instance_methods: std.StringHashMap(PendingInstance) = undefined,
+    instance_methods: std.AutoHashMap(DeclId, PendingInstance) = undefined,
     /// Instantiation nesting of the code being checked (0 = not in an instance).
     instance_depth: u32 = 0,
     /// Typecheck only functions reachable from `main` / exported top-level code.
@@ -336,9 +448,9 @@ pub const CompilerState = struct {
     comptime_node_values: std.AutoHashMap(*ast.Node, const_eval.ConstValue),
     native_globals: std.StringHashMap(void),
     /// Native `@extern` declarations keyed by module-qualified source name.
-    externs: std.StringHashMap(ExternInfo),
+    externs: std.AutoHashMap(DeclId, ExternInfo),
     /// Extern call nodes → qualified extern name, filled by typecheck.
-    extern_calls: std.AutoHashMap(*ast.Node, []const u8),
+    extern_calls: std.AutoHashMap(*ast.Node, DeclId),
     owned: std.ArrayList([]const u8) = .empty,
     /// Loaded `llts.mod` manifests for bare `@import` resolution.
     packages: package_mod.Cache,
@@ -407,6 +519,11 @@ pub const CompilerState = struct {
     /// the allocation-facts pass and consumed by the native emitter's
     /// loop-watermark gate.
     alloc_facts: std.StringHashMap(bool),
+    /// Function name → true when the function may spawn a task, directly or
+    /// through any resolved callee. A loop that calls such a function must not
+    /// rewind its immortal arena: the spawned closure environment can outlive
+    /// the iteration even though the call itself returns normally.
+    spawn_facts: std.StringHashMap(bool),
     /// Mutation/read facts per local declaration, populated by the
     /// binding-facts analysis pass and consumed by the native emitter.
     binding_facts: std.AutoHashMap(*ast.Node, BindingFacts),
@@ -543,23 +660,598 @@ pub const CompilerState = struct {
     /// have no LLTS body to typecheck, reach, or emit.
     pub fn isNativeCallable(self: *const CompilerState, name: []const u8) bool {
         if (self.native_globals.contains(name)) return true;
-        const ext = self.externs.get(name) orelse return false;
+        const ext = self.externDefByName(name) orelse return false;
         return ext.kind == .func;
     }
 
     /// True when `name` is a native extern data symbol.
     pub fn isExternData(self: *const CompilerState, name: []const u8) bool {
-        const ext = self.externs.get(name) orelse return false;
+        const ext = self.externDefByName(name) orelse return false;
         return ext.kind == .data;
     }
 
-    /// Intern the identity of the struct declared under `name`. Never parsed
-    /// out of a type spelling: the declaration sites are the only callers.
-    pub fn structId(self: *CompilerState, name: []const u8) std.mem.Allocator.Error!StructId {
-        if (self.struct_ids.get(name)) |id| return id;
-        const id: StructId = @fromBackingInt(@intCast(@as(u32, @intCast(self.struct_ids.count()))));
-        try self.struct_ids.put(self.allocator, name, id);
+    /// Identity of the declaration `(kind, name)`, interned on first sight.
+    /// Registration/binding sites only — analyses must not mint identities
+    /// from spellings they merely encounter (see `structDeclId` below and
+    /// the def-aware `structIdByName` for resolution sites).
+    pub fn declIdFor(self: *CompilerState, kind: DeclKind, name: []const u8) !DeclId {
+        return self.decls.intern(kind, name, null);
+    }
+
+    pub fn structDeclId(self: *CompilerState, name: []const u8) !DeclId {
+        // Prefer existing .struct_instance (instantiated generic) over .struct_t,
+        // ensuring one canonical id per binder name.
+        if (self.decls.lookup(.struct_instance, name)) |id| return id;
+        if (self.decls.lookup(.struct_t, name)) |id| return id;
+        return self.decls.intern(.struct_t, name, null);
+    }
+
+    pub fn enumDeclId(self: *CompilerState, name: []const u8) !DeclId {
+        return self.decls.intern(.enum_t, name, null);
+    }
+
+    pub fn typedefDeclId(self: *CompilerState, name: []const u8) !DeclId {
+        return self.decls.intern(.typedef_t, name, null);
+    }
+
+    pub fn errorSetDeclId(self: *CompilerState, name: []const u8) !DeclId {
+        return self.decls.intern(.error_set_t, name, null);
+    }
+
+    pub fn unionDeclId(self: *CompilerState, name: []const u8) !DeclId {
+        return self.decls.intern(.union_t, name, null);
+    }
+
+    pub fn funcDeclId(self: *CompilerState, name: []const u8) !DeclId {
+        return self.decls.intern(.func, name, null);
+    }
+
+    pub fn externDeclId(self: *CompilerState, name: []const u8) !DeclId {
+        return self.decls.intern(.extern_fn, name, null);
+    }
+
+    /// Identity of a generic struct instance, linked to its template so
+    /// capability lookup can follow `decl.template`.
+    pub fn instanceStructId(self: *CompilerState, template_name: []const u8, instance_name: []const u8) !DeclId {
+        const tmpl = try self.structDeclId(template_name);
+        const id = try self.decls.intern(.struct_instance, instance_name, null);
+        self.decls.setTemplate(id, tmpl);
         return id;
+    }
+
+    /// Identity of an enum variant. The variant's display name is
+    /// `"<Enum>.<Variant>"`, parented on the enum declaration.
+    pub fn enumVariantDeclId(self: *CompilerState, enum_name: []const u8, variant: []const u8) !DeclId {
+        const enm = try self.enumDeclId(enum_name);
+        return self.variantDeclId(.enum_variant, enm, variant);
+    }
+
+    pub fn errorVariantDeclId(self: *CompilerState, set_name: []const u8, variant: []const u8) !DeclId {
+        const set = try self.errorSetDeclId(set_name);
+        return self.variantDeclId(.error_variant, set, variant);
+    }
+
+    fn variantDeclId(self: *CompilerState, kind: DeclKind, parent: DeclId, variant: []const u8) !DeclId {
+        const key = try std.fmt.allocPrint(self.allocator, "{s}.{s}", .{ self.decls.displayName(parent), variant });
+        if (self.decls.lookup(kind, key)) |id| {
+            self.allocator.free(key);
+            return id;
+        }
+        const id = try self.decls.intern(kind, key, null);
+        self.decls.setParent(id, parent);
+        try self.owned.append(self.allocator, key);
+        return id;
+    }
+
+    // ── ID-keyed accessors (phase B two-hop through the binder maps) ──
+
+    pub fn structDefById(self: *CompilerState, id: DeclId) ?*StructDef {
+        return self.structs.getPtr(id);
+    }
+
+    // ── Binder resolution for structs (phase D.5; see error sets) ──
+    // Instances share this storage under `.struct_instance` identities.
+
+    pub fn structIdExact(self: *const CompilerState, name: []const u8) ?DeclId {
+        // A def-less `.struct_t` twin can exist under an instance's name
+        // (`ir.namedType` interns `.struct_t` for any nominal spelling, e.g.
+        // a `Group(K, V)` display probed before instantiation). Prefer the
+        // kind that actually carries a StructDef; never let the twin shadow
+        // the registered instance.
+        if (self.decls.lookup(.struct_instance, name)) |id| {
+            if (self.structs.contains(id)) return id;
+        }
+        if (self.decls.lookup(.struct_t, name)) |id| {
+            if (self.structs.contains(id)) return id;
+        }
+        return null;
+    }
+
+    pub fn hasStructExact(self: *const CompilerState, name: []const u8) bool {
+        return self.structIdExact(name) != null;
+    }
+
+    pub fn structIdByName(self: *const CompilerState, name: []const u8) ?DeclId {
+        if (self.structIdExact(name)) |id| return id;
+        return switch (self.resolveScoped(.struct_t, name, self.currentModuleKey())) {
+            .found => |id| if (self.structs.contains(id)) id else null,
+            else => null,
+        };
+    }
+
+    pub fn structDefByName(self: *const CompilerState, name: []const u8) ?StructDef {
+        const id = self.structIdByName(name) orelse return null;
+        return self.structs.get(id);
+    }
+
+    pub fn structDefPtrByName(self: *const CompilerState, name: []const u8) ?*StructDef {
+        const id = self.structIdExact(name) orelse return null;
+        return @constCast(self).structs.getPtr(id);
+    }
+
+    pub fn funcDefById(self: *CompilerState, id: DeclId) ?*FunctionDef {
+        return self.functions.getPtr(id);
+    }
+
+    // ── Binder resolution for functions (phase D.5; see error sets) ──
+
+    pub fn funcIdExact(self: *const CompilerState, name: []const u8) ?DeclId {
+        const id = self.decls.lookup(.func, name) orelse return null;
+        return if (self.functions.contains(id)) id else null;
+    }
+
+    pub fn hasFuncExact(self: *const CompilerState, name: []const u8) bool {
+        return self.funcIdExact(name) != null;
+    }
+
+    pub fn funcIdByName(self: *const CompilerState, name: []const u8) ?DeclId {
+        if (self.funcIdExact(name)) |id| return id;
+        return switch (self.resolveScoped(.func, name, self.currentModuleKey())) {
+            .found => |id| if (self.functions.contains(id)) id else null,
+            else => null,
+        };
+    }
+
+    pub fn funcDefByName(self: *const CompilerState, name: []const u8) ?FunctionDef {
+        const id = self.funcIdByName(name) orelse return null;
+        return self.functions.get(id);
+    }
+
+    pub fn funcDefPtrByName(self: *const CompilerState, name: []const u8) ?*FunctionDef {
+        const id = self.funcIdExact(name) orelse return null;
+        return @constCast(self).functions.getPtr(id);
+    }
+
+    // ── Binder resolution for externs (phase D.5; see error sets) ──
+    // Function externs carry `.extern_fn` identities, data externs
+    // `.extern_data`; both live in the `.extern_fn` namespace kind.
+
+    pub fn externIdExact(self: *const CompilerState, name: []const u8) ?DeclId {
+        const id = self.decls.lookup(.extern_fn, name) orelse
+            self.decls.lookup(.extern_data, name) orelse return null;
+        return if (self.externs.contains(id)) id else null;
+    }
+
+    pub fn hasExternExact(self: *const CompilerState, name: []const u8) bool {
+        return self.externIdExact(name) != null;
+    }
+
+    pub fn externIdByName(self: *const CompilerState, name: []const u8) ?DeclId {
+        if (self.externIdExact(name)) |id| return id;
+        return switch (self.resolveScoped(.extern_fn, name, self.currentModuleKey())) {
+            .found => |id| if (self.externs.contains(id)) id else null,
+            else => null,
+        };
+    }
+
+    pub fn externDefByName(self: *const CompilerState, name: []const u8) ?ExternInfo {
+        const id = self.externIdByName(name) orelse return null;
+        return self.externs.get(id);
+    }
+
+    pub fn externDefPtrByName(self: *const CompilerState, name: []const u8) ?*ExternInfo {
+        const id = self.externIdExact(name) orelse return null;
+        return @constCast(self).externs.getPtr(id);
+    }
+
+    // ── Binder resolution for template/node registries (phase D.5) ──
+
+    pub fn hasStructTemplateExact(self: *const CompilerState, name: []const u8) bool {
+        const id = self.decls.lookup(.struct_t, name) orelse return false;
+        return self.struct_templates.contains(id);
+    }
+
+    pub fn structTemplateNodeByName(self: *const CompilerState, name: []const u8) ?*ast.Node {
+        if (self.decls.lookup(.struct_t, name)) |id| {
+            if (self.struct_templates.get(id)) |n| return n;
+        }
+        return switch (self.resolveScoped(.struct_t, name, self.currentModuleKey())) {
+            .found => |id| self.struct_templates.get(id),
+            else => null,
+        };
+    }
+
+    pub fn hasFuncTemplateExact(self: *const CompilerState, name: []const u8) bool {
+        const id = self.decls.lookup(.func, name) orelse return false;
+        return self.templates.contains(id);
+    }
+
+    pub fn funcTemplateNodeByName(self: *const CompilerState, name: []const u8) ?*ast.Node {
+        if (self.decls.lookup(.func, name)) |id| {
+            if (self.templates.get(id)) |n| return n;
+        }
+        return switch (self.resolveScoped(.func, name, self.currentModuleKey())) {
+            .found => |id| self.templates.get(id),
+            else => null,
+        };
+    }
+
+    pub fn structNodeByName(self: *const CompilerState, name: []const u8) ?*ast.Node {
+        if (self.structIdExact(name)) |id| {
+            if (self.struct_nodes.get(id)) |n| return n;
+        }
+        return switch (self.resolveScoped(.struct_t, name, self.currentModuleKey())) {
+            .found => |id| self.struct_nodes.get(id),
+            else => null,
+        };
+    }
+
+    pub fn enumDefById(self: *CompilerState, id: DeclId) ?*EnumDef {
+        return self.enums.getPtr(id);
+    }
+
+    // ── Binder resolution for enums (phase D.5; see error sets) ──
+
+    pub fn enumIdExact(self: *const CompilerState, name: []const u8) ?DeclId {
+        const id = self.decls.lookup(.enum_t, name) orelse return null;
+        return if (self.enums.contains(id)) id else null;
+    }
+
+    pub fn hasEnumExact(self: *const CompilerState, name: []const u8) bool {
+        return self.enumIdExact(name) != null;
+    }
+
+    pub fn enumIdByName(self: *const CompilerState, name: []const u8) ?DeclId {
+        if (self.enumIdExact(name)) |id| return id;
+        return switch (self.resolveScoped(.enum_t, name, self.currentModuleKey())) {
+            .found => |id| if (self.enums.contains(id)) id else null,
+            else => null,
+        };
+    }
+
+    pub fn enumDefByName(self: *const CompilerState, name: []const u8) ?EnumDef {
+        const id = self.enumIdByName(name) orelse return null;
+        return self.enums.get(id);
+    }
+
+    pub fn errorSetDefById(self: *CompilerState, id: DeclId) ?*ErrorSetDef {
+        return self.error_sets.getPtr(id);
+    }
+
+    // ── Binder resolution for error sets (phase D.5) ──
+    // Storage is ID-keyed; these helpers are the sanctioned name->DeclId hop
+    // (exact interned key first, then scoped resolution). Exact-only
+    // predicates preserve the pre-rekey `contains` semantics at call sites
+    // that intern by the name afterwards.
+
+    pub fn errorSetIdExact(self: *const CompilerState, name: []const u8) ?DeclId {
+        const id = self.decls.lookup(.error_set_t, name) orelse return null;
+        return if (self.error_sets.contains(id)) id else null;
+    }
+
+    pub fn hasErrorSetExact(self: *const CompilerState, name: []const u8) bool {
+        return self.errorSetIdExact(name) != null;
+    }
+
+    pub fn errorSetIdByName(self: *const CompilerState, name: []const u8) ?DeclId {
+        if (self.errorSetIdExact(name)) |id| return id;
+        return switch (self.resolveScoped(.error_set_t, name, self.currentModuleKey())) {
+            .found => |id| if (self.error_sets.contains(id)) id else null,
+            else => null,
+        };
+    }
+
+    pub fn errorSetDefByName(self: *const CompilerState, name: []const u8) ?ErrorSetDef {
+        const id = self.errorSetIdByName(name) orelse return null;
+        return self.error_sets.get(id);
+    }
+
+    pub fn typedefDefById(self: *CompilerState, id: DeclId) ?*TypeDef {
+        return self.typedefs.getPtr(id);
+    }
+
+    // ── Binder resolution for typedefs (phase D.5; see error sets) ──
+
+    pub fn typedefIdExact(self: *const CompilerState, name: []const u8) ?DeclId {
+        const id = self.decls.lookup(.typedef_t, name) orelse return null;
+        return if (self.typedefs.contains(id)) id else null;
+    }
+
+    pub fn hasTypedefExact(self: *const CompilerState, name: []const u8) bool {
+        return self.typedefIdExact(name) != null;
+    }
+
+    pub fn typedefIdByName(self: *const CompilerState, name: []const u8) ?DeclId {
+        if (self.typedefIdExact(name)) |id| return id;
+        return switch (self.resolveScoped(.typedef_t, name, self.currentModuleKey())) {
+            .found => |id| if (self.typedefs.contains(id)) id else null,
+            else => null,
+        };
+    }
+
+    pub fn typedefDefByName(self: *const CompilerState, name: []const u8) ?TypeDef {
+        const id = self.typedefIdByName(name) orelse return null;
+        return self.typedefs.get(id);
+    }
+
+    pub fn typedefDefPtrByName(self: *const CompilerState, name: []const u8) ?*TypeDef {
+        const id = self.typedefIdExact(name) orelse return null;
+        // Storage is mutated through this pointer during compilation, so the
+        // const view is only a typing convenience at call sites that already
+        // hold `*CompilerState` semantics via the node being compiled.
+        return @constCast(self).typedefs.getPtr(id);
+    }
+
+    pub fn unionDefById(self: *CompilerState, id: DeclId) ?*UnionDef {
+        return self.unions.getPtr(id);
+    }
+
+    /// Display name of a declaration identity (diagnostics/printer only).
+    pub fn declName(self: *const CompilerState, id: DeclId) []const u8 {
+        return self.decls.displayName(id);
+    }
+
+    // ── Per-module namespaces (phase D) ──
+    //
+    // Binder step only: registration has already qualified every imported
+    // declaration as `{module}::{short}` (entry-module declarations stay
+    // bare). `buildNamespaces` indexes those keys by (module, short) and
+    // records `Decl.parent` (module for top-level decls, struct for
+    // methods). Resolution below answers "which declaration does this
+    // unqualified spelling denote here?" — scope first, ambiguity as an
+    // error signal, never a hidden tie-break.
+
+    /// Split a qualified binder key into (module, short). Bare names belong
+    /// to the entry module. Returns null for synthetic keys (instances,
+    /// shape/tuple layouts) and function-scoped keys, which are not module
+    /// declarations. The caller decides whether a short still containing
+    /// `::` is a method (parent = struct) or a local scope (skip).
+    fn splitQualified(self: *const CompilerState, name: []const u8) ?struct { module: []const u8, short: []const u8 } {
+        if (name.len == 0) return null;
+        if (name[0] == '{' or name[0] == '[') return null;
+        if (std.mem.indexOfScalar(u8, name, '(') != null) return null;
+        if (std.mem.indexOf(u8, name, "::")) |idx| {
+            const module = name[0..idx];
+            const short = name[idx + 2 ..];
+            if (module.len == 0 or short.len == 0) return null;
+            if (std.mem.indexOfScalar(u8, module, '<') != null) return null; // local scope key
+            return .{ .module = module, .short = short };
+        }
+        return .{ .module = self.file, .short = name };
+    }
+
+    fn namespaceFor(self: *CompilerState, module: []const u8) !*Namespace {
+        const gop = try self.namespaces.getOrPut(module);
+        if (!gop.found_existing) {
+            const mod_name = try std.fmt.allocPrint(self.allocator, "module:{s}", .{module});
+            try self.owned.append(self.allocator, mod_name);
+            const module_id = try self.decls.intern(.module, mod_name, null);
+            gop.value_ptr.* = .{
+                .module = module,
+                .module_id = module_id,
+                .structs = std.StringHashMap(DeclId).init(self.allocator),
+                .enums = std.StringHashMap(DeclId).init(self.allocator),
+                .error_sets = std.StringHashMap(DeclId).init(self.allocator),
+                .typedefs = std.StringHashMap(DeclId).init(self.allocator),
+                .funcs = std.StringHashMap(DeclId).init(self.allocator),
+                .externs = std.StringHashMap(DeclId).init(self.allocator),
+            };
+        }
+        return gop.value_ptr;
+    }
+
+    fn registerInNamespace(self: *CompilerState, kind: NamespaceKind, qualified: []const u8, id: DeclId) !void {
+        const parts = self.splitQualified(qualified) orelse return;
+        // Method: the key prefix (everything before the last `::`) names a
+        // struct declaration. Checked first so entry-module methods
+        // (`Foo::run`, where `Foo` is a struct in the entry module rather
+        // than a module) are not misindexed into a bogus struct-named
+        // namespace — which also produced false bare-name ambiguity errors
+        // when two entry structs defined a same-named method.
+        if (kind == .func) {
+            if (std.mem.lastIndexOf(u8, qualified, "::")) |last| {
+                const struct_name = qualified[0..last];
+                if (self.decls.lookup(.struct_t, struct_name) orelse
+                    self.decls.lookup(.struct_instance, struct_name)) |sid|
+                {
+                    self.decls.setParent(id, sid);
+                    return;
+                }
+            }
+        }
+        if (std.mem.indexOf(u8, parts.short, "::") != null) {
+            // Anything else with a second `::` is a function-scoped key.
+            return;
+        }
+        const ns = try self.namespaceFor(parts.module);
+        try ns.mapFor(kind).put(parts.short, id);
+        self.decls.setParent(id, ns.module_id);
+    }
+
+    /// (Re)build every module namespace from the binder maps and record
+    /// declaration parents. Idempotent; call after each registration phase
+    /// that adds declarations (source types/functions, then externs).
+    pub fn buildNamespaces(self: *CompilerState) !void {
+        var existing = self.namespaces.iterator();
+        while (existing.next()) |e| e.value_ptr.deinit();
+        self.namespaces.clearRetainingCapacity();
+
+        var sit = self.structs.keyIterator();
+        while (sit.next()) |kid| {
+            try self.registerInNamespace(.struct_t, self.declName(kid.*), kid.*);
+        }
+        var stit = self.struct_templates.keyIterator();
+        while (stit.next()) |kid| {
+            try self.registerInNamespace(.struct_t, self.declName(kid.*), kid.*);
+        }
+        var eit = self.enums.keyIterator();
+        while (eit.next()) |kid| {
+            try self.registerInNamespace(.enum_t, self.declName(kid.*), kid.*);
+        }
+        var rit = self.error_sets.keyIterator();
+        while (rit.next()) |kid| {
+            const qname = self.declName(kid.*);
+            // Synthetic merged sets (`A&B`) are not source declarations.
+            if (std.mem.indexOfScalar(u8, qname, '&') != null) continue;
+            try self.registerInNamespace(.error_set_t, qname, kid.*);
+        }
+        var tit = self.typedefs.keyIterator();
+        while (tit.next()) |kid| {
+            try self.registerInNamespace(.typedef_t, self.declName(kid.*), kid.*);
+        }
+        var fit = self.functions.keyIterator();
+        while (fit.next()) |kid| {
+            try self.registerInNamespace(.func, self.declName(kid.*), kid.*);
+        }
+        var tmpl = self.templates.keyIterator();
+        while (tmpl.next()) |kid| {
+            try self.registerInNamespace(.func, self.declName(kid.*), kid.*);
+        }
+        var xit = self.externs.keyIterator();
+        while (xit.next()) |kid| {
+            try self.registerInNamespace(.extern_fn, self.declName(kid.*), kid.*);
+        }
+    }
+
+    pub const ScopedResolution = union(enum) {
+        found: DeclId,
+        ambiguous: void,
+        not_found: void,
+    };
+
+    /// How many distinct declarations answer to `short` in `kind`'s
+    /// namespaces (diagnostics for ambiguity).
+    pub fn scopedCandidateCount(self: *const CompilerState, kind: NamespaceKind, short: []const u8) usize {
+        var count: usize = 0;
+        var nit = self.namespaces.iterator();
+        while (nit.next()) |e| {
+            if (e.value_ptr.mapForConst(kind).contains(short)) count += 1;
+        }
+        return count;
+    }
+
+    /// Scope resolution for an unqualified spelling (phase D): the writing
+    /// module's namespace first, then the entry module (prelude), then a
+    /// program-wide unique candidate. More than one candidate is
+    /// `.ambiguous` — callers with a diagnostic slot report it; soft
+    /// lookups treat it as a miss. Adding a module can turn a unique
+    /// resolution ambiguous, but can never silently rebind it.
+    pub fn resolveScoped(self: *const CompilerState, kind: NamespaceKind, short: []const u8, module_key: ?[]const u8) ScopedResolution {
+        if (short.len == 0) return .not_found;
+        if (std.mem.indexOf(u8, short, "::") != null) return .not_found;
+        if (std.mem.indexOfScalar(u8, short, '(') != null) return .not_found;
+
+        if (module_key) |mk| {
+            if (self.namespaces.get(mk)) |ns| {
+                if (ns.mapForConst(kind).get(short)) |id| return .{ .found = id };
+            }
+        }
+        // Prelude: the entry module's own declarations.
+        if (self.file.len > 0) {
+            if (self.namespaces.get(self.file)) |ns| {
+                if (ns.mapForConst(kind).get(short)) |id| return .{ .found = id };
+            }
+        }
+        var found: ?DeclId = null;
+        var nit = self.namespaces.iterator();
+        while (nit.next()) |e| {
+            if (e.value_ptr.mapForConst(kind).get(short)) |id| {
+                if (found != null and found.? != id) return .ambiguous;
+                found = id;
+            }
+        }
+        if (found) |id| return .{ .found = id };
+        return .not_found;
+    }
+
+    /// Module key currently being resolved (set from declaration/call-site
+    /// locations). Null when no location has been noted yet.
+    pub fn currentModuleKey(self: *const CompilerState) ?[]const u8 {
+        if (self.module_hint) |h| {
+            if (h.len > 0) return h;
+        }
+        if (self.diag_path.len > 0) return self.diag_path;
+        return null;
+    }
+
+    /// Module key of the module declaring `func_name`, via its stored
+    /// `Decl.parent` (phase D). Null for methods (parent is the struct),
+    /// instances, and unknown functions.
+    pub fn moduleKeyOfFunc(self: *const CompilerState, func_name: []const u8) ?[]const u8 {
+        const id = self.decls.lookup(.func, func_name) orelse return null;
+        const d = self.decls.get(id) orelse return null;
+        const parent = d.parent orelse return null;
+        const pd = self.decls.get(parent) orelse return null;
+        if (pd.kind != .module) return null;
+        const name = pd.name;
+        if (std.mem.startsWith(u8, name, "module:")) return name["module:".len..];
+        return name;
+    }
+
+    /// Struct declaration owning `func_name` (a method), via stored
+    /// `Decl.parent`. Null for module-level functions and unknowns.
+    pub fn ownerStructOfFunc(self: *const CompilerState, func_name: []const u8) ?DeclId {
+        const id = self.decls.lookup(.func, func_name) orelse return null;
+        const d = self.decls.get(id) orelse return null;
+        const parent = d.parent orelse return null;
+        const pd = self.decls.get(parent) orelse return null;
+        if (pd.kind == .struct_t or pd.kind == .struct_instance) return parent;
+        return null;
+    }
+
+    /// Register the compiler-owned extern behind `@spawn`
+    /// (`__llts_spawn` -> runtime symbol `llts_pool_spawn`). Its parameter is
+    /// the escaping `@task` type, exactly as a user-declared extern would be;
+    /// no library declaration is involved, so `@spawn` works in a file with
+    /// no imports.
+    pub fn registerBuiltinSpawnExtern(self: *CompilerState) !void {
+        if (self.hasExternExact(builtin_spawn_name)) return;
+        const ta = self.type_arena.allocator();
+        const ret = try ta.create(ir.Type);
+        ret.* = ir.TVoid;
+        const task: ir.Type = .{ .func = .{
+            .params = &.{},
+            .ret = ret,
+            .variadic = false,
+            .param_is_optional = &.{},
+            .escaping = true,
+        } };
+        // `params` is freed with the base allocator in `deinit`; the
+        // synthetic node is arena-owned and freed with the type arena.
+        const params = try self.allocator.alloc(ExternParam, 1);
+        params[0] = .{ .name = "task", .ctype = .{ .func_ptr = task } };
+        const node = try ta.create(ast.Node);
+        node.* = .{ .extern_decl = .{
+            .name = builtin_spawn_name,
+            .symbol = builtin_spawn_symbol,
+            .abi = "c",
+            .kind = .func,
+            .params = &.{},
+            .loc = .{},
+        } };
+        const xid = try self.externDeclId(builtin_spawn_name);
+        try self.externs.put(xid, .{
+            .source_name = builtin_spawn_name,
+            .symbol = builtin_spawn_symbol,
+            .abi = "c",
+            .kind = .func,
+            .params = params,
+            .ret = .{ .scalar = ir.TVoid },
+            .is_c_variadic = false,
+            .is_public = false,
+            .loc = .{},
+            .node = node,
+        });
     }
 
     /// Set the target description from a target triple (`aarch64-linux-gnu`,
@@ -638,22 +1330,23 @@ pub fn create(allocator: std.mem.Allocator) !CompilerState {
         .closure_index_ids = std.AutoHashMap(*ast.Node, ClosureValueRef).init(allocator),
         .exports = std.StringHashMap(void).init(allocator),
         .comptime_max_loop_iterations = max_iters,
-        .functions = std.StringHashMap(FunctionDef).init(allocator),
-        .structs = std.StringHashMap(StructDef).init(allocator),
-        .struct_nodes = std.StringHashMap(*ast.Node).init(allocator),
-        .unions = std.StringHashMap(UnionDef).init(allocator),
-        .enums = std.StringHashMap(EnumDef).init(allocator),
-        .error_sets = std.StringHashMap(ErrorSetDef).init(allocator),
-        .typedefs = std.StringHashMap(TypeDef).init(allocator),
+        .functions = std.AutoHashMap(DeclId, FunctionDef).init(allocator),
+        .structs = std.AutoHashMap(DeclId, StructDef).init(allocator),
+        .decls = decls_mod.DeclTable.init(allocator),
+        .struct_nodes = std.AutoHashMap(DeclId, *ast.Node).init(allocator),
+        .unions = std.AutoHashMap(DeclId, UnionDef).init(allocator),
+        .enums = std.AutoHashMap(DeclId, EnumDef).init(allocator),
+        .error_sets = std.AutoHashMap(DeclId, ErrorSetDef).init(allocator),
+        .typedefs = std.AutoHashMap(DeclId, TypeDef).init(allocator),
         .local_type_decls = std.AutoHashMap(*const ast.TypeDecl, void).init(allocator),
-        .templates = std.StringHashMap(*ast.Node).init(allocator),
-        .struct_templates = std.StringHashMap(*ast.Node).init(allocator),
-        .instances = std.StringHashMap([]const u8).init(allocator),
-        .instance_type_irs = std.StringHashMap(ir.Type).init(allocator),
-        .instance_fns = std.StringHashMap(void).init(allocator),
+        .templates = std.AutoHashMap(DeclId, *ast.Node).init(allocator),
+        .struct_templates = std.AutoHashMap(DeclId, *ast.Node).init(allocator),
+        .instances = .{},
+        .instance_fns = .{},
         .generic_calls = std.AutoHashMap(*ast.Node, GenericCall).init(allocator),
-        .instance_methods = std.StringHashMap(PendingInstance).init(allocator),
-        .method_index = std.StringHashMap(std.ArrayList([]const u8)).init(allocator),
+        .instance_methods = std.AutoHashMap(DeclId, PendingInstance).init(allocator),
+        .method_index = std.StringHashMap(std.ArrayList(DeclId)).init(allocator),
+        .namespaces = std.StringHashMap(Namespace).init(allocator),
         .generic_arena = std.heap.ArenaAllocator.init(allocator),
         .type_arena = std.heap.ArenaAllocator.init(allocator),
         .comptime_arena = std.heap.ArenaAllocator.init(allocator),
@@ -665,8 +1358,8 @@ pub fn create(allocator: std.mem.Allocator) !CompilerState {
         .const_values = std.StringHashMap(const_eval.ConstValue).init(allocator),
         .comptime_node_values = std.AutoHashMap(*ast.Node, const_eval.ConstValue).init(allocator),
         .native_globals = std.StringHashMap(void).init(allocator),
-        .externs = std.StringHashMap(ExternInfo).init(allocator),
-        .extern_calls = std.AutoHashMap(*ast.Node, []const u8).init(allocator),
+        .externs = std.AutoHashMap(DeclId, ExternInfo).init(allocator),
+        .extern_calls = std.AutoHashMap(*ast.Node, DeclId).init(allocator),
         .packages = package_mod.Cache.init(allocator),
         .type_of_results = std.AutoHashMap(*ast.Node, []const u8).init(allocator),
         .type_ir_of_results = std.AutoHashMap(*ast.Node, ir.Type).init(allocator),
@@ -689,6 +1382,7 @@ pub fn create(allocator: std.mem.Allocator) !CompilerState {
         .uninit_results = std.AutoHashMap(*ast.Node, ir.Type).init(allocator),
         .for_is_cond = std.AutoHashMap(*const ast.For, void).init(allocator),
         .alloc_facts = std.StringHashMap(bool).init(allocator),
+        .spawn_facts = std.StringHashMap(bool).init(allocator),
         .binding_facts = std.AutoHashMap(*ast.Node, BindingFacts).init(allocator),
         .param_facts = std.AutoHashMap(*const ast.Param, BindingFacts).init(allocator),
         .for_capture_facts = std.AutoHashMap(*const ast.Node, [2]BindingFacts).init(allocator),
@@ -703,6 +1397,7 @@ pub fn create(allocator: std.mem.Allocator) !CompilerState {
     try state.native_globals.put("panic", {});
     try state.native_globals.put("assert", {});
     try state.native_globals.put("error", {});
+    try state.registerBuiltinSpawnExtern();
     try putStruct(&state, "string", &.{ .{ "ptr", "int" }, .{ "len", "int" } });
     try putStruct(&state, "error", &.{.{ "message", "string" }});
     try putEnum(&state, "TargetArch", target_arch_variants);
@@ -763,11 +1458,12 @@ fn putEnum(state: *CompilerState, name: []const u8, variants: []const []const u8
     var map = std.StringHashMap(i32).init(state.allocator);
     errdefer map.deinit();
     for (variants, 0..) |variant, i| try map.put(variant, @intCast(i));
-    try state.enums.put(name, .{ .name = name, .variants = map });
+    const eid = try state.enumDeclId(name);
+    try state.enums.put(eid, .{ .name = name, .variants = map });
 }
 
 fn enumTag(state: *const CompilerState, enum_name: []const u8, variant: []const u8, variants: []const []const u8) i32 {
-    if (state.enums.get(enum_name)) |def| {
+    if (state.enumDefByName(enum_name)) |def| {
         if (def.variants.get(variant)) |tag| return tag;
     }
     for (variants, 0..) |v, i| {
@@ -821,15 +1517,16 @@ fn putStruct(state: *CompilerState, name: []const u8, fields: []const struct { [
     var specs: std.ArrayList(layout.FieldSpec) = .empty;
     defer specs.deinit(state.allocator);
     for (fields) |f| {
-        const t = ir.namedType(f[1]);
-        const disp = try ir.displayTypeQualifiedAlloc(state.allocator, t);
+        const t = try ir.namedType(&state.decls, f[1]);
+        const disp = try ir.displayTypeQualifiedAlloc(state.allocator, &state.decls, t);
         try state.owned.append(state.allocator, disp);
         try types.put(f[0], disp);
         try field_irs.put(state.allocator, f[0], t);
         try specs.append(state.allocator, .{ .name = f[0], .type_name = f[1] });
     }
     const laid = try layout.layoutFields(state.allocator, specs.items);
-    try state.structs.put(name, .{ .name = name, .size = laid.size, .offsets = laid.offsets, .types = types, .field_irs = field_irs });
+    const sid = try state.structDeclId(name);
+    try state.structs.put(sid, .{ .id = sid, .name = name, .size = laid.size, .offsets = laid.offsets, .types = types, .field_irs = field_irs });
 }
 
 /// Record a compile failure for later inspection (LSP/editors). The message
@@ -859,7 +1556,7 @@ pub fn deinit(self: *CompilerState) void {
         tc.deinit();
         self.allocator.destroy(tc);
     }
-    self.struct_ids.deinit(self.allocator);
+    self.decls.deinit();
     self.packages.deinit();
     for (self.module_docs.items) |mod_doc| {
         mod_doc.deinit();
@@ -879,6 +1576,9 @@ pub fn deinit(self: *CompilerState) void {
         e.value_ptr.deinit(self.allocator);
     }
     self.method_index.deinit();
+    var nsit = self.namespaces.iterator();
+    while (nsit.next()) |e| e.value_ptr.deinit();
+    self.namespaces.deinit();
     var fit = self.functions.iterator();
     while (fit.next()) |e| {
         e.value_ptr.calls.deinit();
@@ -911,9 +1611,8 @@ pub fn deinit(self: *CompilerState) void {
     self.local_type_decls.deinit();
     self.templates.deinit();
     self.struct_templates.deinit();
-    self.instances.deinit();
-    self.instance_type_irs.deinit();
-    self.instance_fns.deinit();
+    self.instances.deinit(self.allocator);
+    self.instance_fns.deinit(self.allocator);
     self.generic_calls.deinit();
     self.pending_instances.deinit(self.allocator);
     self.instance_methods.deinit();
@@ -953,6 +1652,7 @@ pub fn deinit(self: *CompilerState) void {
     self.uninit_results.deinit();
     self.for_is_cond.deinit();
     self.alloc_facts.deinit();
+    self.spawn_facts.deinit();
     self.binding_facts.deinit();
     self.param_facts.deinit();
     self.for_capture_facts.deinit();

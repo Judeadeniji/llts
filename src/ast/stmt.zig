@@ -32,6 +32,10 @@ pub const FunctionDecl = struct {
     is_public: bool = false,
     /// Struct-body only: type-level method (`Type.method`), no value receiver.
     is_static: bool = false,
+    /// Internal only: for a method cloned from a generic struct template, the
+    /// original template method node. Identity of the declared operation
+    /// survives instantiation; never set from source syntax.
+    origin: ?*Node = null,
     loc: Location,
 };
 

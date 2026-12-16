@@ -294,7 +294,7 @@ pub const Emitter = struct {
     /// Slot assignments discovered while emitting an extern call's arguments;
     /// the call site drains this into a block around the call.
     c_callback_pending: std.ArrayList(CCallbackPending) = .empty,
-    async_callback: bool = false,
+    callback_mode: CallbackMode = .sync,
     current_trace_func: ?[]const u8 = null,
     current_trace_file: []const u8 = "",
     cur_ret: ValType = undefined,
@@ -311,6 +311,14 @@ pub const Emitter = struct {
         owned_slot: ?[]const u8 = null,
     };
 
+    /// How a closure handed to C as a callback is stored for invocation:
+    /// `.sync` — plain slot valid only during the call (cleared after);
+    /// `.queue` — one-shot FIFO queue (the `@spawn` builtin: each pool
+    /// enqueue runs the trampoline exactly once, consuming one env);
+    /// `.persistent` — latest-registration slot read on every invocation
+    /// (general escaping `@task` callbacks, e.g. signal handlers).
+    pub const CallbackMode = enum { sync, queue, persistent };
+
     /// A C callback slot: `slot_zig` is the closure type stored in the slot
     /// (`?T` always, so a null slot means "cleared").
     pub const CCallbackSlot = struct {
@@ -320,13 +328,13 @@ pub const Emitter = struct {
         ret_zig: []const u8,
         ret: ValType,
         params: std.ArrayList([]const u8) = .empty,
-        async: bool = false,
+        mode: CallbackMode = .sync,
     };
 
     pub const CCallbackPending = struct {
         slot: []const u8,
         value: []const u8,
-        async: bool = false,
+        mode: CallbackMode = .sync,
     };
 
     /// Lower a compiler-recorded type. Without a record (or when the recorded
@@ -347,7 +355,7 @@ pub const Emitter = struct {
     /// Lower a compiler-recorded type that the run must be able to represent.
     pub fn valTypeOfIR(self: *Emitter, node: *ast_mod.Node, t: ir.Type) anyerror!ValType {
         if (try self.valTypeFromIR(node, t)) |vt| return vt;
-        const d = try ir.displayTypeQualifiedAlloc(self.arena.allocator(), t);
+        const d = try ir.displayTypeQualifiedAlloc(self.arena.allocator(), &self.state.decls, t);
         return self.failAt(node, "native backend does not support type '{s}'", .{d});
     }
 
@@ -361,9 +369,9 @@ pub const Emitter = struct {
     }
 
     fn enumKind(self: *Emitter, clean: []const u8) !?bool {
-        if (self.state.enums.get(clean)) |ed| return ed.isString();
+        if (self.state.enumDefByName(clean)) |ed| return ed.isString();
         if (std.mem.lastIndexOfScalar(u8, clean, '.')) |dot| {
-            if (self.state.enums.get(clean[0..dot])) |ed| return ed.isString();
+            if (self.state.enumDefByName(clean[0..dot])) |ed| return ed.isString();
         }
         return null;
     }
@@ -648,7 +656,7 @@ pub const Emitter = struct {
     /// them as unsupported instead of re-parsing a display string.
     pub fn valTypeFromIR(self: *Emitter, node: *ast_mod.Node, t_in: ir.Type) anyerror!?ValType {
         const a = self.arena.allocator();
-        const display = try ir.displayTypeQualifiedAlloc(a, t_in);
+        const display = try ir.displayTypeQualifiedAlloc(a, &self.state.decls, t_in);
         const t = ir.peelDefined(t_in);
         var vt: ValType = .{ .display = display, .clean = display, .kind = .other, .zig = "void" };
 
@@ -681,7 +689,7 @@ pub const Emitter = struct {
         switch (t) {
             .c_str => {
                 const payload_vt = try a.create(ValType);
-                payload_vt.* = (try self.valTypeFromIR(node, ir.namedType("u8"))) orelse {
+                payload_vt.* = (try self.valTypeFromIR(node, try ir.namedType(&self.state.decls, "u8"))) orelse {
                     return self.failAt(node, "native backend cannot represent the c_str payload type", .{});
                 };
                 vt.kind = .pointer;
@@ -756,6 +764,16 @@ pub const Emitter = struct {
                 vt.payload = payload_p;
                 vt.zig = try std.fmt.allocPrint(a, "*{s}", .{payload.zig});
             },
+            .shared => {
+                // Runtime-owned opaque handle: one pointer word at the FFI
+                // boundary (`*u8`), like a raw handle field.
+                const payload = (try self.valTypeFromIR(node, ir.TU8)) orelse return null;
+                const payload_p = try a.create(ValType);
+                payload_p.* = payload;
+                vt.kind = .pointer;
+                vt.payload = payload_p;
+                vt.zig = "*u8";
+            },
             .shape, .tuple => {
                 // Keep the declared identity (`@type Point = { … };` is emitted
                 // as `Point`, not as a second layout for the shape spelling).
@@ -764,7 +782,8 @@ pub const Emitter = struct {
                 vt.clean = display;
                 vt.zig = info.zig_name;
             },
-            .struct_ => |name| {
+            .struct_ => |id| {
+                const name = self.state.declName(id);
                 if (std.mem.startsWith(u8, name, "module:")) return null;
                 const info = try self.ensureStructType(node, name);
                 vt.kind = .struct_;
@@ -843,7 +862,7 @@ pub const Emitter = struct {
                     if (has_error) {
                         vt = inner;
                         vt.display = display;
-                        vt.clean = try ir.displayTypeQualifiedAlloc(a, success.?);
+                        vt.clean = try ir.displayTypeQualifiedAlloc(a, &self.state.decls, success.?);
                         vt.may_error = true;
                         vt.success = inner_p;
                         vt.zig = try std.fmt.allocPrint(a, "rt.err.Result({s})", .{inner.zig});
@@ -1007,6 +1026,42 @@ pub const Emitter = struct {
         return null;
     }
 
+    /// True when `name` resolves to a real value binding in the current
+    /// scope chain (parameter, local, closure capture, or module-level
+    /// value) that holds a closure at runtime, in which case name-table
+    /// resolutions (`hasFuncExact`, `fn_aliases`) must not override it:
+    /// those tables are keyed by bare name across the whole program, so an
+    /// unrelated same-named alias in another function would hijack the
+    /// reference. Devirtualized alias bindings (`fn_key != null`, e.g.
+    /// `$f = add;`) are not shadows — they resolve through `localFnKey`.
+    pub fn bindingShadowsName(self: *Emitter, name: []const u8) bool {
+        if (self.lookupBindingOptional(name)) |b| return b.fn_key == null;
+        if (self.globals.get(name)) |g| return g.fn_key == null;
+        return false;
+    }
+
+    /// The devirtualized target of the binding `name` resolves to in the
+    /// current scope chain (a local alias such as `$f = add;`), if any.
+    /// This is the scope-correct replacement for consulting `fn_aliases`
+    /// by bare name at a use site.
+    pub fn localFnKey(self: *Emitter, name: []const u8) ?[]const u8 {
+        if (self.lookupBindingOptional(name)) |b| return b.fn_key;
+        if (self.globals.get(name)) |g| return g.fn_key;
+        return null;
+    }
+
+    /// Static function key for a bare primary name used as a function
+    /// value: a devirtualized local alias resolves through its binding,
+    /// a real local binding (parameter/local/capture holding a closure)
+    /// shadows the program-wide name tables entirely, and only an
+    /// unshadowed name may fall back to `hasFuncExact` / `fn_aliases`.
+    pub fn staticFnKeyForName(self: *Emitter, name: []const u8) ?[]const u8 {
+        if (self.localFnKey(name)) |k| return k;
+        if (self.bindingShadowsName(name)) return null;
+        if (self.state.hasFuncExact(name)) return name;
+        return self.state.fn_aliases.get(name);
+    }
+
     /// True when the outermost name in a static path is a runtime value
     /// binding (local or global), which therefore shadows any module alias a
     /// different module registered under the same bare key.
@@ -1074,13 +1129,10 @@ pub const Emitter = struct {
     /// Used to materialize / coerce first-class function values from modules.
     pub fn resolveStaticFunctionKey(self: *Emitter, node: *ast_mod.Node) ?[]const u8 {
         if (node.* == .primary and (node.primary.kind == .identifier or node.primary.kind == .register)) {
-            const n = node.primary.name;
-            if (self.state.functions.contains(n)) return n;
-            if (self.state.fn_aliases.get(n)) |aliased| return aliased;
-            return null;
+            return self.staticFnKeyForName(node.primary.name);
         }
         if ((path_mod.tryResolveStaticPath(self.state, node) catch null)) |key| {
-            if (self.state.functions.contains(key)) return key;
+            if (self.state.hasFuncExact(key)) return key;
         }
         return null;
     }
@@ -1134,7 +1186,7 @@ pub const Emitter = struct {
         if (self.globals.get(name)) |g| {
             return .{ .zig_name = g.zig_name, .display = g.display, .ir_type = g.ir_type };
         }
-        if (self.state.externs.get(name)) |ext| {
+        if (self.state.externDefByName(name)) |ext| {
             if (ext.kind == .data) {
                 const ct = ext.data_type orelse {
                     return self.failAt(node, "native backend cannot resolve extern data '{s}'", .{name});
@@ -1147,7 +1199,7 @@ pub const Emitter = struct {
                 };
             }
         }
-        if (self.state.functions.get(name)) |_| {
+        if (self.state.funcDefByName(name)) |_| {
             const zname = try self.fnName(name);
             const rec_ir = self.recordedType(node);
             return .{ .zig_name = zname, .display = "@func", .ir_type = rec_ir };
@@ -1468,10 +1520,10 @@ pub const Emitter = struct {
         // the parent enum directly so emission does not depend on that record.
         if (node.* == .member) {
             if (from_ast.resolveEnumName(self.state, node.member.object)) |ename| {
-                if (try self.valTypeFromIR(node, .{ .enum_ = ename })) |vt| return vt;
+                if (try self.valTypeFromIR(node, .{ .enum_ = try self.state.enumDeclId(ename) })) |vt| return vt;
             }
             if (from_ast.resolveErrorSetName(self.state, node.member.object)) |esname| {
-                if (try self.valTypeFromIR(node, .{ .error_set = esname })) |vt| return vt;
+                if (try self.valTypeFromIR(node, .{ .error_set = try self.state.errorSetDeclId(esname) })) |vt| return vt;
             }
             // Imported module globals (`lib.CAPACITY`) are emitted under their
             // qualified key; read their type from the collected global.
@@ -1501,7 +1553,7 @@ pub const Emitter = struct {
         if (node.* == .call) {
             const target = self.state.call_targets.get(node) orelse self.state.call_targets.get(node.call.callee);
             if (target) |t| {
-                if (self.state.functions.get(t.key)) |def| {
+                if (self.state.funcDefByName(t.key)) |def| {
                     return try unit_mod.functionReturnType(self, t.key, def);
                 }
             }
@@ -1595,7 +1647,7 @@ pub const Emitter = struct {
         const a = self.arena.allocator();
         return switch (ct) {
             .scalar => |t| (try self.valTypeFromIR(node, t)) orelse {
-                return self.failAt(node, "native backend cannot represent extern C type '{s}'", .{try ir.displayTypeQualifiedAlloc(a, t)});
+                return self.failAt(node, "native backend cannot represent extern C type '{s}'", .{try ir.displayTypeQualifiedAlloc(a, &self.state.decls, t)});
             },
             .c_str => (try self.valTypeFromIR(node, ir.TCStr)) orelse {
                 return self.failAt(node, "native backend cannot represent c_str", .{});

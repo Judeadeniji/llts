@@ -21,8 +21,8 @@ fn rejectForbiddenUnionArms(state: ?*state_mod.CompilerState, left: ir.Type, rig
         // `void | E` is the error-union spelling for a fallible operation with
         // no success value. `void` on its own is still not a union arm.
         if (ir.isVoid(arm) and (has_error or unresolved)) continue;
-        const d = ir.displayType(arm);
         if (state) |st| {
+            const d = ir.displayType(&st.decls, arm);
             return compile_error.compileFailFmt(st, "'{s}' cannot appear in a union (or optional); '{s}' is not a value-carrying union arm", .{ d, d });
         }
         return error.CompileError;
@@ -65,7 +65,10 @@ pub fn typeFromAst(node: ?*ast.Node, state: ?*state_mod.CompilerState, ta: ir.Ty
                 try params.append(ta.allocator, try typeFromAst(p, state, ta));
             }
             const ret = if (f.return_type) |rt| try typeFromAst(rt, state, ta) else ir.TUnknown;
-            break :blk try ta.funcType(params.items, ret, f.is_variadic, &.{});
+            break :blk if (f.is_escaping)
+                try ta.taskType(params.items, ret, f.is_variadic, &.{})
+            else
+                try ta.funcType(params.items, ret, f.is_variadic, &.{});
         },
         .shape_type => |s| blk: {
             var fields: std.ArrayList(ir.ShapeField) = .empty;
@@ -169,7 +172,7 @@ fn checkExternTypeSyntax(
 }
 
 fn externTypeDisplay(state: *state_mod.CompilerState, node: *ast.Node, t: ir.Type) []const u8 {
-    return (typeAstToDisplay(node, state) catch null) orelse ir.displayType(t);
+    return (typeAstToDisplay(node, state) catch null) orelse ir.displayType(&state.decls, t);
 }
 
 /// Where an extern C type appears; controls `void` and missing-type handling.
@@ -312,8 +315,8 @@ pub fn isTypeCall(state: ?*state_mod.CompilerState, node: *const ast.Node) bool 
     else
         (expr_path.tryResolveStaticPath(st, callee) catch null) orelse return false;
     // `Name(T)` — a generic struct instantiation is a type, not a value.
-    if (st.struct_templates.contains(name)) return true;
-    const template = st.templates.get(name) orelse return false;
+    if (st.hasStructTemplateExact(name)) return true;
+    const template = st.funcTemplateNodeByName(name) orelse return false;
     const rt = template.function_decl.return_type orelse return false;
     return rt.* == .primary and std.mem.eql(u8, rt.primary.name, "type");
 }
@@ -369,11 +372,13 @@ fn intersectTypes(
 
 /// `&` on error sets: duplicate member names across sets are a compile error.
 /// On success, registers a synthetic merged set (for exhaustiveness) under `A&B`.
-fn mergeErrorSets(state: *state_mod.CompilerState, left: []const u8, right: []const u8) FromAstError!void {
-    const ld = state.error_sets.get(left) orelse {
+fn mergeErrorSets(state: *state_mod.CompilerState, left_id: ir.DeclId, right_id: ir.DeclId) FromAstError!void {
+    const left = state.declName(left_id);
+    const right = state.declName(right_id);
+    const ld = state.errorSetDefById(left_id) orelse {
         return compile_error.compileFailFmt(state, "Unknown error set '{s}'", .{left});
     };
-    const rd = state.error_sets.get(right) orelse {
+    const rd = state.errorSetDefById(right_id) orelse {
         return compile_error.compileFailFmt(state, "Unknown error set '{s}'", .{right});
     };
     var lit = ld.variants.iterator();
@@ -392,7 +397,7 @@ fn mergeErrorSets(state: *state_mod.CompilerState, left: []const u8, right: []co
     }
     const syn = try std.fmt.allocPrint(state.allocator, "{s}&{s}", .{ left, right });
     try state.owned.append(state.allocator, syn);
-    if (state.error_sets.contains(syn)) return;
+    if (state.hasErrorSetExact(syn)) return;
     var variants = std.StringHashMap([]const u8).init(state.allocator);
     errdefer variants.deinit();
     var lit2 = ld.variants.iterator();
@@ -401,7 +406,8 @@ fn mergeErrorSets(state: *state_mod.CompilerState, left: []const u8, right: []co
     while (rit.next()) |e| {
         if (!variants.contains(e.key_ptr.*)) try variants.put(e.key_ptr.*, e.value_ptr.*);
     }
-    try state.error_sets.put(syn, .{ .name = syn, .variants = variants });
+    const syn_id = try state.errorSetDeclId(syn);
+    try state.error_sets.put(syn_id, .{ .name = syn, .variants = variants });
 }
 
 /// Merge two shape types (peeling `@type` wrappers). Duplicate field names must `typeEquals`.
@@ -413,7 +419,7 @@ fn intersectShapes(
 ) FromAstError!ir.Type {
     const lf = ir.shapeFieldsOf(left) orelse {
         if (state) |st| {
-            const d = try ir.displayTypeAlloc(st.allocator, left);
+            const d = try ir.displayTypeAlloc(st.allocator, &st.decls, left);
             defer st.allocator.free(d);
             return compile_error.compileFailFmt(st, "'&' only on shape types, got '{s}'", .{d});
         }
@@ -421,7 +427,7 @@ fn intersectShapes(
     };
     const rf = ir.shapeFieldsOf(right) orelse {
         if (state) |st| {
-            const d = try ir.displayTypeAlloc(st.allocator, right);
+            const d = try ir.displayTypeAlloc(st.allocator, &st.decls, right);
             defer st.allocator.free(d);
             return compile_error.compileFailFmt(st, "'&' only on shape types, got '{s}'", .{d});
         }
@@ -438,9 +444,9 @@ fn intersectShapes(
             if (std.mem.eql(u8, existing.name, rfield.name)) {
                 if (!ir.typeEquals(existing.ty, rfield.ty)) {
                     if (state) |st| {
-                        const lt = try ir.displayTypeAlloc(st.allocator, existing.ty);
+                        const lt = try ir.displayTypeAlloc(st.allocator, &st.decls, existing.ty);
                         defer st.allocator.free(lt);
-                        const rt = try ir.displayTypeAlloc(st.allocator, rfield.ty);
+                        const rt = try ir.displayTypeAlloc(st.allocator, &st.decls, rfield.ty);
                         defer st.allocator.free(rt);
                         return compile_error.compileFailFmt(
                             st,
@@ -497,19 +503,48 @@ fn missingTypeArgs(state: *state_mod.CompilerState, name: []const u8) FromAstErr
 }
 
 pub fn resolveNamedType(name: []const u8, state: ?*state_mod.CompilerState, ta: ir.TypeAlloc) FromAstError!ir.Type {
-    const t = ir.namedType(name);
-    if (t != .struct_) return t;
     if (state) |st| {
-        if (st.typedefs.contains(name)) {
+        // Probe without interning: `namedType` would mint a def-less twin
+        // under the short spelling alongside the canonical declaration.
+        if (ir.namedTypeScalar(name)) |t| return t;
+        if (st.hasTypedefExact(name)) {
             return try resolveTypedef(st, ta, name, null);
         }
-        if (st.error_sets.contains(name)) return .{ .error_set = name };
-        if (st.enums.contains(name)) return .{ .enum_ = name };
-        if (st.structs.contains(name)) return .{ .struct_ = name };
-        if (st.struct_templates.contains(name)) return missingTypeArgs(st, name);
+        if (st.errorSetIdExact(name)) |eid| return .{ .error_set = eid };
+        if (st.enumIdExact(name)) |eid| return .{ .enum_ = eid };
+        if (st.structIdExact(name)) |sid| return .{ .struct_ = sid };
+        // Scope resolution (phase D): the writing module's namespace, then
+        // the entry module, then a unique program-wide candidate. Multiple
+        // candidates are an ambiguity error, never a prefix tie-break.
+        const module_key = st.currentModuleKey();
+        for ([_]state_mod.NamespaceKind{ .typedef_t, .error_set_t, .enum_t, .struct_t }) |kind| {
+            switch (st.resolveScoped(kind, name, module_key)) {
+                .found => |id| {
+                    const qname = st.declName(id);
+                    return switch (kind) {
+                        .typedef_t => try resolveTypedef(st, ta, qname, null),
+                        .error_set_t => .{ .error_set = id },
+                        .enum_t => .{ .enum_ = id },
+                        .struct_t => blk: {
+                            if (st.hasStructTemplateExact(qname)) return missingTypeArgs(st, qname);
+                            break :blk .{ .struct_ = id };
+                        },
+                        else => unreachable,
+                    };
+                },
+                .ambiguous => {
+                    return compile_error.compileFailFmt(st, "Ambiguous type '{s}': declared in multiple modules; qualify it (e.g. 'mod.{s}')", .{ ir.cleanTypeName(name), ir.cleanTypeName(name) });
+                },
+                .not_found => continue,
+            }
+        }
+        if (st.hasStructTemplateExact(name)) return missingTypeArgs(st, name);
         return compile_error.compileFailFmt(st, "Unknown type '{s}'", .{ir.cleanTypeName(name)});
     }
-    return t;
+    // Without state there is no declaration table to intern into; only
+    // builtin names resolve (callers fall back on error).
+    if (ir.namedTypeScalar(name)) |scalar| return scalar;
+    return error.CompileError;
 }
 
 fn resolveTypedef(
@@ -518,7 +553,7 @@ fn resolveTypedef(
     name: []const u8,
     stack: ?*std.StringHashMap(void),
 ) FromAstError!ir.Type {
-    const td = state.typedefs.get(name) orelse {
+    const td = state.typedefDefByName(name) orelse {
         return compile_error.compileFailFmt(state, "Unknown type '{s}'", .{name});
     };
 
@@ -535,7 +570,7 @@ fn resolveTypedef(
 
     // Forward stub: name is known but RHS not compiled yet.
     if (td.stub or td.underlying.len == 0) {
-        if (td.distinct) return try ta.definedType(td.name, ir.TUnknown);
+        if (td.distinct) return try ta.definedType(&state.decls, td.name, ir.TUnknown);
         return ir.TUnknown;
     }
 
@@ -543,7 +578,7 @@ fn resolveTypedef(
         return compile_error.compileFailFmt(state, "Type '{s}' has no canonical type; its definition was not resolved", .{name});
     };
     if (!td.distinct) return under;
-    return try ta.definedType(td.name, under);
+    return try ta.definedType(&state.decls, td.name, under);
 }
 
 /// Resolve a named `@type` / `@alias` / generic parameter to canonical IR.
@@ -551,56 +586,50 @@ pub fn resolveTypedefType(state: *state_mod.CompilerState, ta: ir.TypeAlloc, nam
     return resolveTypedef(state, ta, name, null);
 }
 
-/// Resolve a bare name to a `module::Name` table key by suffix match.
-///
-/// Several modules can declare the same bare name (e.g. `Logger` in both
-/// `log.lls` and `log/slog.lls`), so a bare name can match more than one key.
-/// Among the matches we prefer a key whose module prefix equals the current
-/// `module_hint` (the module of the declaration being resolved); failing that
-/// we prefer the shortest module prefix so resolution is deterministic.  Only
-/// returns null when nothing matches at all.
-fn uniqueSuffixKey(state: *const state_mod.CompilerState, map_keys: anytype, name: []const u8) ?[]const u8 {
-    var hinted: ?[]const u8 = null;
-    var shortest: ?[]const u8 = null;
-    var shortest_prefix_len: usize = std.math.maxInt(usize);
-    var kit = map_keys;
-    while (kit.next()) |k| {
-        if (!std.mem.endsWith(u8, k.*, name)) continue;
-        const prefix_len = k.*.len - name.len;
-        if (prefix_len < 2 or !std.mem.eql(u8, k.*[prefix_len - 2 .. prefix_len], "::")) continue;
-        const module_prefix = k.*[0 .. prefix_len - 2];
-        if (state.module_hint) |hint| {
-            if (std.mem.eql(u8, module_prefix, hint)) {
-                hinted = k.*; // the current module's own declaration wins outright
-                break;
-            }
-        }
-        if (module_prefix.len < shortest_prefix_len) {
-            shortest = k.*;
-            shortest_prefix_len = module_prefix.len;
-        }
-    }
-    return hinted orelse shortest;
+/// Resolve a bare type name to its binder key through module namespaces
+/// (phase D): exact key, then the current module's namespace, then the
+/// entry module, then a unique program-wide candidate. Ambiguity is a miss
+/// here (soft lookups); `resolveDisplayKey` turns it into a diagnostic for
+/// the hard resolution paths.
+fn findScopedKey(state: *const state_mod.CompilerState, kind: state_mod.NamespaceKind, map: anytype, name: []const u8) ?[]const u8 {
+    if (map.contains(name)) return name;
+    return switch (state.resolveScoped(kind, name, state.currentModuleKey())) {
+        .found => |id| state.declName(id),
+        else => null,
+    };
+}
+
+/// Hard variant of `findScopedKey`: ambiguity reports instead of missing.
+fn resolveDisplayKey(state: *state_mod.CompilerState, kind: state_mod.NamespaceKind, map: anytype, name: []const u8) FromAstError!?[]const u8 {
+    if (map.contains(name)) return name;
+    return switch (state.resolveScoped(kind, name, state.currentModuleKey())) {
+        .found => |id| state.declName(id),
+        .ambiguous => {
+            const shown = ir.cleanTypeName(name);
+            return compile_error.compileFailFmt(state, "Ambiguous type '{s}': declared in multiple modules; qualify it (e.g. 'mod.{s}')", .{ shown, shown });
+        },
+        .not_found => null,
+    };
 }
 
 pub fn findStructKey(state: *const state_mod.CompilerState, name: []const u8) ?[]const u8 {
-    if (state.structs.contains(name)) return name;
-    return uniqueSuffixKey(state, state.structs.keyIterator(), name);
+    const id = state.structIdByName(name) orelse return null;
+    return state.declName(id);
 }
 
 pub fn findEnumKey(state: *const state_mod.CompilerState, name: []const u8) ?[]const u8 {
-    if (state.enums.contains(name)) return name;
-    return uniqueSuffixKey(state, state.enums.keyIterator(), name);
+    const id = state.enumIdByName(name) orelse return null;
+    return state.declName(id);
 }
 
 pub fn findErrorSetKey(state: *const state_mod.CompilerState, name: []const u8) ?[]const u8 {
-    if (state.error_sets.contains(name)) return name;
-    return uniqueSuffixKey(state, state.error_sets.keyIterator(), name);
+    const id = state.errorSetIdByName(name) orelse return null;
+    return state.declName(id);
 }
 
 pub fn findTypedefKey(state: *const state_mod.CompilerState, name: []const u8) ?[]const u8 {
-    if (state.typedefs.contains(name)) return name;
-    return uniqueSuffixKey(state, state.typedefs.keyIterator(), name);
+    const id = state.typedefIdByName(name) orelse return null;
+    return state.declName(id);
 }
 
 /// Like `ir.parseDisplayType` but resolves `@type` / `@alias` / structs / enums via `state`.
@@ -629,7 +658,7 @@ pub fn parseDisplayType(
             if (!ir.isForbiddenUnionArm(arm)) continue;
             if (ir.isVoid(arm) and (has_error or unresolved)) continue;
             if (state) |st| {
-                const d = ir.displayType(arm);
+                const d = ir.displayType(&st.decls, arm);
                 return compile_error.compileFailFmt(st, "'{s}' cannot appear in a union (or optional); '{s}' is not a value-carrying union arm", .{ d, d });
             }
             return error.CompileError;
@@ -640,7 +669,7 @@ pub fn parseDisplayType(
         const inner = try parseDisplayType(state, ta, s[1..], cycle);
         if (ir.isForbiddenUnionArm(inner)) {
             if (state) |st| {
-                const d = ir.displayType(inner);
+                const d = ir.displayType(&st.decls, inner);
                 return compile_error.compileFailFmt(st, "'{s}' cannot appear in a union (or optional); '{s}' is not a value-carrying union arm", .{ d, d });
             }
             return error.CompileError;
@@ -773,37 +802,66 @@ pub fn parseDisplayType(
     }
 
     if (state) |st| {
-        if (findTypedefKey(st, s)) |k| {
-            return try resolveTypedef(st, ta, k, cycle);
+        if (st.typedefIdExact(s)) |tid| {
+            return try resolveTypedef(st, ta, st.declName(tid), cycle);
+        }
+        switch (st.resolveScoped(.typedef_t, s, st.currentModuleKey())) {
+            .found => |tid| if (st.typedefs.contains(tid)) return try resolveTypedef(st, ta, st.declName(tid), cycle),
+            .ambiguous => return compile_error.compileFailFmt(st, "Ambiguous type '{s}': declared in multiple modules; qualify it (e.g. 'mod.{s}')", .{ ir.cleanTypeName(s), ir.cleanTypeName(s) }),
+            .not_found => {},
         }
         // Builtins / widths before struct table (`string` is also a layout struct).
-        const builtin = ir.namedType(s);
-        if (builtin != .struct_) return builtin;
+        // Non-interning probe (see `resolveNamedType`): scalars return here,
+        // everything else falls through to scoped declaration resolution.
+        if (ir.namedTypeScalar(s)) |builtin| return builtin;
         if (std.mem.lastIndexOfScalar(u8, s, '.')) |dot| {
             const ename = s[0..dot];
             const vname = s[dot + 1 ..];
-            if (findEnumKey(st, ename)) |re| {
-                if (st.enums.get(re)) |ed| {
+            if (st.enumIdByName(ename)) |eid| {
+                if (st.enums.get(eid)) |ed| {
                     if (ed.variants.contains(vname)) {
-                        return .{ .enum_lit = .{ .enum_name = re, .variant = vname } };
+                        return .{ .enum_lit = .{ .enm = eid, .variant = try st.enumVariantDeclId(st.declName(eid), vname) } };
                     }
                 }
             }
-            if (findErrorSetKey(st, ename)) |re| {
-                if (st.error_sets.get(re)) |es| {
+            if (st.errorSetIdByName(ename)) |eid| {
+                if (st.error_sets.get(eid)) |es| {
                     if (es.variants.contains(vname)) {
-                        return .{ .error_lit = .{ .set_name = re, .variant = vname } };
+                        return .{ .error_lit = .{ .set = eid, .variant = try st.errorVariantDeclId(st.declName(eid), vname) } };
                     }
                 }
             }
         }
-        if (findErrorSetKey(st, s)) |k| return .{ .error_set = k };
-        if (findEnumKey(st, s)) |k| return .{ .enum_ = k };
-        if (findStructKey(st, s)) |k| return .{ .struct_ = k };
-        if (st.struct_templates.contains(s)) return missingTypeArgs(st, s);
+        if (st.errorSetIdExact(s)) |eid| return .{ .error_set = eid };
+        switch (st.resolveScoped(.error_set_t, s, st.currentModuleKey())) {
+            .found => |eid| if (st.error_sets.contains(eid)) return .{ .error_set = eid },
+            .ambiguous => return compile_error.compileFailFmt(st, "Ambiguous type '{s}': declared in multiple modules; qualify it (e.g. 'mod.{s}')", .{ ir.cleanTypeName(s), ir.cleanTypeName(s) }),
+            .not_found => {},
+        }
+        if (st.enumIdExact(s)) |eid| return .{ .enum_ = eid };
+        switch (st.resolveScoped(.enum_t, s, st.currentModuleKey())) {
+            .found => |eid| if (st.enums.contains(eid)) return .{ .enum_ = eid },
+            .ambiguous => return compile_error.compileFailFmt(st, "Ambiguous type '{s}': declared in multiple modules; qualify it (e.g. 'mod.{s}')", .{ ir.cleanTypeName(s), ir.cleanTypeName(s) }),
+            .not_found => {},
+        }
+        if (st.structIdExact(s)) |sid| return .{ .struct_ = sid };
+        switch (st.resolveScoped(.struct_t, s, st.currentModuleKey())) {
+            .found => |sid| {
+                const qname = st.declName(sid);
+                // Namespace entries include generic templates; a bare template
+                // name still needs its type arguments.
+                if (st.hasStructTemplateExact(qname)) return missingTypeArgs(st, qname);
+                if (st.structs.contains(sid)) return .{ .struct_ = sid };
+            },
+            .ambiguous => return compile_error.compileFailFmt(st, "Ambiguous type '{s}': declared in multiple modules; qualify it (e.g. 'mod.{s}')", .{ ir.cleanTypeName(s), ir.cleanTypeName(s) }),
+            .not_found => {},
+        }
+        if (st.hasStructTemplateExact(s)) return missingTypeArgs(st, s);
         return compile_error.compileFailFmt(st, "Unknown type '{s}'", .{s});
     }
-    return try ir.parseDisplayType(ta, s);
+    // No state: only builtin names resolve; nominal names need the table.
+    if (ir.namedTypeScalar(s)) |scalar| return scalar;
+    return error.CompileError;
 }
 
 fn parseFuncDisplayType(
@@ -831,7 +889,10 @@ fn parseFuncDisplayType(
     }
     const ret = if (parts.ret) |r| try parseDisplayType(state, ta, r, cycle) else ir.TUnknown;
     // Display types (`@func(T, U): R`) carry no optional-parameter markers.
-    return try ta.funcType(params.items, ret, variadic, &.{});
+    return if (parts.escaping)
+        try ta.taskType(params.items, ret, variadic, &.{})
+    else
+        try ta.funcType(params.items, ret, variadic, &.{});
 }
 
 fn resolveImportedType(node: *ast.Node, state: ?*state_mod.CompilerState, ta: ir.TypeAlloc) FromAstError!ir.Type {
@@ -842,18 +903,18 @@ fn resolveImportedType(node: *ast.Node, state: ?*state_mod.CompilerState, ta: ir
     if (node.* == .member and node.member.property.* == .primary) {
         if (resolveEnumName(st, node.member.object)) |ename| {
             const vname = node.member.property.primary.name;
-            if (st.enums.get(ename)) |ed| {
+            if (st.enumDefByName(ename)) |ed| {
                 if (ed.variants.contains(vname)) {
-                    return .{ .enum_lit = .{ .enum_name = ename, .variant = vname } };
+                    return .{ .enum_lit = .{ .enm = try st.enumDeclId(ename), .variant = try st.enumVariantDeclId(ename, vname) } };
                 }
                 return compile_error.compileFailFmt(st, "Unknown enum variant '{s}' on '{s}'", .{ vname, ename });
             }
         }
         if (resolveErrorSetName(st, node.member.object)) |esname| {
             const vname = node.member.property.primary.name;
-            if (st.error_sets.get(esname)) |es| {
+            if (st.errorSetDefByName(esname)) |es| {
                 if (es.variants.contains(vname)) {
-                    return .{ .error_lit = .{ .set_name = esname, .variant = vname } };
+                    return .{ .error_lit = .{ .set = try st.errorSetDeclId(esname), .variant = try st.errorVariantDeclId(esname, vname) } };
                 }
                 return compile_error.compileFailFmt(st, "Unknown error member '{s}' on '{s}'", .{ vname, esname });
             }
@@ -879,21 +940,21 @@ fn resolveImportedType(node: *ast.Node, state: ?*state_mod.CompilerState, ta: ir
             .{written},
         );
     };
-    if (st.typedefs.contains(q)) {
+    if (st.hasTypedefExact(q)) {
         try checkStructInitExport(st, node, q);
         return try resolveTypedef(st, ta, q, null);
     }
-    if (st.enums.contains(q)) {
+    if (st.hasEnumExact(q)) {
         try checkStructInitExport(st, node, q);
-        return .{ .enum_ = q };
+        return .{ .enum_ = try st.enumDeclId(q) };
     }
-    if (st.error_sets.contains(q)) {
+    if (st.hasErrorSetExact(q)) {
         try checkStructInitExport(st, node, q);
-        return .{ .error_set = q };
+        return .{ .error_set = try st.errorSetDeclId(q) };
     }
-    if (st.structs.contains(q)) {
+    if (st.hasStructExact(q)) {
         try checkStructInitExport(st, node, q);
-        return .{ .struct_ = q };
+        return .{ .struct_ = try st.structDeclId(q) };
     }
     const short = if (node.* == .member and node.member.property.* == .primary)
         node.member.property.primary.name
@@ -925,7 +986,7 @@ pub fn peelTypedefDisplay(state: *state_mod.CompilerState, display: []const u8) 
     var cur = unwrapOptionalDisplay(display);
     var guard: usize = 0;
     while (guard < 32) : (guard += 1) {
-        const td = if (findTypedefKey(state, cur)) |k| state.typedefs.get(k) else state.typedefs.get(cur);
+        const td = if (findTypedefKey(state, cur)) |k| state.typedefDefByName(k) else state.typedefDefByName(cur);
         const td_val = td orelse return cur;
         cur = unwrapOptionalDisplay(td_val.underlying);
         if (td_val.distinct) return cur; // one step for distinct (keep nominal elsewhere)
@@ -934,29 +995,29 @@ pub fn peelTypedefDisplay(state: *state_mod.CompilerState, display: []const u8) 
 }
 
 pub fn lookupStruct(state: *state_mod.CompilerState, display: []const u8) ?state_mod.StructDef {
-    if (state.structs.get(display)) |sd| return sd;
-    if (findStructKey(state, display)) |k| return state.structs.get(k);
+    if (state.structDefByName(display)) |sd| return sd;
+    if (findStructKey(state, display)) |k| return state.structDefByName(k);
     const peeled = peelTypedefDisplay(state, display);
     if (!std.mem.eql(u8, peeled, display)) {
-        if (state.structs.get(peeled)) |sd| return sd;
-        if (findStructKey(state, peeled)) |k| return state.structs.get(k);
+        if (state.structDefByName(peeled)) |sd| return sd;
+        if (findStructKey(state, peeled)) |k| return state.structDefByName(k);
     }
     // Lazy-layout anonymous shape displays `{ field: T; … }`.
     if (peeled.len > 0 and peeled[0] == '{') {
         ensureShapeLayoutFromDisplay(state, peeled) catch return null;
-        return state.structs.get(peeled);
+        return state.structDefByName(peeled);
     }
     // Lazy-layout tuples `[T, U, …]`.
     if (peeled.len > 0 and peeled[0] == '[' and std.mem.indexOfScalar(u8, peeled, ',') != null) {
         ensureTupleLayoutFromDisplay(state, peeled) catch return null;
-        return state.structs.get(peeled);
+        return state.structDefByName(peeled);
     }
     return null;
 }
 
 /// Parse a tuple display `[T, U, …]` and register packed layout under that key (idempotent).
 pub fn ensureTupleLayoutFromDisplay(state: *state_mod.CompilerState, display: []const u8) FromAstError!void {
-    if (state.structs.contains(display)) return;
+    if (state.hasStructExact(display)) return;
     if (display.len < 2 or display[0] != '[' or display[display.len - 1] != ']') return;
 
     const ta = state.typeAlloc();
@@ -969,7 +1030,7 @@ pub fn ensureTupleLayoutFromDisplay(state: *state_mod.CompilerState, display: []
     defer field_list.deinit(state.allocator);
 
     for (t.tuple, 0..) |elem_ir, i| {
-        const field_disp = try ir.displayTypeQualifiedAlloc(state.allocator, elem_ir);
+        const field_disp = try ir.displayTypeQualifiedAlloc(state.allocator, &state.decls, elem_ir);
         try state.owned.append(state.allocator, field_disp);
         const name_owned = try std.fmt.allocPrint(state.allocator, "{d}", .{i});
         try state.owned.append(state.allocator, name_owned);
@@ -980,7 +1041,9 @@ pub fn ensureTupleLayoutFromDisplay(state: *state_mod.CompilerState, display: []
     const laid = try layout.layoutFields(state.allocator, field_list.items);
     const key_owned = try state.allocator.dupe(u8, display);
     try state.owned.append(state.allocator, key_owned);
-    try state.structs.put(key_owned, .{
+    const kid = try state.structDeclId(key_owned);
+    try state.structs.put(kid, .{
+        .id = kid,
         .name = key_owned,
         .size = laid.size,
         .offsets = laid.offsets,
@@ -1000,7 +1063,7 @@ pub fn ensureShapeLayoutFromDisplayAs(
     display: []const u8,
     key: []const u8,
 ) FromAstError!void {
-    if (state.structs.contains(key)) return;
+    if (state.hasStructExact(key)) return;
     if (display.len < 2 or display[0] != '{' or display[display.len - 1] != '}') return;
 
     const ta = state.typeAlloc();
@@ -1013,7 +1076,7 @@ pub fn ensureShapeLayoutFromDisplayAs(
     defer field_list.deinit(state.allocator);
 
     for (t.shape) |f| {
-        const field_disp = try ir.displayTypeQualifiedAlloc(state.allocator, f.ty);
+        const field_disp = try ir.displayTypeQualifiedAlloc(state.allocator, &state.decls, f.ty);
         try state.owned.append(state.allocator, field_disp);
         const name_owned = try state.allocator.dupe(u8, f.name);
         try state.owned.append(state.allocator, name_owned);
@@ -1024,7 +1087,9 @@ pub fn ensureShapeLayoutFromDisplayAs(
     const laid = try layout.layoutFields(state.allocator, field_list.items);
     const key_owned = try state.allocator.dupe(u8, key);
     try state.owned.append(state.allocator, key_owned);
-    try state.structs.put(key_owned, .{
+    const kid = try state.structDeclId(key_owned);
+    try state.structs.put(kid, .{
+        .id = kid,
         .name = key_owned,
         .size = laid.size,
         .offsets = laid.offsets,
@@ -1033,20 +1098,28 @@ pub fn ensureShapeLayoutFromDisplayAs(
     });
 }
 
+/// Binder lookup for a synthetic union layout: display string -> DeclId ->
+/// storage. The one sanctioned string hop; callers with an `ir.Type` union
+/// already carry arm identities and never come through here.
+fn unionDefByDisplay(state: *state_mod.CompilerState, display: []const u8) ?state_mod.UnionDef {
+    const id = state.decls.lookup(.union_t, display) orelse return null;
+    return state.unions.get(id);
+}
+
 pub fn lookupUnion(state: *state_mod.CompilerState, display: []const u8) ?state_mod.UnionDef {
-    if (state.unions.get(display)) |ud| return ud;
+    if (unionDefByDisplay(state, display)) |ud| return ud;
     const peeled = peelTypedefDisplay(state, display);
     if (!std.mem.eql(u8, peeled, display)) {
-        if (state.unions.get(peeled)) |ud| return ud;
+        if (unionDefByDisplay(state, peeled)) |ud| return ud;
     }
     ensureUnionLayoutFromDisplay(state, display) catch return null;
-    return state.unions.get(display) orelse state.unions.get(peeled);
+    return unionDefByDisplay(state, display) orelse unionDefByDisplay(state, peeled);
 }
 
 pub fn ensureUnionLayoutFromDisplay(state: *state_mod.CompilerState, display: []const u8) FromAstError!void {
-    if (state.unions.contains(display)) return;
+    if (unionDefByDisplay(state, display) != null) return;
     const peeled = peelTypedefDisplay(state, display);
-    if (state.unions.contains(peeled)) return;
+    if (unionDefByDisplay(state, peeled) != null) return;
 
     const ta = state.typeAlloc();
     const t = parseDisplayType(state, ta, peeled, null) catch return;
@@ -1065,7 +1138,7 @@ pub fn ensureUnionLayoutFromDisplay(state: *state_mod.CompilerState, display: []
     var arm_names = std.ArrayList([]const u8).empty;
     var arm_irs = std.ArrayList(ir.Type).empty;
     for (flat.items) |arm| {
-        const arm_disp = (try ir.displayTypeQualifiedAlloc(ta.allocator, arm));
+        const arm_disp = (try ir.displayTypeQualifiedAlloc(ta.allocator, &state.decls, arm));
         try arm_names.append(ta.allocator, arm_disp);
         try arm_irs.append(ta.allocator, arm);
     }
@@ -1083,10 +1156,12 @@ pub fn ensureUnionLayoutFromDisplay(state: *state_mod.CompilerState, display: []
         .arm_names = try arm_names.toOwnedSlice(ta.allocator),
         .arm_irs = try arm_irs.toOwnedSlice(ta.allocator),
     };
-    try state.unions.put(key_owned, udef);
+    const key_id = state.unionDeclId(key_owned) catch return;
+    try state.unions.put(key_id, udef);
     if (!std.mem.eql(u8, key_owned, peeled)) {
         const peeled_owned = try ta.allocator.dupe(u8, peeled);
-        try state.unions.put(peeled_owned, udef);
+        const peeled_id = state.unionDeclId(peeled_owned) catch return;
+        try state.unions.put(peeled_id, udef);
     }
 }
 
@@ -1208,7 +1283,13 @@ pub fn discrimVariantMap(
         } else {
             enum_name = canon_ename;
         }
-        try map.put(vname, sname);
+        // Store the canonical (qualified binder) name, not the short
+        // spelling from the union display: consumers feed map values to
+        // `structDeclId`, and interning the bare short name mints a twin
+        // identity distinct from the registered declaration
+        // (`<module>::Literal`), breaking type equality against the
+        // union's arm identities in the emitter.
+        try map.put(vname, findStructKey(state, sname) orelse sname);
     }
     return .{ .enum_name = enum_name.?, .map = map };
 }
@@ -1234,11 +1315,13 @@ pub fn typeAstToDisplay(node: ?*ast.Node, state: ?*state_mod.CompilerState) From
     const ta = ir.TypeAlloc{ .allocator = arena.allocator() };
     const t = try typeFromAst(n, state, ta);
     if (state) |st| {
-        const s = try ir.displayTypeAlloc(st.allocator, t);
+        const s = try ir.displayTypeAlloc(st.allocator, &st.decls, t);
         try st.owned.append(st.allocator, s);
         return s;
     }
-    return ir.displayTypeSimple(t);
+    var scratch = ir.DeclTable.init(ta.allocator);
+    defer scratch.deinit();
+    return ir.displayTypeSimple(&scratch, t);
 }
 
 /// Like `typeAstToDisplay`, but keeps `mod.lls::Name` qualifiers so the stored
@@ -1251,11 +1334,13 @@ pub fn typeAstToDisplayQualified(node: ?*ast.Node, state: ?*state_mod.CompilerSt
     const ta = ir.TypeAlloc{ .allocator = arena.allocator() };
     const t = try typeFromAst(n, state, ta);
     if (state) |st| {
-        const s = try ir.displayTypeQualifiedAlloc(st.allocator, t);
+        const s = try ir.displayTypeQualifiedAlloc(st.allocator, &st.decls, t);
         try st.owned.append(st.allocator, s);
         return s;
     }
-    return ir.displayTypeSimple(t);
+    var scratch = ir.DeclTable.init(ta.allocator);
+    defer scratch.deinit();
+    return ir.displayTypeSimple(&scratch, t);
 }
 
 pub fn typeAllowsError(display: []const u8) bool {
@@ -1271,7 +1356,7 @@ pub fn typeAllowsError(display: []const u8) bool {
 /// Like `typeAllowsError`, but also recognizes `@error` sets / members via compiler state.
 pub fn typeAllowsErrorState(state: *state_mod.CompilerState, display: []const u8) bool {
     if (typeAllowsError(display)) return true;
-    if (state.error_sets.contains(display)) return true;
+    if (state.hasErrorSetExact(display)) return true;
     var arena = std.heap.ArenaAllocator.init(state.allocator);
     defer arena.deinit();
     const ta = ir.TypeAlloc{ .allocator = arena.allocator() };
@@ -1353,7 +1438,7 @@ pub fn resolveType(state: *state_mod.CompilerState, node: *ast.Node) ?[]const u8
                 const looks_enum_lit = lit: {
                     if (std.mem.indexOf(u8, tn, "::") != null) break :lit false;
                     if (std.mem.lastIndexOfScalar(u8, tn, '.')) |dot| {
-                        break :lit state.enums.contains(tn[0..dot]);
+                        break :lit state.hasEnumExact(tn[0..dot]);
                     }
                     break :lit false;
                 };
@@ -1376,7 +1461,7 @@ pub fn resolveType(state: *state_mod.CompilerState, node: *ast.Node) ?[]const u8
         .member => |m| blk: {
             if (m.property.* != .primary) break :blk null;
             if (resolveEnumName(state, m.object)) |ename| {
-                if (state.enums.get(ename)) |ed| {
+                if (state.enumDefByName(ename)) |ed| {
                     if (ed.variants.contains(m.property.primary.name)) break :blk ename;
                 }
                 break :blk null;
@@ -1406,7 +1491,7 @@ pub fn resolveType(state: *state_mod.CompilerState, node: *ast.Node) ?[]const u8
                 if (state.global_types.get(q)) |gt| {
                     break :blk gt;
                 }
-                if (state.functions.get(q)) |fdef| {
+                if (state.funcDefByName(q)) |fdef| {
                     if (fdef.return_type) |rt| break :blk rt;
                 }
                 break :blk null;
@@ -1434,7 +1519,7 @@ pub fn resolveType(state: *state_mod.CompilerState, node: *ast.Node) ?[]const u8
             if (isTypeCall(state, node)) break :blk "type";
             if (c.callee.* == .primary and (std.mem.eql(u8, c.callee.primary.name, "@sizeOf") or std.mem.eql(u8, c.callee.primary.name, "@alignOf"))) break :blk "i64";
             if (state.generic_calls.get(node)) |gc| {
-                if (state.functions.get(gc.instance)) |def| break :blk def.return_type;
+                if (state.funcDefByName(gc.instance)) |def| break :blk def.return_type;
             }
             // `@as(T, v)` / `T(v)` cast: the result's static type is T. Member access
             // on the cast result needs this to emit typed field loads (otherwise the
@@ -1444,7 +1529,7 @@ pub fn resolveType(state: *state_mod.CompilerState, node: *ast.Node) ?[]const u8
                 defer scratch.deinit();
                 const ta_cast = ir.TypeAlloc{ .allocator = scratch.allocator() };
                 if (typeFromAst(c.args[0], state, ta_cast)) |target| {
-                    if (ir.displayTypeQualifiedAlloc(state.allocator, target)) |disp| {
+                    if (ir.displayTypeQualifiedAlloc(state.allocator, &state.decls, target)) |disp| {
                         state.owned.append(state.allocator, disp) catch {};
                         break :blk disp;
                     } else |_| {}
@@ -1452,15 +1537,15 @@ pub fn resolveType(state: *state_mod.CompilerState, node: *ast.Node) ?[]const u8
             }
             if (c.callee.* == .primary and c.args.len == 1 and c.callee.primary.name.len > 0 and c.callee.primary.name[0] != '@') {
                 const name = c.callee.primary.name;
-                const is_callable = state.functions.contains(name) or
-                    state.functions.contains(name) or
+                const is_callable = state.hasFuncExact(name) or
+                    state.hasFuncExact(name) or
                     state.isNativeCallable(name);
                 if (!is_callable) {
                     var scratch = std.heap.ArenaAllocator.init(state.allocator);
                     defer scratch.deinit();
                     const ta_cast = ir.TypeAlloc{ .allocator = scratch.allocator() };
                     if (resolveNamedType(name, state, ta_cast)) |target| {
-                        if (ir.displayTypeQualifiedAlloc(state.allocator, target)) |disp| {
+                        if (ir.displayTypeQualifiedAlloc(state.allocator, &state.decls, target)) |disp| {
                             state.owned.append(state.allocator, disp) catch {};
                             break :blk disp;
                         } else |_| {}
@@ -1468,10 +1553,10 @@ pub fn resolveType(state: *state_mod.CompilerState, node: *ast.Node) ?[]const u8
                 }
             }
             if (c.callee.* == .primary) {
-                if (state.functions.get(c.callee.primary.name)) |def| break :blk def.return_type;
+                if (state.funcDefByName(c.callee.primary.name)) |def| break :blk def.return_type;
             }
             if (expr_path.tryResolveStaticPath(state, c.callee) catch null) |p| {
-                if (state.functions.get(p)) |def| break :blk def.return_type;
+                if (state.funcDefByName(p)) |def| break :blk def.return_type;
             }
             // Method call: obj.method() — resolve via Struct::method
             if (c.callee.* == .member) {
@@ -1482,7 +1567,7 @@ pub fn resolveType(state: *state_mod.CompilerState, node: *ast.Node) ?[]const u8
                         const canon = if (lookupStruct(state, obj_type)) |sd| sd.name else unwrapOptionalDisplay(obj_type);
                         var buf: [256]u8 = undefined;
                         const method_name = std.fmt.bufPrint(&buf, "{s}::{s}", .{ canon, prop }) catch break :blk null;
-                        if (state.functions.get(method_name)) |def| break :blk def.return_type;
+                        if (state.funcDefByName(method_name)) |def| break :blk def.return_type;
                     }
                 }
             }
@@ -1653,10 +1738,10 @@ pub fn isStringyType(t: ?[]const u8) bool {
 }
 
 pub fn peelTypedefToEnum(state: *state_mod.CompilerState, name: []const u8) ?[]const u8 {
-    if (state.enums.contains(name)) return name;
-    if (state.typedefs.get(name)) |td| {
+    if (state.hasEnumExact(name)) return name;
+    if (state.typedefDefByName(name)) |td| {
         if (td.ir) |ir_ty| {
-            if (ir_ty == .enum_) return ir_ty.enum_;
+            if (ir_ty == .enum_) return state.declName(ir_ty.enum_);
         }
         if (td.underlying.len > 0 and !std.mem.eql(u8, td.underlying, name)) {
             if (peelTypedefToEnum(state, td.underlying)) |en| return en;
@@ -1664,9 +1749,9 @@ pub fn peelTypedefToEnum(state: *state_mod.CompilerState, name: []const u8) ?[]c
     }
     if (std.mem.indexOf(u8, name, "::") == null) {
         if (findTypedefKey(state, name)) |k| {
-            if (state.typedefs.get(k)) |td| {
+            if (state.typedefDefByName(k)) |td| {
                 if (td.ir) |ir_ty| {
-                    if (ir_ty == .enum_) return ir_ty.enum_;
+                    if (ir_ty == .enum_) return state.declName(ir_ty.enum_);
                 }
                 if (td.underlying.len > 0 and !std.mem.eql(u8, td.underlying, k)) {
                     if (peelTypedefToEnum(state, td.underlying)) |en| return en;
@@ -1678,10 +1763,10 @@ pub fn peelTypedefToEnum(state: *state_mod.CompilerState, name: []const u8) ?[]c
 }
 
 pub fn peelTypedefToErrorSet(state: *state_mod.CompilerState, name: []const u8) ?[]const u8 {
-    if (state.error_sets.contains(name)) return name;
-    if (state.typedefs.get(name)) |td| {
+    if (state.hasErrorSetExact(name)) return name;
+    if (state.typedefDefByName(name)) |td| {
         if (td.ir) |ir_ty| {
-            if (ir_ty == .error_set) return ir_ty.error_set;
+            if (ir_ty == .error_set) return state.declName(ir_ty.error_set);
         }
         if (td.underlying.len > 0 and !std.mem.eql(u8, td.underlying, name)) {
             if (peelTypedefToErrorSet(state, td.underlying)) |es| return es;
@@ -1689,9 +1774,9 @@ pub fn peelTypedefToErrorSet(state: *state_mod.CompilerState, name: []const u8) 
     }
     if (std.mem.indexOf(u8, name, "::") == null) {
         if (findTypedefKey(state, name)) |k| {
-            if (state.typedefs.get(k)) |td| {
+            if (state.typedefDefByName(k)) |td| {
                 if (td.ir) |ir_ty| {
-                    if (ir_ty == .error_set) return ir_ty.error_set;
+                    if (ir_ty == .error_set) return state.declName(ir_ty.error_set);
                 }
                 if (td.underlying.len > 0 and !std.mem.eql(u8, td.underlying, k)) {
                     if (peelTypedefToErrorSet(state, td.underlying)) |es| return es;
@@ -1758,7 +1843,7 @@ pub fn resolveStructName(state: *state_mod.CompilerState, node: *ast.Node) ?[]co
     switch (node.*) {
         .primary => |p| {
             if (p.kind != .identifier) return null;
-            if (state.structs.contains(p.name)) return p.name;
+            if (state.hasStructExact(p.name)) return p.name;
             if (expr_path.aliasModuleType(state, p.name)) |rt| {
                 if (!std.mem.startsWith(u8, rt, "module:")) return rt;
             }
