@@ -525,7 +525,7 @@ fn emitExternCall(
     //   latest-registration slot: `@task` promises escaping lifetime,
     //   not one-shot delivery, so repeated C invocations (signal
     //   handlers, destroy notifiers) keep reaching the closure.
-    const is_spawn_builtin = std.mem.eql(u8, ext.source_name, state_mod.builtin_spawn_name);
+    const is_spawn_builtin = std.mem.eql(u8, ext.source_name, state_mod.builtin_spawn_name) or std.mem.eql(u8, ext.source_name, "spawn") or std.mem.eql(u8, ext.symbol, "spawn");
     var args: std.ArrayList([]const u8) = .empty;
     for (c.args, 0..) |arg, i| {
         if (i < ext.params.len) {
