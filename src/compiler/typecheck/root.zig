@@ -3302,7 +3302,16 @@ fn foldComptimeIfCond(state: *state_mod.CompilerState, node: *ast.Node) ?bool {
                 return if (std.mem.eql(u8, b.operator, "||")) (l or r) else (l and r);
             }
             if (std.mem.eql(u8, b.operator, "==") or std.mem.eql(u8, b.operator, "!=")) {
-                return state.type_eq_folds.get(b.left);
+                if (state.type_eq_folds.get(b.left)) |v| return v;
+                // Enum comparisons that are known at compile time (e.g.
+                // `@targetArch() == TargetArch.Aarch64`): only the live arm
+                // is typechecked and emitted, so a dead arm's `@asm` for a
+                // foreign architecture never reaches the assembler.
+                const l = (const_eval.evalExpr(state, null, b.left) catch null) orelse return null;
+                const r = (const_eval.evalExpr(state, null, b.right) catch null) orelse return null;
+                if (l != .enum_variant or r != .enum_variant) return null;
+                const eq = const_eval.constValueEql(l, r);
+                return if (std.mem.eql(u8, b.operator, "==")) eq else !eq;
             }
             return null;
         },
@@ -4838,6 +4847,15 @@ const TypeFnEval = struct {
                     return if (std.mem.eql(u8, op, "==")) l == r else if (std.mem.eql(u8, op, "!=")) l != r else if (std.mem.eql(u8, op, "<")) l < r else if (std.mem.eql(u8, op, "<=")) l <= r else if (std.mem.eql(u8, op, ">")) l > r else l >= r;
                 }
                 if (!std.mem.eql(u8, op, "==") and !std.mem.eql(u8, op, "!=")) return null;
+                // Enum comparisons known at compile time (`@targetArch() == …`).
+                if (const_eval.evalExpr(self.state, null, b.left) catch null) |l| {
+                    if (const_eval.evalExpr(self.state, null, b.right) catch null) |r| {
+                        if (l == .enum_variant and r == .enum_variant) {
+                            const eq = const_eval.constValueEql(l, r);
+                            return if (std.mem.eql(u8, op, "==")) eq else !eq;
+                        }
+                    }
+                }
                 if (!intrinsics.isTypeValueNode(self.state, self.env, b.left) or !intrinsics.isTypeValueNode(self.state, self.env, b.right)) return null;
                 try checkTypeComparison(self.state, self.env, self.ta, b);
                 return self.state.type_eq_folds.get(b.left);

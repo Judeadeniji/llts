@@ -101,3 +101,97 @@ pub @func main() {
     print("bytes written:", r);
 }
 ```
+
+## Architecture-Conditional Assembly
+
+LLTS provides compile-time target detection via the `@targetArch()` and `@targetOs()` intrinsics and the builtin `TargetArch` / `TargetOs` enums. This allows writing portable source files that emit the correct assembly for each target without runtime branching — dead arms are eliminated at compile time before the assembler sees them.
+
+### Portable Exit Example (AArch64 & x86-64 Linux)
+
+```lls
+pub @func main() {
+    @if (@targetArch() == TargetArch.Aarch64) {
+        # Linux AArch64: exit syscall = 93, return code in x0
+        @asm(```
+            mov x8, #93
+            mov x0, #42
+            svc #0
+        ```);
+    } @else @if (@targetArch() == TargetArch.X86_64) {
+        # Linux x86-64: exit syscall = 60, return code in rdi
+        @asm(```
+            movq $60, %%rax
+            movq $42, %%rdi
+            syscall
+        ```);
+    } @else {
+        @fail("unsupported architecture for inline asm exit");
+    }
+}
+```
+
+When compiling this file:
+- `llts build` on an AArch64 host → only the AArch64 `@asm` arm is emitted
+- `llts build --target x86_64-linux` → only the x86-64 `@asm` arm is emitted
+- `llts build --target riscv64-linux` → compile error: `unsupported architecture for inline asm exit`
+
+### Portable Write Syscall (AArch64 & x86-64 Linux)
+
+```lls
+pub @func write_stdout(msg: string): i64 {
+    $ptr = &msg[0];
+    $len = msg.len;
+
+    @if (@targetArch() == TargetArch.Aarch64) {
+        # AArch64 Linux: write = 64, args in x0(fd), x1(buf), x2(count)
+        $nr: i64 = 64;
+        $fd: i64 = 1;
+        return @asm(i64, ```
+            svc #0
+            : [ret] "={x0}" (-> i64)
+            : [nr] "{x8}" (${nr}),
+              [fd] "{x0}" (${fd}),
+              [buf] "{x1}" (${ptr}),
+              [cnt] "{x2}" (${len})
+            : "x8", "memory"
+        ```);
+    } @else @if (@targetArch() == TargetArch.X86_64) {
+        # x86-64 Linux: write = 1, args in rdi(fd), rsi(buf), rdx(count)
+        $nr: i64 = 1;
+        $fd: i64 = 1;
+        return @asm(i64, ```
+            syscall
+            : [ret] "={rax}" (-> i64)
+            : [nr] "{rax}" (${nr}),
+              [fd] "{rdi}" (${fd}),
+              [buf] "{rsi}" (${ptr}),
+              [cnt] "{rdx}" (${len})
+            : "rcx", "r11", "memory"
+        ```);
+    } @else {
+        @fail("unsupported architecture for write syscall");
+    }
+}
+```
+
+### Target Detection Reference
+
+| Intrinsic | Return Type | Description |
+|-----------|-------------|-------------|
+| `@targetArch()` | `i64` | Tag of `TargetArch` variant for current target |
+| `@targetOs()` | `i64` | Tag of `TargetOs` variant for current target |
+
+**`TargetArch` variants:** `X86_64`, `Aarch64`, `X86`, `Arm`, `Riscv64`, `Riscv32`, `Wasm32`, `Wasm64`, `PowerPc64`, `PowerPc32`, `S390x`, `Unknown`
+
+**`TargetOs` variants:** `Linux`, `Macos`, `Windows`, `Freebsd`, `Openbsd`, `Netbsd`, `Dragonfly`, `Solaris`, `Android`, `Ios`, `Wasi`, `Emscripten`, `Uefi`, `Plan9`, `Unknown`
+
+### Compile-Time Folding Behavior
+
+The `@if (@targetArch() == TargetArch.Aarch64)` pattern is evaluated during type checking:
+1. `@targetArch()` is a comptime-known value (resolved from `--target` or host)
+2. `TargetArch.Aarch64` is an enum variant with a known tag
+3. The equality comparison folds to `true` or `false` at compile time
+4. Only the live `@if` arm is typechecked and emitted to Zig/LLVM
+5. Dead arms (including any `@asm` for the wrong architecture) are completely eliminated — they never reach the assembler
+
+This is the same mechanism used by `@fail` in type functions: only the live branch participates in compilation.

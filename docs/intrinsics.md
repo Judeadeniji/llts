@@ -27,6 +27,8 @@ Compiler intrinsics are built-in hooks recognized directly by the LLTS compiler 
 | [`@memcpy`](#memcpy) | 2 | Native | Copy a buffer into another, wholesale |
 | [`@memset`](#memset) | 2 | Native | Fill a buffer with one element value |
 | [`@fail`](#fail) | 1 | Compile-time | Fail compilation with a message |
+| [`@targetArch`](#targetarch) | 0 | Native | Return the target architecture enum tag as an i64 |
+| [`@targetOs`](#targetos) | 0 | Native | Return the target OS enum tag as an i64 |
 | [`@extern`](#extern) | — | Native | External C symbol binding declaration |
 | [`@new`](#new) | — | Removed | Use `std/mem` (`alloc.create` / `alloc_slice`) |
 
@@ -52,6 +54,46 @@ print(@sizeOf(Guard(void))); # compile error: void is not allowed here
 - **Constraint:** `message` must be a string literal.
 - **Return Type:** Does not return; fails compilation when typechecked.
 - **Type functions:** Allowed; only the live `@if` arm is evaluated, so a `@fail` in a dead arm is ignored.
+
+---
+
+### `@targetArch`
+Returns the target architecture as a variant of the builtin `TargetArch` enum (tag value as `i64`). Together with the `TargetArch` enum, this enables compile-time architecture selection:
+
+```lls
+@if (@targetArch() == TargetArch.Aarch64) {
+    @asm("svc #0");
+} @else {
+    @fail("unsupported architecture");
+}
+```
+
+- **Signature:** `@targetArch(): i64`
+- **Arity:** 0
+- **Return Type:** `i64` (tag of the `TargetArch` enum variant for the current target)
+- **Backend:** Native compiler.
+- The builtin `TargetArch` enum is always available with variants: `X86_64`, `Aarch64`, `X86`, `Arm`, `Riscv64`, `Riscv32`, `Wasm32`, `Wasm64`, `PowerPc64`, `PowerPc32`, `S390x`, `Unknown`.
+- **Compile-time folding:** When used in an `@if` condition comparing against a `TargetArch` variant (e.g. `@targetArch() == TargetArch.Aarch64`), the compiler evaluates the condition at compile time and only typechecks/emits the live arm. Dead arms (including `@asm` for the wrong architecture) are eliminated before reaching the assembler.
+
+---
+
+### `@targetOs`
+Returns the target operating system as a variant of the builtin `TargetOs` enum (tag value as `i64`). Together with the `TargetOs` enum, this enables compile-time OS selection:
+
+```lls
+@if (@targetOs() == TargetOs.Linux) {
+    # Linux-specific syscall numbers
+} @else {
+    @fail("unsupported OS");
+}
+```
+
+- **Signature:** `@targetOs(): i64`
+- **Arity:** 0
+- **Return Type:** `i64` (tag of the `TargetOs` enum variant for the current target)
+- **Backend:** Native compiler.
+- The builtin `TargetOs` enum is always available with variants: `Linux`, `Macos`, `Windows`, `Freebsd`, `Openbsd`, `Netbsd`, `Dragonfly`, `Solaris`, `Android`, `Ios`, `Wasi`, `Emscripten`, `Uefi`, `Plan9`, `Unknown`.
+- **Compile-time folding:** Works identically to `@targetArch()` for `@if` conditions comparing against `TargetOs` variants.
 
 ---
 

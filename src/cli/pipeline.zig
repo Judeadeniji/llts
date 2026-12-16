@@ -44,6 +44,7 @@ pub fn emitZig(
     strict: bool,
     output_path: ?[]const u8,
     comptime_max_loop_iterations: ?usize,
+    target: ?[]const u8,
     runtime_path: ?[]const u8,
     progress_enabled: bool,
 ) !void {
@@ -63,6 +64,7 @@ pub fn emitZig(
         .debug = !release,
         .strict = strict,
         .comptime_max_loop_iterations = comptime_max_loop_iterations,
+        .target = target,
         .runtime_path = runtime_path orelse "src/runtime/root.zig",
         .progress = progressPtr(&progress),
     }) catch |err| {

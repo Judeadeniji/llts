@@ -323,6 +323,7 @@ pub fn isForbiddenUnionArm(t: Type) bool {
 }
 
 pub fn isBuiltinTypeName(name: []const u8) bool {
+    if (std.mem.eql(u8, name, "TargetArch") or std.mem.eql(u8, name, "TargetOs")) return true;
     return switch (namedType(name)) {
         .struct_ => false,
         else => true,

@@ -478,6 +478,7 @@ pub fn evalBinaryOp(state: *CompilerState, op: []const u8, left_val: ConstValue,
         if ((left_val == .f64 and right_val == .i64) or (left_val == .i64 and right_val == .f64)) return null;
         if (left_val == .bool and right_val == .bool) return .{ .bool = left_val.bool == right_val.bool };
         if (left_val == .string and right_val == .string) return .{ .bool = std.mem.eql(u8, left_val.string, right_val.string) };
+        if (left_val == .enum_variant and right_val == .enum_variant) return .{ .bool = constValueEql(left_val, right_val) };
         if (left_val == .null and right_val == .null) return .{ .bool = true };
         return .{ .bool = false };
     }
@@ -487,6 +488,7 @@ pub fn evalBinaryOp(state: *CompilerState, op: []const u8, left_val: ConstValue,
         if ((left_val == .f64 and right_val == .i64) or (left_val == .i64 and right_val == .f64)) return null;
         if (left_val == .bool and right_val == .bool) return .{ .bool = left_val.bool != right_val.bool };
         if (left_val == .string and right_val == .string) return .{ .bool = !std.mem.eql(u8, left_val.string, right_val.string) };
+        if (left_val == .enum_variant and right_val == .enum_variant) return .{ .bool = !constValueEql(left_val, right_val) };
         if (left_val == .null and right_val == .null) return .{ .bool = false };
         return .{ .bool = true };
     }
@@ -711,6 +713,14 @@ fn evalExprInner(state: *CompilerState, scope: ?*ComptimeScope, n: *ast.Node) an
                 }
                 // `@interpolate(a, b, …)` — fold when every piece is
                 // const-foldable (templates lower to this).
+                if (std.mem.eql(u8, callee_name, "@targetArch")) {
+                    if (c.args.len != 0) return null;
+                    return .{ .enum_variant = .{ .enum_name = "TargetArch", .variant_name = state.target_arch, .tag = state.targetArchTag() } };
+                }
+                if (std.mem.eql(u8, callee_name, "@targetOs")) {
+                    if (c.args.len != 0) return null;
+                    return .{ .enum_variant = .{ .enum_name = "TargetOs", .variant_name = state.target_os, .tag = state.targetOsTag() } };
+                }
                 if (std.mem.eql(u8, callee_name, "@interpolate")) {
                     if (c.args.len == 0) return null;
                     const alloc = state.comptimeAlloc();

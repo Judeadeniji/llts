@@ -23,7 +23,7 @@ pub fn execute(ctx: zli.CommandContext) !void {
         const out_path = if (out_val.len > 0) out_val else null;
         const runtime_path = try common.getRuntimePath(ctx.allocator, ctx);
         defer ctx.allocator.free(runtime_path);
-        try pipeline.emitZig(ctx.allocator, file, release, strict, out_path, comptime_iters, runtime_path, common.wantProgress(ctx));
+        try pipeline.emitZig(ctx.allocator, file, release, strict, out_path, comptime_iters, common.getTarget(ctx), runtime_path, common.wantProgress(ctx));
         return;
     }
 

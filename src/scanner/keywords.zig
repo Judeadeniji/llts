@@ -12,6 +12,7 @@ const compiler_map = std.StaticStringMap(void).initComptime(.{
     .{ "zeroed", {} }, .{ "nameOf", {} }, .{ "fieldCount", {} }, .{ "fieldName", {} }, .{ "fieldType", {} },
     .{ "fieldOffset", {} }, .{ "addrOf", {} }, .{ "sliceOf", {} }, .{ "bytesOf", {} },
     .{ "fromBytes", {} }, .{ "ptrFromInt", {} }, .{ "memcpy", {} }, .{ "memset", {} }, .{ "fail", {} },
+    .{ "targetArch", {} }, .{ "targetOs", {} },
     // Cast helpers recognized by analyze (even when not fully intrinsic-backed)
     .{ "constCast", {} }, .{ "alignCast", {} },
 });

@@ -113,6 +113,9 @@ pub fn compileStruct(state: *CompilerState, s: *const ast.StructDecl) !void {
 }
 
 pub fn compileEnum(state: *CompilerState, e: *const ast.EnumDecl) !void {
+    if (std.mem.eql(u8, e.name, "TargetArch") or std.mem.eql(u8, e.name, "TargetOs")) {
+        return compile_errors.compileFailFmt(state, "Cannot redefine builtin enum '{s}'", .{e.name});
+    }
     if (e.params.len > 0) {
         return compile_errors.compileFailFmt(
             state,

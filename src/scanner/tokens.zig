@@ -143,6 +143,8 @@ pub const Word = enum {
     memcpy,
     memset,
     fail,
+    targetArch,
+    targetOs,
     constCast,
     alignCast,
 };
@@ -287,6 +289,8 @@ const word_map = std.StaticStringMap(Word).initComptime(.{
     .{ "memcpy", .memcpy },
     .{ "memset", .memset },
     .{ "fail", .fail },
+    .{ "targetArch", .targetArch },
+    .{ "targetOs", .targetOs },
     .{ "constCast", .constCast },
     .{ "alignCast", .alignCast },
 });
